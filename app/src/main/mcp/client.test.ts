@@ -424,6 +424,14 @@ describe('Stufe der Freigabe: Rückfrage je Aufruf (28.11.2026)', () => {
       await store.refreshToolTokens(a.id, withdrawn.bindingHash, 'search', 'anderer-hash', 77)
       await store.refreshToolTokens(a.id, withdrawn.bindingHash, 'search', 'h1', 77)
       expect((await store.get(a.id))!.approvedTools.search).toEqual({ definitionHash: 'h1', confirmEachCall: true, tokens: 77 })
+      // Stufe nachziehen (Prüfung F21): nur strenger, nur bestehende Freigabe mit gleicher Prüfsumme.
+      await store.setToolApproval(a.id, withdrawn.bindingHash, 'plain', 'h9', 10, false)
+      await store.raiseToolConfirm(a.id, withdrawn.bindingHash, 'plain', 'anderer-hash')
+      expect((await store.get(a.id))!.approvedTools.plain.confirmEachCall).toBeUndefined()
+      await store.raiseToolConfirm(a.id, withdrawn.bindingHash, 'plain', 'h9')
+      expect((await store.get(a.id))!.approvedTools.plain).toEqual({ definitionHash: 'h9', tokens: 10, confirmEachCall: true })
+      await store.raiseToolConfirm(a.id, withdrawn.bindingHash, 'gibtesnicht', 'h0')
+      expect((await store.get(a.id))!.approvedTools.gibtesnicht).toBeUndefined()
       // Ohne Angabe fällt eine Rückfrage nie still weg, auch nicht bei neuer Prüfsumme.
       const changed = await store.setToolApproval(a.id, renamed.bindingHash, 'search', 'h1-neu', 100)
       expect(changed.approvedTools.search.confirmEachCall).toBe(true)

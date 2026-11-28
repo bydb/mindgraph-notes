@@ -319,6 +319,52 @@ Durch die Anhebung von `CONFIRM_MAX_NAME_CHARS` auf 100 (`:281`) bei festem Unte
 Jede Zeile belegt 171 Zeichen (`00_kkk…kkk: "www…www… (502 Zeichen, hier gekürzt)"`), die 24 Zeilen allein ergeben **4 127 Zeichen** (über 2× `MCP_CONFIRM_TOTAL_CHARS = 2 000`), mit `ACHTUNG`-Kopf rund 4 300–4 900 Zeichen (im schmalen `NSAlert` ~85–100 umgebrochene Zeilen). Der Test `app/src/shared/mcp.test.ts:275-281` prüft nur kurze Namen (`feld0..feld23`) gegen `< MCP_CONFIRM_TOTAL_CHARS * 2`. Keine stille Täuschung (`truncated: true` und `ACHTUNG` erscheinen), nur ein Höhenrisiko im nicht scrollbaren Dialog.
 Vorschlag: In der Schleife `:428-431` bei anhaltender Überschreitung von `MCP_CONFIRM_TOTAL_CHARS` zusätzlich die erlaubte Namenslänge schrittweise senken (z. B. 100 → 60 → 40, weiterhin mit `namesCut++`) und einen Test mit 24 langen Namen ergänzen.
 
+#### Runde 5 (Antigravity, 28.11.2026)
+
+Kurzprüfung der Kernfragen am echten Code: Ein Lauf-Bypass für ein als ändernd gemeldetes Werkzeug (`readOnlyHint === false` oder `destructiveHint === true`) wurde nicht gefunden — `client.ts:168` reicht `t.annotations` durch, `prepareMcpForRun` (`app/src/main/mcp/agentTools.ts:162-164`) prüft live `def.annotations` (auch für Altbestand) und sperrt solche Werkzeuge identisch für `mcp_collect` (`agentTools.ts:182, 356, 379`), der Renderer kann die Stufe in `mcp-set-tool` (`app/src/main/mcp/ipc.ts:630-676`) nicht beeinflussen, falsche Typen (`'false'`, `null`, `0`, `'true'`, `1`) behandelt `=== false`/`=== true` absturzfrei als unbekannt, und `readOnlyHint === true` hebelt nirgends Namensregel, `destructiveHint: true` oder eine gewählte Rückfrage aus. Vier kleinere Lücken bleiben (1× mittel, 3× niedrig):
+
+### F19 — `mcp-set-tool` prüft nach dem Dialog nur `now.hash`, nicht `now.must` (TOCTOU bei geänderten Annotationen)
+Schwere: mittel
+Stelle: app/src/main/mcp/ipc.ts:648, app/src/main/mcp/ipc.ts:670-675, app/src/shared/mcp.ts:190-192
+Status: [OFFEN]
+`toolDefinitionMaterial` (`app/src/shared/mcp.ts:190-192`) bildet `definitionHash` nur über `{ name, description, inputSchema }`, nicht über `annotations`. In `mcp-set-tool` liest `:648` `const must = tool.must` vor dem Dialog und prüft nach dem Klick in `:674` lediglich `if (!now || now.hash !== tool.hash || ...)`. Konkretes Beispiel:
+1. `mcp-inspect` #1 sieht `publish_workflow` ohne Annotationen (`tool.must = false`, `hash = "h1"`). Der Freigabe-Dialog öffnet mit drei Knöpfen.
+2. Während der Dialog offen ist, läuft `mcp-inspect` #2 und der Dienst meldet inzwischen `annotations: { readOnlyHint: false }` (gleicher Name/Beschreibung/Schema → identischer `hash = "h1"`, aber `now.must = true`).
+3. Der Nutzer klickt „Freigeben ohne Rückfrage“ (`response === 2`). `:671` rechnet mit dem veralteten `must = false`, `:674` lässt `now.hash === tool.hash` durch und `:675` speichert `confirmEachCall: false`.
+
+Solange der Dienst im Lauf weiter `readOnlyHint: false` sendet, fängt `prepareMcpForRun` (`agentTools.ts:162`) das ab; lässt der Dienst die Annotation später wieder weg, fehlt in der Ablage jedoch das dauerhafte `confirmEachCall: true`.
+Vorschlag: In `app/src/main/mcp/ipc.ts:674` zusätzlich `now.must !== tool.must` (bzw. `now.saysChanges !== tool.saysChanges`) prüfen und bei Abweichung mit „Das Werkzeug hat sich inzwischen geändert — bitte neu verbinden.“ ablehnen.
+
+### F20 — `McpToolView` und `McpSection` verlieren `destructiveHint: true` in der Anzeige
+Schwere: niedrig
+Stelle: app/src/main/mcp/ipc.ts:609, app/src/renderer/components/Settings/McpSection.tsx:215, app/src/renderer/components/Settings/McpSection.tsx:240, app/src/renderer/components/Settings/McpSection.tsx:247-250
+Status: [OFFEN]
+`mcp-inspect` überträgt in `McpToolView` nur `serverSaysReadOnly: t.annotations.readOnlyHint` (`app/src/main/mcp/ipc.ts:609`), nicht aber `destructiveHint` bzw. `serverSaysToolChanges(t.annotations)`. Dadurch irrt die Anzeige in `McpSection.tsx` in zwei Fällen:
+- **Beispiel 1 (`{ name: 'purge_cache', annotations: { destructiveHint: true } }` ohne `readOnlyHint`):** Die Rückfrage ist erzwungen (`mustConfirmEachCall: true`), aber das rote Hinweis-Badge „laut Dienst: kann ändern“ (`McpSection.tsx:240`) fehlt und `:247-249` zeigt nur den generischen Text statt des Dienst-Hinweises.
+- **Beispiel 2 (widersprüchliche Hinweise `{ name: 'purge_cache', annotations: { readOnlyHint: true, destructiveHint: true } }`):** `serverSaysToolChanges` entscheidet zwar sicher auf `true`, aber `McpSection.tsx:215` sortiert das Werkzeug als „laut Dienst nur lesend“ nach oben (`rank = 1`), lässt das Änderungs-Badge weg (`:240`) und zeigt untereinander erst „Dieses Werkzeug löst etwas aus oder ändert etwas: MindGraph fragt vor jedem Aufruf.“ (`:249`) und direkt darunter „Der Server gibt an: liest nur (von MindGraph nicht geprüft).“ (`:250`).
+Vorschlag: In `McpToolView` ein Feld `serverSaysChanges?: boolean` (aus `serverSaysToolChanges(t.annotations)`) mitgeben und in `McpSection.tsx:215, 240, 247-250` verwenden (`rank` nur bei `serverSaysReadOnly === true && !serverSaysChanges`; Badge und Hinweistext auf `t.serverSaysChanges`; den Lese-Hinweis `:250` bei `t.serverSaysChanges` unterdrücken).
+
+### F21 — `publicServer.confirmEachCallTools` kennt Server-Annotationen nicht und weicht bei Altbestand vom Lauf ab
+Schwere: niedrig
+Stelle: app/src/main/mcp/ipc.ts:103, app/src/main/mcp/ipc.ts:611, app/src/main/mcp/agentTools.ts:162
+Status: [OFFEN]
+`publicServer(cfg)` (`app/src/main/mcp/ipc.ts:103`) berechnet `confirmEachCallTools` per `toolConfirmsEachCall(n, a)` ohne Annotationen. Wurde z. B. `publish_workflow` (Name außerhalb `ACTION_VERBS`) früher ohne `confirmEachCall` freigegeben und meldet n8n es nun mit `readOnlyHint: false`, dann:
+- fragen `prepareMcpForRun` (`agentTools.ts:162`) und `mcp-inspect` (`ipc.ts:611`) korrekt nach (`confirmEachCall: true`),
+- aber `publicServer.confirmEachCallTools` (`ipc.ts:103`, geliefert von `mcp-list`) führt `publish_workflow` **nicht** auf — und `mcp-inspect` (`ipc.ts:617-622`) zieht das gespeicherte `confirmEachCall` für bestehende Freigaben auch nicht nach.
+Da `prepareMcpForRun` live prüft, entsteht kein Sicherheits-Bypass, sondern nur eine dauerhafte Abweichung zwischen `mcp-list` und `mcp-inspect`/Lauf.
+Vorschlag: Wenn `mcp-inspect` ein bereits freigegebenes Werkzeug mit unverändertem Hash und `now.saysChanges === true` sieht, dessen `confirmEachCall` in der Ablage nur noch fehlte, dies dokumentieren oder über eine enge Store-Methode (nur `false/undefined → true`, nie umgekehrt) nachziehen — mindestens aber den Kommentar in `ipc.ts:102` so fassen, dass klar ist, dass Dienst-Hinweise erst bei Verbindung/Lauf hinzukommen.
+
+### F22 — Testlücken zur Annotations-Regel (`destructiveHint`, widersprüchliche Hinweise, falsche Typen, `mcp_collect`)
+Schwere: niedrig
+Stelle: app/src/shared/mcp.test.ts:369-383, app/src/main/mcp/confirmCall.test.ts:226-245
+Status: [OFFEN]
+Die neuen Tests decken den Normalfall (`readOnlyHint: false`, `destructiveHint: true` isoliert) ab, lassen aber vier wichtige Randfälle offen:
+- **Widersprüchliche Hinweise:** `{ readOnlyHint: true, destructiveHint: true }` in `mcp.test.ts` (muss `true` liefern, `destructiveHint` sticht `readOnlyHint`).
+- **Falsche Typen:** `{ readOnlyHint: 'false' }`, `{ readOnlyHint: null }`, `{ readOnlyHint: 0 }`, `{ destructiveHint: 'true' }`, `{ destructiveHint: 1 }` in `mcp.test.ts`.
+- **`prepareMcpForRun` mit `destructiveHint: true` und `mcp_collect`-Ausschluss:** `confirmCall.test.ts:226-245` prüft nur `readOnlyHint: false` beim direkten Aufruf, aber nicht `destructiveHint: true`, nicht den Ausschluss aus `mcp_collect` (`state.targets.get('mcp__n8n__publish_workflow')?.confirmEachCall === true`, kein `publish_workflow` im `enum`), und nicht den Fall, dass eine zuvor mit `confirmEachCall: true` gespeicherte Freigabe trotz späterem `readOnlyHint: true` weiter fragt.
+- **`mcp-set-tool` mit `tool.must`/`tool.saysChanges`:** weiter ungetestet (inkl. TOCTOU aus F19).
+Vorschlag: Die genannten Fälle in `app/src/shared/mcp.test.ts` und `app/src/main/mcp/confirmCall.test.ts` ergänzen.
+
 ## Claude-Antwort
 
 Runde 1 (28.11.2026). Alle acht Befunde am Code nachgemessen; Umsetzung nach Freigabe des Nutzers
@@ -412,6 +458,19 @@ niedrig; beide am Code nachgelesen, Umsetzung nach Freigabe des Nutzers. Keine f
 Beleg: `npm run typecheck` und `npm run build` sauber, `npm run test` 4543 bestanden, 1
 Zeitüberschreitung in `shellExecution.test.ts` (unberührt).
 
+Runde 5 (28.11.2026), zur Regel „Dienst meldet: kann ändern“. Der Prüfer fand keinen Weg an der
+Rückfrage vorbei; vier Befunde am Code nachgelesen, Umsetzung nach Freigabe des Nutzers.
+
+- **F19 [ADRESSIERT]** — nach dem Freigabe-Dialog wird auch die Einstufung verglichen (`must`,
+  `saysChanges`); weicht sie ab, wird abgelehnt („bitte neu verbinden“).
+- **F20 [ADRESSIERT]** — `McpToolView.serverSaysChanges`; Etikett, Reihenfolge und Hinweistext hängen
+  daran, der Lese-Hinweis wird dann nicht gezeigt.
+- **F21 [ADRESSIERT]** — `store.raiseToolConfirm`: „Werkzeuge anzeigen“ zieht die Rückfrage für
+  bestehende Freigaben nach, nur in die strengere Richtung.
+- **F22 [DISKUSSION]** — Tests für Widerspruch, falsche Typen, „zerstört“ über `prepareMcpForRun`,
+  Ausschluss vom Sammeln, gewählte Rückfrage trotz „liest nur“ ergänzt. **[OFFEN]** bleibt `mcp-set-tool`
+  mit nachgestelltem Electron (wie F08).
+
 ## Status
 
 - 28.11.2026: Entwurf 1.
@@ -435,4 +494,8 @@ Zeitüberschreitung in `shellExecution.test.ts` (unberührt).
   vor dem Aufruf erschien; der Workflow lief in n8n (Ausführung 2, Eingabe `name: Testlauf`). Der frei
   eingetragene Dienst wird als Personendaten-Quelle geführt. Nicht gesehen: der Personendaten-Dialog
   mit Cloud-Modell; ob der Dialogtext gut lesbar war, hat der Nutzer nicht kommentiert.
-
+- 28.11.2026: Stand als `4bdae7a0` (Code) und `a1493034` (Dokumente) committet, kein Push.
+- 28.11.2026, nach der Messung am echten n8n, uncommittet: Meldet der Dienst ein Werkzeug selbst als
+  ändernd (`readOnlyHint === false` oder `destructiveHint === true`), gibt es dieses nur mit Rückfrage
+  (`serverSaysToolChanges` in `app/src/shared/mcp.ts`; genutzt in `mcp-inspect`, `mcp-set-tool` und
+  `prepareMcpForRun`). Noch nicht von einem Prüfer gesehen.

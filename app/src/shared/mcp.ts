@@ -100,6 +100,8 @@ export interface McpToolView {
   approxTokens?: number
   /** Freigegeben mit Rückfrage vor jedem Aufruf. */
   confirmEachCall?: boolean
+  /** Der Dienst meldet das Werkzeug selbst als ändernd oder zerstörend — sticht den Lese-Hinweis. */
+  serverSaysChanges?: boolean
   /** Der Name deutet auf ein auslösendes Werkzeug: freigebbar nur mit Rückfrage je Aufruf. */
   mustConfirmEachCall?: boolean
 }
@@ -256,13 +258,28 @@ export function toolNameWords(toolName: string): string[] {
     .map(w => w.toLowerCase())
 }
 
-export function toolMustConfirmEachCall(toolName: string): boolean {
-  return toolNameWords(toolName).some(w => ACTION_VERBS.has(w))
+/** Was der Dienst selbst über ein Werkzeug sagt (MCP-Annotationen). */
+export interface McpToolHints { readOnlyHint?: boolean; destructiveHint?: boolean }
+
+/**
+ * Sagt der Dienst SELBST, dass ein Werkzeug ändert oder zerstört? Dem Lese-Hinweis wird nie
+ * geglaubt (er kann lügen) — die Warnung in die andere Richtung nehmen wir ernst: sie kann nur zu
+ * mehr Rückfragen führen. Anlass: n8n 2.49.8 meldet 30 von 65 Werkzeugen als ändernd
+ * (`publish_workflow`, `archive_workflow`, `test_workflow` …), die Namensregel traf davon eines.
+ * Nur der ausdrückliche Hinweis zählt; fehlt er, ist nichts bekannt und der Nutzer wählt.
+ */
+export function serverSaysToolChanges(hints: McpToolHints | undefined): boolean {
+  return hints?.readOnlyHint === false || hints?.destructiveHint === true
 }
 
-/** Fragt dieser Aufruf vorher? Erzwungen durch den Namen oder bei der Freigabe so gewählt. */
-export function toolConfirmsEachCall(toolName: string, approval: Pick<McpApprovedTool, 'confirmEachCall'> | undefined): boolean {
-  return toolMustConfirmEachCall(toolName) || approval?.confirmEachCall === true
+/** Nur mit Rückfrage freigebbar: auslösender Name ODER der Dienst meldet das Werkzeug als ändernd. */
+export function toolMustConfirmEachCall(toolName: string, hints?: McpToolHints): boolean {
+  return toolNameWords(toolName).some(w => ACTION_VERBS.has(w)) || serverSaysToolChanges(hints)
+}
+
+/** Fragt dieser Aufruf vorher? Erzwungen (Name, Hinweis des Dienstes) oder bei der Freigabe so gewählt. */
+export function toolConfirmsEachCall(toolName: string, approval: Pick<McpApprovedTool, 'confirmEachCall'> | undefined, hints?: McpToolHints): boolean {
+  return toolMustConfirmEachCall(toolName, hints) || approval?.confirmEachCall === true
 }
 
 /** So viele Zeichen EINES Werts zeigt die Rückfrage höchstens; längere Werte tragen ihre Gesamtlänge. */

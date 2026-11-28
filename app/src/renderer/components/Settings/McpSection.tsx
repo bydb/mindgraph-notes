@@ -212,7 +212,7 @@ function ServerCard({ server, blocker, en, vaultPath, onChanged, highlight }: {
         // Reihenfolge: empfohlen → laut Dienst nur lesend → Rest. Größe je Werkzeug sichtbar, Summe
         // der Freigaben gegen die Laufgrenze (GUI-Test 15.11.2026: 14 Notion-Werkzeuge = ~21 000 Token,
         // der Lauf war voll, bevor er begann).
-        const rank = (t: McpToolView) => (catalog?.suggestedTools.includes(t.name) ? 0 : t.serverSaysReadOnly === true ? 1 : 2)
+        const rank = (t: McpToolView) => (catalog?.suggestedTools.includes(t.name) ? 0 : t.serverSaysReadOnly === true && !t.serverSaysChanges ? 1 : 2)
         const sorted = [...tools].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name))
         const total = tools.filter(t => t.approved).reduce((sum, t) => sum + (t.approxTokens ?? 0), 0)
         const fmt = (n: number) => n.toLocaleString(en ? 'en-US' : 'de-DE')
@@ -237,15 +237,17 @@ function ServerCard({ server, blocker, en, vaultPath, onChanged, highlight }: {
                     />
                     <code>{t.name}</code>
                     {catalog?.suggestedTools.includes(t.name) && !t.blockedReason && <span className="mcp-suggested">{en ? 'suggested' : 'empfohlen'}</span>}
-                    {t.serverSaysReadOnly === false && <span className="mcp-writes">{en ? 'service says: can change data' : 'laut Dienst: kann ändern'}</span>}
+                    {t.serverSaysChanges && <span className="mcp-writes">{en ? 'service says: can change data' : 'laut Dienst: kann ändern'}</span>}
                     {t.approved && t.confirmEachCall && <span className="mcp-suggested">{en ? 'asks before each call' : 'fragt vor jedem Aufruf'}</span>}
                     {t.approved && !t.confirmEachCall && <span className="mcp-writes">{en ? 'runs without asking' : 'läuft ohne Rückfrage'}</span>}
                     {typeof t.approxTokens === 'number' && <span className="mcp-tokens">~{fmt(t.approxTokens)} Token</span>}
                   </label>
                   {t.description && <span className="settings-hint">{t.description.length > 280 ? `${t.description.slice(0, 280)} …` : t.description}</span>}
                   {t.blockedReason && <span className="mcp-tool-blocked">{t.blockedReason}</span>}
-                  {!t.blockedReason && t.mustConfirmEachCall && <span className="settings-hint">{en ? 'The name suggests this tool triggers something: MindGraph asks before every call.' : 'Der Name deutet auf ein auslösendes Werkzeug: MindGraph fragt vor jedem Aufruf.'}</span>}
-                  {t.serverSaysReadOnly === true && <span className="settings-hint">{en ? 'The server states: read only (not verified by MindGraph).' : 'Der Server gibt an: liest nur (von MindGraph nicht geprüft).'}</span>}
+                  {!t.blockedReason && t.mustConfirmEachCall && <span className="settings-hint">{t.serverSaysChanges
+                    ? (en ? 'The service states this tool can change data: MindGraph asks before every call.' : 'Der Dienst gibt an, dass dieses Werkzeug ändern kann: MindGraph fragt vor jedem Aufruf.')
+                    : (en ? 'This tool triggers or changes something: MindGraph asks before every call.' : 'Dieses Werkzeug löst etwas aus oder ändert etwas: MindGraph fragt vor jedem Aufruf.')}</span>}
+                  {t.serverSaysReadOnly === true && !t.serverSaysChanges && <span className="settings-hint">{en ? 'The server states: read only (not verified by MindGraph).' : 'Der Server gibt an: liest nur (von MindGraph nicht geprüft).'}</span>}
                 </li>
               ))}
             </ul>

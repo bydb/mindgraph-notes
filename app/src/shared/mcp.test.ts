@@ -365,4 +365,30 @@ describe('Rückfrage je Aufruf — Regeln', () => {
     expect(res.text).toMatch(/ACHTUNG: 24 Feldnamen sind in der Mitte gekürzt/)
     expect(res.text).toMatch(/ACHTUNG: 24 Werte sind gekürzt/)
   })
+
+  it('Dienst meldet „kann ändern“ oder „zerstört“: nur mit Rückfrage — dem Lese-Hinweis wird nie geglaubt', async () => {
+    const { toolMustConfirmEachCall, toolConfirmsEachCall, serverSaysToolChanges } = await import('./mcp')
+    expect(toolMustConfirmEachCall('publish_workflow')).toBe(false)
+    expect(toolMustConfirmEachCall('publish_workflow', { readOnlyHint: false })).toBe(true)
+    expect(toolMustConfirmEachCall('cleanup', { destructiveHint: true })).toBe(true)
+    // Fehlt der Hinweis, ist nichts bekannt: der Nutzer wählt.
+    expect(toolMustConfirmEachCall('publish_workflow', {})).toBe(false)
+    expect(serverSaysToolChanges(undefined)).toBe(false)
+    // „Liest nur“ hebt weder die Namensregel noch eine gewählte Rückfrage auf.
+    expect(toolMustConfirmEachCall('execute_workflow', { readOnlyHint: true })).toBe(true)
+    expect(toolConfirmsEachCall('search', { confirmEachCall: true }, { readOnlyHint: true })).toBe(true)
+    expect(toolConfirmsEachCall('search', {}, { readOnlyHint: true })).toBe(false)
+    // Freigabe von früher ohne Stufe, der Dienst meldet das Werkzeug inzwischen als ändernd: fragt.
+    expect(toolConfirmsEachCall('update_record', {}, { readOnlyHint: false })).toBe(true)
+  })
+
+  it('Hinweise des Dienstes: Widerspruch und falsche Typen (Prüfung F22)', async () => {
+    const { toolMustConfirmEachCall, serverSaysToolChanges } = await import('./mcp')
+    // „Zerstört“ sticht „liest nur“.
+    expect(toolMustConfirmEachCall('purge_cache', { readOnlyHint: true, destructiveHint: true })).toBe(true)
+    // Nur echte Wahrheitswerte zählen; alles andere ist „unbekannt“ und erzwingt nichts.
+    for (const h of [{ readOnlyHint: 'false' }, { readOnlyHint: null }, { readOnlyHint: 0 }, { destructiveHint: 'true' }, { destructiveHint: 1 }]) {
+      expect(serverSaysToolChanges(h as never), JSON.stringify(h)).toBe(false)
+    }
+  })
 })

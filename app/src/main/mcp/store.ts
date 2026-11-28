@@ -366,6 +366,20 @@ export function createMcpStore(dir: string, box: SecretBox) {
         await writeAll(all.map(s => (s.id === id ? next : s)))
       })
     },
+    /**
+     * Rückfrage für eine BESTEHENDE Freigabe einschalten (Prüfung F21) — nur in die strengere
+     * Richtung, nur bei gleicher Prüfsumme. Legt nie eine Freigabe an und nimmt nie eine Rückfrage weg.
+     */
+    raiseToolConfirm(id: string, bindingHash: string, toolName: string, definitionHash: string): Promise<void> {
+      return serialized(async () => {
+        const all = await readAll()
+        const cfg = all.find(s => s.id === id)
+        const cur = cfg?.approvedTools[toolName]
+        if (!cfg || cfg.bindingHash !== bindingHash || !cur || cur.definitionHash !== definitionHash || cur.confirmEachCall) return
+        const next = { ...cfg, approvedTools: { ...cfg.approvedTools, [toolName]: { ...cur, confirmEachCall: true } } }
+        await writeAll(all.map(s => (s.id === id ? next : s)))
+      })
+    },
     setReadOnlyConfirmed(id: string, confirmed: boolean): Promise<McpServerConfig> {
       return serialized(async () => {
         const all = await readAll()

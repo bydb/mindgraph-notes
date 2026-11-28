@@ -11,7 +11,7 @@ import { app, dialog, ipcMain, safeStorage, shell, BrowserWindow, type IpcMainIn
 import { createMcpMicrosoftLogin, type McpMicrosoftLogin } from './microsoftLogin'
 import { MicrosoftAuthError } from '../email/microsoftAuth'
 import {
-  type McpServerConfig, type McpToolView, type McpForeignData, toolBlockedReason, toolMustConfirmEachCall, toolConfirmsEachCall
+  type McpServerConfig, type McpToolView, type McpForeignData, toolBlockedReason, toolMustConfirmEachCall, toolConfirmsEachCall, serverSaysToolChanges
 } from '../../shared/mcp'
 import { createMcpStore, normalizeStdioInput, normalizeHttpInput, toolDefinitionHash, type StdioInput, type HttpInput, type McpStore } from './store'
 import { openMcpSession, stdioStartBlocker } from './client'
@@ -99,7 +99,8 @@ function publicServer(cfg: McpServerConfig) {
     catalogId: cfg.catalogId ?? null,
     personalData: serverHasPersonalData(cfg),
     approvedTools: Object.keys(cfg.approvedTools).sort(),
-    /** Davon mit Rückfrage vor jedem Aufruf (gewählt oder durch den Namen erzwungen). */
+    /** Davon mit Rückfrage vor jedem Aufruf (gewählt oder durch den Namen erzwungen). Hinweise des
+     *  Dienstes kennt diese Liste erst, nachdem „Werkzeuge anzeigen“ sie in die Ablage nachgezogen hat. */
     confirmEachCallTools: Object.entries(cfg.approvedTools).filter(([n, a]) => toolConfirmsEachCall(n, a)).map(([n]) => n).sort(),
     // Summe der bei der Freigabe geschätzten Kosten; ältere Freigaben ohne Wert → null (unbekannt).
     approvedTokens: Object.values(cfg.approvedTools).every(a => typeof a.tokens === 'number') ? Object.values(cfg.approvedTools).reduce((n, a) => n + (a.tokens ?? 0), 0) : null,
@@ -232,7 +233,7 @@ const fail = (e: unknown) => ({ success: false as const, error: e instanceof Err
 export function registerMcpIpc(deps: McpIpcDeps): void {
   const store = getMcpStore()
   // Letzte Abfrage je Server: Bindung + Prüfsummen der Werkzeuge, wie der Main sie gesehen hat.
-  const inspected = new Map<string, { bindingHash: string; tools: Map<string, { hash: string; blocked: string | null; description: string; params: string[]; tokens: number }> }>()
+  const inspected = new Map<string, { bindingHash: string; tools: Map<string, { hash: string; blocked: string | null; description: string; params: string[]; tokens: number; must: boolean; saysChanges: boolean }> }>()
 
   const guard = (event: IpcMainInvokeEvent) => {
     if (!deps.isTrustedSender(event)) throw new Error('Nicht autorisierter Aufrufer')
@@ -593,12 +594,12 @@ export function registerMcpIpc(deps: McpIpcDeps): void {
       const t0 = Date.now()
       const session = await openMcpSession(cfg, store, { vaultPath, knownVaults: deps.getApprovedVaultRoots(), getMicrosoftToken: mcpMicrosoftToken, getOAuthToken: mcpOAuthToken })
       try {
-        const tools = new Map<string, { hash: string; blocked: string | null; description: string; params: string[]; tokens: number }>()
+        const tools = new Map<string, { hash: string; blocked: string | null; description: string; params: string[]; tokens: number; must: boolean; saysChanges: boolean }>()
         const views: McpToolView[] = session.tools.map(t => {
           const hash = toolDefinitionHash(t)
           const blocked = toolBlockedReason(cfg.id, t, cfg.profile)
           const params = Object.keys((t.inputSchema as { properties?: Record<string, unknown> } | undefined)?.properties ?? {})
-          tools.set(t.name, { hash, blocked, description: (t.description ?? '').slice(0, 600), params, tokens: mcpToolTokenCost(cfg.id, cfg.label, t) })
+          tools.set(t.name, { hash, blocked, description: (t.description ?? '').slice(0, 600), params, tokens: mcpToolTokenCost(cfg.id, cfg.label, t), must: toolMustConfirmEachCall(t.name, t.annotations), saysChanges: serverSaysToolChanges(t.annotations) })
           const approved = cfg.approvedTools[t.name]
           return {
             name: t.name,
@@ -607,9 +608,10 @@ export function registerMcpIpc(deps: McpIpcDeps): void {
             approved: !!approved && approved.definitionHash === hash && !blocked,
             ...(blocked ? { blockedReason: blocked } : approved && approved.definitionHash !== hash ? { blockedReason: 'Seit der Freigabe geändert — bitte prüfen und neu freigeben.' } : {}),
             ...(typeof t.annotations?.readOnlyHint === 'boolean' ? { serverSaysReadOnly: t.annotations.readOnlyHint } : {}),
+            ...(serverSaysToolChanges(t.annotations) ? { serverSaysChanges: true } : {}),
             approxTokens: mcpToolTokenCost(cfg.id, cfg.label, t),
-            ...(approved && approved.definitionHash === hash && toolConfirmsEachCall(t.name, approved) ? { confirmEachCall: true } : {}),
-            ...(toolMustConfirmEachCall(t.name) ? { mustConfirmEachCall: true } : {})
+            ...(approved && approved.definitionHash === hash && toolConfirmsEachCall(t.name, approved, t.annotations) ? { confirmEachCall: true } : {}),
+            ...(toolMustConfirmEachCall(t.name, t.annotations) ? { mustConfirmEachCall: true } : {})
           }
         })
         inspected.set(id, { bindingHash: cfg.bindingHash, tools })
@@ -618,7 +620,12 @@ export function registerMcpIpc(deps: McpIpcDeps): void {
           const now = tools.get(name)
           if (!now || now.hash !== a.definitionHash || now.blocked) await store.setToolApproval(id, cfg.bindingHash, name, null)
           // Größe frisch halten (Codex F47): gleiche Freigabe, aktuelle Schätzung.
-          else if (a.tokens !== now.tokens) await store.refreshToolTokens(id, cfg.bindingHash, name, a.definitionHash, now.tokens)
+          else {
+            if (a.tokens !== now.tokens) await store.refreshToolTokens(id, cfg.bindingHash, name, a.definitionHash, now.tokens)
+            // Stufe nachziehen (Prüfung F21): Fragt der Lauf wegen Name oder Hinweis ohnehin, soll die
+            // Ablage — und damit die Übersicht — dasselbe sagen. Nur strenger, nie zurück.
+            if (now.must && !a.confirmEachCall) await store.raiseToolConfirm(id, cfg.bindingHash, name, a.definitionHash)
+          }
         }
         return ok({ tools: views, ms: Date.now() - t0 })
       } finally {
@@ -644,7 +651,8 @@ export function registerMcpIpc(deps: McpIpcDeps): void {
       // Werkzeuge freischalten.
       // Zwei Stufen (28.11.2026): mit Rückfrage vor jedem Aufruf oder ohne. Für auslösende
       // Werkzeuge (Name) gibt es nur die erste — der Knopf „ohne Rückfrage“ fehlt dann.
-      const must = toolMustConfirmEachCall(toolName)
+      // Aus der Abfrage des Main, nicht vom Renderer: Name oder Hinweis des Dienstes („kann ändern“).
+      const must = tool.must
       const win = BrowserWindow.fromWebContents(event.sender) || BrowserWindow.getFocusedWindow()
       const approveOpts: MessageBoxOptions = {
         type: 'question', buttons: must ? ['Abbrechen', 'Freigeben, vor jedem Aufruf fragen'] : ['Abbrechen', 'Freigeben, vor jedem Aufruf fragen', 'Freigeben ohne Rückfrage'], defaultId: 0, cancelId: 0,
@@ -661,7 +669,7 @@ export function registerMcpIpc(deps: McpIpcDeps): void {
           'Ändert der Server Beschreibung oder Parameter, erlischt die Freigabe.',
           '',
           must
-            ? 'Der Name deutet auf ein Werkzeug, das etwas auslöst. Deshalb fragt MindGraph vor jedem Aufruf und zeigt, womit es aufgerufen wird.'
+            ? `${tool.saysChanges ? 'Der Dienst gibt selbst an, dass dieses Werkzeug Daten ändern kann.' : 'Der Name deutet auf ein Werkzeug, das etwas auslöst.'} Deshalb fragt MindGraph vor jedem Aufruf und zeigt, womit es aufgerufen wird.`
             : '„Vor jedem Aufruf fragen“: MindGraph zeigt jeden Aufruf mit seinen Angaben, bevor er hinausgeht. „Ohne Rückfrage“ nur für Werkzeuge, die sicher nichts verändern.'
         ].join('\n')
       }
@@ -670,7 +678,9 @@ export function registerMcpIpc(deps: McpIpcDeps): void {
       const confirmEachCall = must || response === 1
       // Zwischen Anzeige und Klick kann eine neue Abfrage gelaufen sein — gegen den Stand von jetzt prüfen.
       const now = inspected.get(id)?.tools.get(toolName)
-      if (!now || now.hash !== tool.hash || (await store.get(id))?.bindingHash !== cfg.bindingHash) throw new Error('Das Werkzeug hat sich inzwischen geändert — bitte neu verbinden.')
+      // Auch die Einstufung muss noch dieselbe sein (Prüfung F19): Die Prüfsumme deckt die Hinweise des
+      // Dienstes nicht ab — meldet er das Werkzeug inzwischen als ändernd, galt der Dialog nicht mehr.
+      if (!now || now.hash !== tool.hash || now.must !== tool.must || now.saysChanges !== tool.saysChanges || (await store.get(id))?.bindingHash !== cfg.bindingHash) throw new Error('Das Werkzeug hat sich inzwischen geändert — bitte neu verbinden.')
       return ok({ server: publicServer(await store.setToolApproval(id, cfg.bindingHash, toolName, tool.hash, tool.tokens, confirmEachCall)) })
     } catch (e) { return fail(e) }
   })

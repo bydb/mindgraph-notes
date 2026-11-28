@@ -157,7 +157,9 @@ export async function prepareMcpForRun(opts: {
         if (blocked) { state.skipped.push(`${cfg.label}: ${toolName} (${blocked})`); continue }
         const name = agentToolName(cfg.id, toolName)!
         if (state.tools.has(name)) throw new Error(`Zwei externe Werkzeuge hätten denselben Namen: ${name}`)
-        const confirmEachCall = toolConfirmsEachCall(toolName, approval)
+        // Mit dem Hinweis, den der Dienst JETZT gibt: Meldet er ein früher ohne Rückfrage freigegebenes
+        // Werkzeug inzwischen als ändernd, fragt dieser Lauf.
+        const confirmEachCall = toolConfirmsEachCall(toolName, approval, def.annotations)
         state.tools.set(name, makeTool(state, session, cfg, name, def, confirmEachCall))
         state.targets.set(name, { session, cfg, def, confirmEachCall })
         const cost = mcpToolTokenCost(cfg.id, cfg.label, def)

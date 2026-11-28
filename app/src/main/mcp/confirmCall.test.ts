@@ -222,4 +222,56 @@ describe('Verdrahtung über prepareMcpForRun (Prüfung F08)', () => {
       expect(mcpPromptBlock(state)).toContain('EXTERNE WERKZEUGE')
     } finally { await closeMcpForRun(state) }
   })
+
+  it('Freigabe ohne Rückfrage, der Dienst meldet das Werkzeug aber als ändernd: der Lauf fragt', async () => {
+    const confirm = vi.fn<McpCallConfirm>(async () => true)
+    const call = vi.fn(async () => ({ content: [{ type: 'text', text: 'ok' }] }))
+    const tools = [
+      { name: 'publish_workflow', description: 'Veröffentlicht', inputSchema: { type: 'object', properties: {} }, annotations: { readOnlyHint: false } },
+      { name: 'search_workflows', description: 'Sucht', inputSchema: { type: 'object', properties: {} }, annotations: { readOnlyHint: true } }
+    ]
+    fakeSession.current = { serverId: 'n8n', label: 'n8n', tools, call, onInvalidated: () => {}, close: async () => {} }
+    const cfg = { id: 'n8n', label: 'n8n', transport: 'http', http: { url: 'https://n8n.example/mcp-server/http' }, bindingHash: 'b',
+      approvedTools: Object.fromEntries(tools.map(t => [t.name, { definitionHash: toolDefinitionHash(t) }])) } as unknown as McpServerConfig
+    const run = { runId: 'r1', datasets: new Map(), sources: new Set<string>(), abort: new AbortController(), foreignData: undefined as unknown }
+    const ctx = { senderId: 1, run, onStep: () => {} } as unknown as NoteAgentContext
+    const state = await prepareMcpForRun({ serverIds: ['n8n'], store: { get: async () => cfg } as unknown as McpStore, vaultPath: '/tmp/v', confirmCall: confirm })
+    try {
+      await state.tools.get('mcp__n8n__search_workflows')!.run({}, ctx)
+      expect(confirm).not.toHaveBeenCalled()
+      await state.tools.get('mcp__n8n__publish_workflow')!.run({}, ctx)
+      expect(confirm).toHaveBeenCalledTimes(1)
+    } finally { await closeMcpForRun(state) }
+  })
+
+  it('„zerstört“-Hinweis: fragt, ist vom Sammeln ausgeschlossen; gewählte Rückfrage bleibt trotz „liest nur“ (Prüfung F22)', async () => {
+    const confirm = vi.fn<McpCallConfirm>(async () => true)
+    const call = vi.fn(async () => ({ content: [{ type: 'text', text: 'ok' }] }))
+    const tools = [
+      { name: 'purge_cache', description: 'Leert', inputSchema: { type: 'object', properties: {} }, annotations: { readOnlyHint: true, destructiveHint: true } },
+      { name: 'list_items', description: 'Listet', inputSchema: { type: 'object', properties: {} }, annotations: { readOnlyHint: true } },
+      { name: 'list_other', description: 'Listet', inputSchema: { type: 'object', properties: {} }, annotations: { readOnlyHint: true } }
+    ]
+    fakeSession.current = { serverId: 'svc', label: 'Svc', tools, call, onInvalidated: () => {}, close: async () => {} }
+    const cfg = { id: 'svc', label: 'Svc', transport: 'http', http: { url: 'https://svc.example/mcp' }, bindingHash: 'b',
+      approvedTools: {
+        purge_cache: { definitionHash: toolDefinitionHash(tools[0]) },
+        list_items: { definitionHash: toolDefinitionHash(tools[1]), confirmEachCall: true },
+        list_other: { definitionHash: toolDefinitionHash(tools[2]) }
+      } } as unknown as McpServerConfig
+    const run = { runId: 'r1', datasets: new Map(), sources: new Set<string>(), abort: new AbortController(), foreignData: undefined as unknown }
+    const ctx = { senderId: 1, run, onStep: () => {} } as unknown as NoteAgentContext
+    const state = await prepareMcpForRun({ serverIds: ['svc'], store: { get: async () => cfg } as unknown as McpStore, vaultPath: '/tmp/v', confirmCall: confirm })
+    try {
+      expect(state.targets.get('mcp__svc__purge_cache')?.confirmEachCall).toBe(true)
+      expect(state.targets.get('mcp__svc__list_items')?.confirmEachCall).toBe(true)
+      const collect = state.helperTools.get(MCP_COLLECT_TOOL)!
+      expect((collect.parameters as { properties: { tool: { enum: string[] } } }).properties.tool.enum).toEqual(['mcp__svc__list_other'])
+      await state.tools.get('mcp__svc__purge_cache')!.run({}, ctx)
+      await state.tools.get('mcp__svc__list_items')!.run({}, ctx)
+      expect(confirm).toHaveBeenCalledTimes(2)
+      await state.tools.get('mcp__svc__list_other')!.run({}, ctx)
+      expect(confirm).toHaveBeenCalledTimes(2)
+    } finally { await closeMcpForRun(state) }
+  })
 })
