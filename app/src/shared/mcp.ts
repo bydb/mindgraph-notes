@@ -54,6 +54,11 @@ export interface McpApprovedTool {
   definitionHash: string
   /** Geschätzte Kosten im Modellkontext bei der Freigabe — nur für Anzeigen (F45). */
   tokens?: number
+  /**
+   * Vor JEDEM Aufruf fragt der Main im nativen Dialog (28.11.2026). Fehlt das Feld (Freigaben von
+   * früher), gilt „ohne Rückfrage“ — außer der Name fällt unter `toolMustConfirmEachCall`.
+   */
+  confirmEachCall?: boolean
 }
 
 export interface McpServerConfig {
@@ -93,6 +98,10 @@ export interface McpToolView {
   serverSaysReadOnly?: boolean
   /** Ungefähre Token, die das Werkzeug im Modellkontext belegt (Beschreibung + Schema). */
   approxTokens?: number
+  /** Freigegeben mit Rückfrage vor jedem Aufruf. */
+  confirmEachCall?: boolean
+  /** Der Name deutet auf ein auslösendes Werkzeug: freigebbar nur mit Rückfrage je Aufruf. */
+  mustConfirmEachCall?: boolean
 }
 
 // ── Grenzen ────────────────────────────────────────────────────────────────────────────────
@@ -218,6 +227,233 @@ const DYNAMIC_TOOL_NAMES = new Set([
   'bc_data_find_tables', 'bc_data_get_table_schema', 'bc_data_get_table_relations', 'bc_data_query',
   'list_companies', 'list_environments'
 ])
+
+/**
+ * Werkzeuge, die etwas AUSLÖSEN (Ablauf starten, Aktion ausführen) — freigebbar nur mit Rückfrage
+ * vor jedem Aufruf. Anlass: n8ns `execute_workflow` (28.11.2026): Die Prüfsumme deckt Name,
+ * Beschreibung und Parameter ab, nicht die Wirkung; welcher Ablauf startet, entscheidet erst das
+ * Argument, und das Fremdsystem kann später weitere Abläufe freischalten. Die Regel ist bewusst
+ * eng (Verb am Namensanfang) — sie ist eine Untergrenze, keine Erkennung von „schreibt“: das kann
+ * die App nicht wissen. Für alles andere wählt der Nutzer die Stufe bei der Freigabe.
+ */
+// Die fünf Verben als eigenes WORTSTÜCK des Namens, egal in welcher Schreibweise (Prüfung F04,
+// F12): `run`, `execute_workflow`, `executeWorkflow`, `ExecuteWorkflow`, `n8nExecuteWorkflow`,
+// `n8n_execute_workflow`, `workflow_run`. Der Name wird an Trennzeichen und an Groß-/Klein-Grenzen
+// zerlegt; mitten im Wort trifft nichts (`runtime_info`, `starts`, `restart_hint`, `runner`).
+// Bewusst in Kauf genommen: Lesewerkzeuge wie `get_run` fragen dann auch — lästig, aber nie die
+// unsichere Richtung.
+const ACTION_VERBS = new Set(['execute', 'run', 'trigger', 'invoke', 'start'])
+
+export function toolNameWords(toolName: string): string[] {
+  return toolName
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2')
+    // Ziffern direkt am Wort trennen (Prüfung F16): `execute2`, `run2Workflow`, `v2run`.
+    .replace(/([A-Za-z])([0-9])/g, '$1_$2')
+    .replace(/([0-9])([A-Za-z])/g, '$1_$2')
+    .split(/[^A-Za-z0-9]+/)
+    .filter(Boolean)
+    .map(w => w.toLowerCase())
+}
+
+export function toolMustConfirmEachCall(toolName: string): boolean {
+  return toolNameWords(toolName).some(w => ACTION_VERBS.has(w))
+}
+
+/** Fragt dieser Aufruf vorher? Erzwungen durch den Namen oder bei der Freigabe so gewählt. */
+export function toolConfirmsEachCall(toolName: string, approval: Pick<McpApprovedTool, 'confirmEachCall'> | undefined): boolean {
+  return toolMustConfirmEachCall(toolName) || approval?.confirmEachCall === true
+}
+
+/** So viele Zeichen EINES Werts zeigt die Rückfrage höchstens; längere Werte tragen ihre Gesamtlänge. */
+export const MCP_CONFIRM_VALUE_CHARS = 200
+/** So viele Feldzeilen zeigt die Rückfrage höchstens — der native Dialog blättert nicht. */
+export const MCP_CONFIRM_MAX_LINES = 24
+/** Zeichen aller Feldzeilen zusammen; darüber werden die Werte kürzer gezeigt (Dialoghöhe). */
+export const MCP_CONFIRM_TOTAL_CHARS = 2_000
+/** Nach so vielen Ablehnungen bei EINEM Server ist er für den Lauf gesperrt (egal welches Werkzeug). */
+export const MCP_MAX_CALL_DECLINES = 2
+
+const CONFIRM_MAX_DEPTH = 12
+const CONFIRM_MAX_LEAVES = 2_000
+const CONFIRM_MAX_HIDDEN_NAMES = 12
+/** Länger wird ein Feldname (Pfad) in der Mitte gekürzt — immer mit ACHTUNG. */
+const CONFIRM_MAX_NAME_CHARS = 100
+
+/**
+ * Zeichen, die im Dialog roh erscheinen dürfen: druckbares ASCII, westeuropäische Buchstaben und
+ * Zeichen (ohne geschütztes Leerzeichen und weiches Trennzeichen) und die üblichen deutschen
+ * Satzzeichen. ERLAUBT-Liste statt Verbotsliste (Prüfung F14): Eine Liste unsichtbarer Zeichen war
+ * zweimal unvollständig (Tag-Zeichen, Variantenwähler, Füllzeichen). Alles andere wird als
+ * `\u{…}` ausgeschrieben — auch sichtbare Schrift außerhalb der Liste (Kyrillisch, Chinesisch):
+ * lieber schwer lesbar als täuschend.
+ */
+const CONFIRM_PLAIN_CHAR = /^[ -~\u00a1-\u00ac\u00ae-\u00ff€„“”‚‘’–—…]$/
+
+function visibleText(text: string): string {
+  let out = ''
+  // Über Codepunkte laufen, nicht über Code-Einheiten: sonst zerfallen Zeichen oberhalb U+FFFF.
+  for (const ch of text) out += CONFIRM_PLAIN_CHAR.test(ch) ? ch : `\\u{${ch.codePointAt(0)!.toString(16)}}`
+  return out
+}
+
+/** Ein Namensstück für die Anzeige: schlichte Namen roh, alles andere in Anführungszeichen und maskiert. */
+function showKeySegment(seg: string): string {
+  return /^[A-Za-z0-9_$@#äöüÄÖÜß-]+$/.test(seg) ? seg : visibleText(JSON.stringify(seg))
+}
+
+function shortenMiddle(text: string, max: number): string {
+  if (text.length <= max) return text
+  const head = Math.ceil((max - 1) * 0.45)
+  return `${text.slice(0, head)}…${text.slice(text.length - (max - 1 - head))}`
+}
+
+interface ConfirmLeaf { path: string; value: string }
+
+/** Löst bis zu den Einzelwerten auf. Gibt false zurück, wenn eine Grenze die Auflösung beendet hat. */
+function flattenArgs(value: unknown, path: string, depth: number, out: ConfirmLeaf[]): boolean {
+  if (out.length >= CONFIRM_MAX_LEAVES) return false
+  if (value && typeof value === 'object') {
+    if (depth >= CONFIRM_MAX_DEPTH) { out.push({ path, value: '(tiefer verschachtelt, nicht aufgelöst)' }); return false }
+    // Ohne Zwischenliste laufen (Prüfung F15): die Grenze soll auch den Aufwand begrenzen.
+    let complete = true
+    let any = false
+    if (Array.isArray(value)) {
+      for (let i = 0; i < value.length; i++) {
+        any = true
+        if (out.length >= CONFIRM_MAX_LEAVES) return false
+        if (!flattenArgs(value[i], `${path}[${i}]`, depth + 1, out)) complete = false
+      }
+      if (!any) out.push({ path, value: '[]' })
+      return complete
+    }
+    for (const k in value as Record<string, unknown>) {
+      if (!Object.prototype.hasOwnProperty.call(value, k)) continue
+      any = true
+      if (out.length >= CONFIRM_MAX_LEAVES) return false
+      if (!flattenArgs((value as Record<string, unknown>)[k], `${path}.${showKeySegment(k)}`, depth + 1, out)) complete = false
+    }
+    if (!any) out.push({ path, value: '{}' })
+    return complete
+  }
+  out.push({ path, value: visibleText(typeof value === 'string' ? JSON.stringify(value) : String(value)) })
+  return true
+}
+
+/**
+ * Argumente für die Rückfrage vor einem Aufruf. Regeln (Prüfungen F01, F09–F11):
+ * - JEDES Feld der obersten Ebene bekommt mindestens eine eigene Zeile — weder ein langer Wert noch
+ *   eine lange Liste kann ein anderes Feld aus dem Fenster drängen.
+ * - Verschachteltes wird bis zu den Einzelwerten aufgelöst (`inputs.betrag`); passt ein Feld nicht
+ *   ganz, steht dabei, wie viele seiner Werte fehlen.
+ * - Namen und Werte sind einzeilig und ohne unsichtbare Zeichen; ein leerer Name erscheint als `""`.
+ * - „(ohne Argumente)“ nur, wenn wirklich nichts gesendet wird.
+ * - Ist irgendetwas nicht vollständig zu sehen, steht das als ACHTUNG ZUERST im Text.
+ */
+export function formatCallArgsForConfirm(
+  args: Record<string, unknown>,
+  maxValue = MCP_CONFIRM_VALUE_CHARS,
+  maxLines = MCP_CONFIRM_MAX_LINES
+): { text: string; full: string; truncated: boolean } {
+  let full: string
+  let incomplete = false
+  try {
+    full = JSON.stringify(args, null, 2) ?? '{}'
+    // Angezeigt wird das Abbild, das auch hinausgeht (Prüfung F17): Was JSON weglässt oder
+    // umformt (undefined, NaN, Date, toJSON), sähe am rohen Objekt anders aus als im Versand.
+    args = JSON.parse(full) as Record<string, unknown>
+  } catch { full = '(nicht als Text darstellbar)'; incomplete = true }
+  let topKeys: string[]
+  try { topKeys = Object.keys(args ?? {}) } catch { topKeys = [] }
+  if (args && typeof args === 'object' && !Array.isArray(args) && topKeys.length === 0) return { text: '(ohne Argumente)', full, truncated: false }
+
+  // Je oberstem Feld eine Gruppe mit ihren Einzelwerten.
+  if (!args || typeof args !== 'object' || Array.isArray(args)) incomplete = true
+  // Nur die Felder auflösen, die eine Zeile bekommen (Prüfung F15); der Rest wird nur benannt.
+  const groups: Array<{ name: string; leaves: ConfirmLeaf[]; capped: boolean }> = []
+  for (const k of topKeys.slice(0, maxLines)) {
+    const leaves: ConfirmLeaf[] = []
+    const name = showKeySegment(k)
+    let capped = false
+    try {
+      if (!flattenArgs((args as Record<string, unknown>)[k], name, 1, leaves)) { capped = true; incomplete = true }
+    } catch { capped = true; incomplete = true }
+    if (leaves.length === 0) { leaves.push({ path: name, value: '(nicht darstellbar)' }); incomplete = true }
+    groups.push({ name, leaves, capped })
+  }
+  const hiddenKeys = topKeys.slice(maxLines)
+
+  // Zeilen verteilen: erst eine je Feld, den Rest reihum an Felder, die mehr brauchen.
+  const shown = groups
+  const quota = shown.map(() => 1)
+  let rest = maxLines - shown.length
+  for (;;) {
+    const needy = shown.map((_, i) => i).filter(i => quota[i] < shown[i].leaves.length)
+    if (needy.length === 0 || rest <= 0) break
+    const per = Math.max(1, Math.floor(rest / needy.length))
+    for (const i of needy) {
+      const add = Math.min(per, shown[i].leaves.length - quota[i], rest)
+      quota[i] += add
+      rest -= add
+      if (rest <= 0) break
+    }
+  }
+
+  const render = (valueMax: number, nameMax: number) => {
+    let cut = 0
+    let partial = 0
+    let namesCut = 0
+    const lines: string[] = []
+    // Ein gekürzter Name ist „nicht vollständig zu sehen“ und wird gezählt (Prüfung F13): zwei
+    // Pfade, die sich nur in der Mitte unterscheiden, sehen gekürzt gleich aus.
+    const shortName = (name: string) => {
+      if (name.length > nameMax) namesCut++
+      return shortenMiddle(name, nameMax)
+    }
+    const line = (leaf: ConfirmLeaf) => {
+      const key = shortName(leaf.path)
+      if (leaf.value.length <= valueMax) return `${key}: ${leaf.value}`
+      cut++
+      return `${key}: ${leaf.value.slice(0, valueMax)}… (${leaf.value.length.toLocaleString('de-DE')} Zeichen, hier gekürzt)`
+    }
+    shown.forEach((g, i) => {
+      if (quota[i] >= g.leaves.length) { for (const l of g.leaves) lines.push(line(l)); return }
+      partial++
+      const visible = g.leaves.slice(0, quota[i] - 1)
+      for (const l of visible) lines.push(line(l))
+      const missing = g.leaves.length - visible.length
+      // Hat die Mengengrenze gegriffen, ist die wahre Anzahl unbekannt — dann „mindestens“ (F15).
+      const least = g.capped ? 'mindestens ' : ''
+      lines.push(`${shortName(g.name)}: ${visible.length ? '… ' : ''}${least}${missing.toLocaleString('de-DE')} ${visible.length ? 'weitere ' : ''}Werte hier nicht gezeigt (${least}${g.leaves.length.toLocaleString('de-DE')} insgesamt)`)
+    })
+    return { lines, cut, partial, namesCut }
+  }
+  // Passt es insgesamt nicht, erst die Werte kürzer zeigen, dann auch die Namen (Prüfung F18) —
+  // beides zählt mit und steht als ACHTUNG im Text.
+  let valueMax = maxValue
+  let nameMax = CONFIRM_MAX_NAME_CHARS
+  let out = render(valueMax, nameMax)
+  while (out.lines.join('\n').length > MCP_CONFIRM_TOTAL_CHARS && (valueMax > 40 || nameMax > 40)) {
+    if (valueMax > 40) valueMax = Math.max(40, Math.floor(valueMax / 2))
+    else nameMax = nameMax > 60 ? 60 : 40
+    out = render(valueMax, nameMax)
+  }
+
+  const notes: string[] = []
+  const hidden = hiddenKeys
+  if (hidden.length) {
+    const named = hidden.slice(0, CONFIRM_MAX_HIDDEN_NAMES).map(k => shortenMiddle(showKeySegment(k), 40)).join(', ')
+    const more = hidden.length - CONFIRM_MAX_HIDDEN_NAMES
+    notes.push(`ACHTUNG: ${hidden.length.toLocaleString('de-DE')} weitere Felder passen nicht in dieses Fenster: ${named}${more > 0 ? ` und ${more.toLocaleString('de-DE')} weitere` : ''}`)
+  }
+  if (out.partial) notes.push(`ACHTUNG: ${out.partial === 1 ? 'Ein Feld ist' : `${out.partial} Felder sind`} nur zum Teil gezeigt.`)
+  if (out.cut) notes.push(`ACHTUNG: ${out.cut === 1 ? 'Ein Wert ist' : `${out.cut} Werte sind`} gekürzt.`)
+  if (out.namesCut) notes.push(`ACHTUNG: ${out.namesCut === 1 ? 'Ein Feldname ist' : `${out.namesCut} Feldnamen sind`} in der Mitte gekürzt (…) — verschiedene Namen können hier gleich aussehen.`)
+  if (incomplete) notes.push('ACHTUNG: Die Angaben ließen sich nicht vollständig aufbereiten.')
+  const truncated = notes.length > 0
+  if (truncated) notes.push('Der volle Wortlaut steht im Lauf-Protokoll, ist aber erst nach diesem Fenster lesbar. Im Zweifel ablehnen.', '')
+  return { text: [...notes, ...out.lines].join('\n'), full, truncated }
+}
 
 /**
  * Business Central: dokumentiertes Lesemuster `List_<EntitySet>_PAG<ID>` / `List_<EntitySet>_QRY<ID>`

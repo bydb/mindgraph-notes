@@ -23,7 +23,7 @@ import { chooseAgentContext, agentContextNote } from '../../shared/agentContext'
 import { type CloudProviderSettings } from '../../shared/llmBackend'
 import { petrolCloudAllowed } from '../../shared/webChat'
 import { isTrustedSender } from '../plugins/transport'
-import { getMcpStore, mcpMicrosoftToken, mcpOAuthToken, confirmMcpPersonalDataForRun } from '../mcp/ipc'
+import { getMcpStore, mcpMicrosoftToken, mcpOAuthToken, confirmMcpPersonalDataForRun, mcpCallConfirmer } from '../mcp/ipc'
 import { prepareMcpForRun, closeMcpForRun, mcpProvenance, type McpRunState } from '../mcp/agentTools'
 import { mcpRunGate } from '../../shared/mcp'
 import { registerContextAttachment, registerContextFolder, removeContextAttachment, clearContextAttachments } from './contextFiles'
@@ -688,7 +688,7 @@ export function registerNoteAgentIpc(deps: NoteAgentIpcDeps): void {
       let mcp: McpRunState | undefined
       if (mcpGate.serverIds.length > 0) {
         try {
-          mcp = await prepareMcpForRun({ serverIds: mcpGate.serverIds, store: getMcpStore(), vaultPath: params.vaultPath, knownVaults: getApprovedVaultRoots(), getMicrosoftToken: mcpMicrosoftToken, getOAuthToken: mcpOAuthToken, expectedBindings: personal.bindings })
+          mcp = await prepareMcpForRun({ serverIds: mcpGate.serverIds, store: getMcpStore(), vaultPath: params.vaultPath, knownVaults: getApprovedVaultRoots(), getMicrosoftToken: mcpMicrosoftToken, getOAuthToken: mcpOAuthToken, expectedBindings: personal.bindings, confirmCall: mcpCallConfirmer(event.sender) })
         } catch (e) {
           return { success: false, error: e instanceof Error ? e.message : String(e) }
         }

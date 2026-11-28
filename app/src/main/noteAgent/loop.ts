@@ -918,8 +918,11 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
           content
         })
       } catch (e) {
+        // Abbruch nie als Werkzeugfehler weiterreichen (Prüfung F07): In der letzten Runde oder bei
+        // vollem Kontext endete ein abgebrochener Lauf sonst regulär und galt als fertig.
+        if (run.abort.signal.aborted) throw new Error('Abgebrochen')
         const msg = e instanceof Error ? e.message : String(e)
-        if (!run.abort.signal.aborted) onStep(nextSeq(run), call.name, shortToolError(msg))
+        onStep(nextSeq(run), call.name, shortToolError(msg))
         pushMessage({
           role: 'tool',
           tool_call_id: call.id,

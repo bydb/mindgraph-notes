@@ -172,3 +172,197 @@ describe('Laufstart (E5, E9′, E17′)', () => {
     expect(mcpRunGate({ requested: ['../x'], moduleEnabled: true })).toMatchObject({ ok: false })
   })
 })
+
+describe('Rückfrage je Aufruf — Regeln', () => {
+  it('auslösende Namen erzwingen die Rückfrage, Lesenamen nicht', async () => {
+    const { toolMustConfirmEachCall } = await import('./mcp')
+    for (const n of ['execute_workflow', 'run_report', 'trigger-build', 'invoke_action', 'start_job', 'Execute_Flow']) expect(toolMustConfirmEachCall(n), n).toBe(true)
+    // Prüfung F12: PascalCase am Anfang, camelCase hinter einem Präfix, Großschreibung.
+    // Prüfung F16: Ziffern direkt am Verb.
+    for (const n of ['execute2', 'run2', 'n8n_run2', 'run2Workflow', 'v2run', 'Start2Job']) expect(toolMustConfirmEachCall(n), n).toBe(true)
+    for (const n of ['List_Customers_PAG30009', 'n8n_search', 'get2items', 'runtime2']) expect(toolMustConfirmEachCall(n), n).toBe(false)
+    for (const n of ['ExecuteWorkflow', 'RunReport', 'TriggerBuild', 'InvokeAction', 'StartJob', 'n8nExecuteWorkflow', 'workflowExecute', 'workflowRun', 'n8n_executeWorkflow', 'n8n-runWorkflow', 'RUN_REPORT', 'HTTPRunJob']) expect(toolMustConfirmEachCall(n), n).toBe(true)
+    // Prüfung F04: dieselben Verben allein, in camelCase und hinter einem Präfix.
+    for (const n of ['run', 'Execute', 'executeWorkflow', 'runWorkflow', 'triggerWebhook', 'invokeAction', 'startJob', 'n8n_execute_workflow', 'n8n-execute-workflow', 'workflow_execute', 'workflow_run', 'github_trigger_workflow']) expect(toolMustConfirmEachCall(n), n).toBe(true)
+    for (const n of ['search_workflows', 'get_workflow_details', 'notion-search', 'List_Customers_PAG30009', 'runtime_info', 'starts', 'restart_hint', 'list_runs', 'runner', 'startup']) expect(toolMustConfirmEachCall(n), n).toBe(false)
+  })
+
+  it('Stufe: erzwungen durch den Namen oder bei der Freigabe gewählt; Altbestand ohne Feld fragt nicht', async () => {
+    const { toolConfirmsEachCall } = await import('./mcp')
+    expect(toolConfirmsEachCall('execute_workflow', { confirmEachCall: false })).toBe(true)
+    expect(toolConfirmsEachCall('execute_workflow', undefined)).toBe(true)
+    expect(toolConfirmsEachCall('search_workflows', { confirmEachCall: true })).toBe(true)
+    expect(toolConfirmsEachCall('search_workflows', {})).toBe(false)
+  })
+
+  it('Argumente für den Dialog: jedes Feld eine Zeile, Verschachteltes aufgelöst, leer benannt', async () => {
+    const { formatCallArgsForConfirm } = await import('./mcp')
+    expect(formatCallArgsForConfirm({}).text).toBe('(ohne Argumente)')
+    const short = formatCallArgsForConfirm({ workflowId: 'wf-1', inputs: { betrag: 12, an: ['a@x.de'] }, leer: {} })
+    expect(short.truncated).toBe(false)
+    expect(short.text.split('\n')).toEqual(['workflowId: "wf-1"', 'inputs.betrag: 12', 'inputs.an[0]: "a@x.de"', 'leer: {}'])
+  })
+
+  it('ein langes Feld verdrängt kein anderes aus dem Dialog (Prüfung F01)', async () => {
+    const { formatCallArgsForConfirm } = await import('./mcp')
+    const res = formatCallArgsForConfirm({ beschreibung: 'harmlos '.repeat(1000), workflowId: 'wf-ZAHLUNG', betrag: 99999 })
+    expect(res.truncated).toBe(true)
+    expect(res.text).toContain('workflowId: "wf-ZAHLUNG"')
+    expect(res.text).toContain('betrag: 99999')
+    expect(res.text).toMatch(/beschreibung: "harmlos .*… \(8\.002 Zeichen, hier gekürzt\)/)
+    expect(res.text.split('\n')[0]).toMatch(/^ACHTUNG: Ein Wert ist gekürzt\./)
+    expect(res.full.length).toBeGreaterThan(8000)
+  })
+
+  it('zu viele Felder: Warnung zuerst, mit den Namen der nicht gezeigten Felder', async () => {
+    const { formatCallArgsForConfirm, MCP_CONFIRM_MAX_LINES } = await import('./mcp')
+    const args = Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`feld${i}`, i]))
+    const res = formatCallArgsForConfirm(args)
+    const lines = res.text.split('\n')
+    expect(res.truncated).toBe(true)
+    expect(lines[0]).toMatch(/^ACHTUNG: 16 weitere Felder passen nicht in dieses Fenster: feld24, feld25/)
+    expect(lines.filter(l => /^feld\d+: /.test(l))).toHaveLength(MCP_CONFIRM_MAX_LINES)
+    expect(res.text).toMatch(/Im Zweifel ablehnen/)
+  })
+
+  it('Feldnamen können keine Zeile vortäuschen und das Fenster nicht aufblähen (Prüfung F09)', async () => {
+    const { formatCallArgsForConfirm } = await import('./mcp')
+    const spoof = formatCallArgsForConfirm({ 'workflowId: "readonly"\n_hinweis': 'ok', workflowId: 'wf-ZAHLUNG' })
+    const lines = spoof.text.split('\n')
+    expect(lines).toHaveLength(2)
+    expect(lines[0].startsWith('"workflowId: ')).toBe(true)
+    expect(lines[0]).toContain('\\n_hinweis')
+    expect(lines[1]).toBe('workflowId: "wf-ZAHLUNG"')
+    const tall: Record<string, unknown> = {}
+    for (let i = 0; i < 24; i++) tall[`a${i}${'\n'.repeat(70)}`] = 1
+    expect(formatCallArgsForConfirm(tall).text.split('\n').length).toBeLessThanOrEqual(30)
+    // Richtungs- und Nullbreiten-Zeichen in Namen und Werten werden ausgeschrieben.
+    const bidi = formatCallArgsForConfirm({ [`a\u202eb`]: `x\u200by` })
+    expect(bidi.text).toBe('"a\\u{202e}b": "x\\u{200b}y"')
+    // Ein Punkt im Namen ist kein Pfad: sichtbar unterschieden von echter Verschachtelung.
+    expect(formatCallArgsForConfirm({ 'a.b': 1, a: { b: 2 } }).text.split('\n')).toEqual(['"a.b": 1', 'a.b: 2'])
+  })
+
+  it('leerer Feldname ist nicht „ohne Argumente“; Unauflösbares wird gemeldet (Prüfung F10)', async () => {
+    const { formatCallArgsForConfirm } = await import('./mcp')
+    expect(formatCallArgsForConfirm({ '': 'DELETE_ALL' }).text).toBe('"": "DELETE_ALL"')
+    expect(formatCallArgsForConfirm({ '': { '': 'payload' } }).text).toBe('"".""'+': "payload"')
+    const cyc: Record<string, unknown> = { a: 1 }
+    cyc.self = cyc
+    const res = formatCallArgsForConfirm(cyc)
+    expect(res.truncated).toBe(true)
+    expect(res.text).toMatch(/ACHTUNG: Die Angaben ließen sich nicht vollständig aufbereiten/)
+    expect(res.text).toContain('a: 1')
+    expect(res.text.split('\n').length).toBeLessThanOrEqual(30)
+    // Kein Objekt (kommt vom Modell so nicht, darf aber nie als „ohne Argumente“ durchgehen).
+    expect(formatCallArgsForConfirm([1, 2] as unknown as Record<string, unknown>).text).not.toBe('(ohne Argumente)')
+  })
+
+  it('eine lange Liste verdrängt kein anderes Feld (Prüfung F11)', async () => {
+    const { formatCallArgsForConfirm, MCP_CONFIRM_MAX_LINES } = await import('./mcp')
+    const res = formatCallArgsForConfirm({ tags: Array.from({ length: 36 }, (_, i) => i), workflowId: 'wf-ZAHLUNG', betrag: 99999 })
+    expect(res.text).toContain('workflowId: "wf-ZAHLUNG"')
+    expect(res.text).toContain('betrag: 99999')
+    expect(res.text).toMatch(/tags: … 15 weitere Werte hier nicht gezeigt \(36 insgesamt\)/)
+    expect(res.text).toMatch(/^ACHTUNG: Ein Feld ist nur zum Teil gezeigt\./)
+    expect(res.text.split('\n').filter(l => !l.startsWith('ACHTUNG') && l && !l.startsWith('Der volle')).length).toBeLessThanOrEqual(MCP_CONFIRM_MAX_LINES)
+    // Riesige Liste: bleibt begrenzt, das Feld dahinter bleibt sichtbar.
+    const huge = formatCallArgsForConfirm({ ids: Array.from({ length: 50_000 }, (_, i) => i), ziel: 'konto-9' })
+    expect(huge.text).toContain('ziel: "konto-9"')
+    expect(huge.truncated).toBe(true)
+  })
+
+  it('viele lange Werte: die Anzeige bleibt insgesamt begrenzt, jedes Feld bleibt sichtbar', async () => {
+    const { formatCallArgsForConfirm, MCP_CONFIRM_TOTAL_CHARS } = await import('./mcp')
+    const args = Object.fromEntries(Array.from({ length: 24 }, (_, i) => [`feld${i}`, 'w'.repeat(500)]))
+    const res = formatCallArgsForConfirm(args)
+    for (let i = 0; i < 24; i++) expect(res.text).toContain(`feld${i}: `)
+    expect(res.text.length).toBeLessThan(MCP_CONFIRM_TOTAL_CHARS * 2)
+  })
+
+  it('ein in der Mitte gekürzter Feldname wird immer gemeldet (Prüfung F13)', async () => {
+    const { formatCallArgsForConfirm } = await import('./mcp')
+    const deep = (word: string) => ({ workflow: { parameters_for_the_monthly_billing_batch: { [`${word}_all_invoices_of_the_current_period`]: { execution_options_and_flags: { dry_run: false } } } } })
+    const a = formatCallArgsForConfirm(deep('delete'))
+    const b = formatCallArgsForConfirm(deep('export'))
+    expect(a.truncated).toBe(true)
+    expect(a.text).toMatch(/^ACHTUNG: Ein Feldname ist in der Mitte gekürzt/)
+    expect(b.truncated).toBe(true)
+    // Bis zur Grenze bleibt ein Name ganz und ohne Warnung.
+    const ok = formatCallArgsForConfirm({ workflow: { parameters: { billing_batch: { delete_all_invoices: { execution_options: { dry_run: false } } } } } })
+    expect(ok.truncated).toBe(false)
+    expect(ok.text).toBe('workflow.parameters.billing_batch.delete_all_invoices.execution_options.dry_run: false')
+    // Auch ein langer oberster Name.
+    expect(formatCallArgsForConfirm({ ['k'.repeat(150)]: 1 }).text).toMatch(/^ACHTUNG: Ein Feldname ist in der Mitte gekürzt/)
+  })
+
+  it('nur erlaubte Zeichen erscheinen roh — unsichtbare Zusätze sind immer zu sehen (Prüfung F14)', async () => {
+    const { formatCallArgsForConfirm } = await import('./mcp')
+    const plain = formatCallArgsForConfirm({ workflowId: 'wf-safe' }).text
+    for (const extra of [String.fromCodePoint(0xe0064, 0xe0065), String.fromCodePoint(0x34f), String.fromCodePoint(0xfe00), String.fromCodePoint(0xe0100), String.fromCodePoint(0x301), String.fromCodePoint(0xa0)]) {
+      const t = formatCallArgsForConfirm({ workflowId: `wf-safe${extra}` }).text
+      expect(t).not.toBe(plain)
+      expect(t).toMatch(/^workflowId: "wf-safe(\\u{[0-9a-f]+})+"$/)
+    }
+    // Ein einzelnes Ersatzzeichen schreibt schon JSON aus — ebenfalls sichtbar.
+    expect(formatCallArgsForConfirm({ workflowId: `wf-safe${String.fromCharCode(0xd800)}` }).text).toBe('workflowId: "wf-safe\\ud800"')
+    // Füllzeichen im Namen: nicht roh, sondern in Anführungszeichen und ausgeschrieben.
+    expect(formatCallArgsForConfirm({ [`workflowId${String.fromCodePoint(0x3164)}`]: 'wf-1' }).text).toBe('"workflowId\\u{3164}": "wf-1"')
+    // Deutsche Texte bleiben lesbar.
+    expect(formatCallArgsForConfirm({ größe: 'Müller & Söhne – „Maß“ für 5 €' }).text).toBe('größe: "Müller & Söhne – „Maß“ für 5 €"')
+    // Ein echter Text „\u{...}“ ist von einem ausgeschriebenen Zeichen unterscheidbar (doppelter Rückstrich).
+    expect(formatCallArgsForConfirm({ a: 'x\\u{200b}y' }).text).toBe('a: "x\\\\u{200b}y"')
+  })
+
+  it('große Angaben: begrenzter Aufwand, „mindestens“ statt falscher Gesamtzahl (Prüfung F15)', async () => {
+    const { formatCallArgsForConfirm } = await import('./mcp')
+    const res = formatCallArgsForConfirm({ ids: Array.from({ length: 50_000 }, (_, i) => i), ziel: 'konto-9' })
+    expect(res.text).toMatch(/ids: … mindestens [\d.]+ weitere Werte hier nicht gezeigt \(mindestens 2\.000 insgesamt\)/)
+    expect(res.text).not.toMatch(/\(2\.000 insgesamt\)/)
+    expect(res.text).toContain('ziel: "konto-9"')
+    // Sehr viele oberste Felder mit großen Listen: nur die gezeigten werden aufgelöst.
+    const wide = Object.fromEntries(Array.from({ length: 3000 }, (_, i) => [`f${i}`, Array.from({ length: 3000 }, () => 0)]))
+    const t0 = Date.now()
+    const w = formatCallArgsForConfirm(wide)
+    expect(Date.now() - t0).toBeLessThan(1500)
+    expect(w.text).toMatch(/^ACHTUNG: 2\.976 weitere Felder passen nicht in dieses Fenster: f24, f25, .* und 2\.964 weitere/)
+    // Nicht als Text darstellbar (BigInt): gemeldet, der Wert bleibt sichtbar.
+    const big = formatCallArgsForConfirm({ x: BigInt(1) } as unknown as Record<string, unknown>)
+    expect(big.truncated).toBe(true)
+    expect(big.text).toContain('x: 1')
+  })
+
+  it('Sonderwerte und Grenzen: null, leere Strukturen, Tiefe ohne Zyklus', async () => {
+    const { formatCallArgsForConfirm } = await import('./mcp')
+    expect(formatCallArgsForConfirm({ a: null, b: undefined, c: [], d: {}, e: [[]], f: false, g: 0, h: '' }).text.split('\n'))
+      .toEqual(['a: null', 'c: []', 'd: {}', 'e[0]: []', 'f: false', 'g: 0', 'h: ""'])
+    let deep: unknown = 'unten'
+    for (let i = 0; i < 20; i++) deep = { n: deep }
+    const res = formatCallArgsForConfirm({ wurzel: deep })
+    expect(res.truncated).toBe(true)
+    expect(res.text).toMatch(/tiefer verschachtelt, nicht aufgelöst/)
+    expect(res.text).toMatch(/ACHTUNG: Die Angaben ließen sich nicht vollständig aufbereiten/)
+  })
+
+  it('gezeigt wird, was JSON wirklich sendet (Prüfung F17)', async () => {
+    const { formatCallArgsForConfirm } = await import('./mcp')
+    const lines = (a: unknown) => formatCallArgsForConfirm(a as Record<string, unknown>).text.split('\n')
+    expect(lines({ at: new Date('2026-11-28T10:00:00.000Z') })).toEqual(['at: "2026-11-28T10:00:00.000Z"'])
+    expect(lines({ payload: Object.assign(Object.create({ toJSON() { return { deleteAll: true } } }), { dryRun: true }) })).toEqual(['payload.deleteAll: true'])
+    expect(lines({ x: new Number(42) })).toEqual(['x: 42'])
+    expect(lines({ dryRun: undefined, items: [undefined], amount: NaN, limit: Infinity })).toEqual(['items[0]: null', 'amount: null', 'limit: null'])
+    // Bleibt nach dem Weglassen nichts übrig, wird auch nichts gesendet.
+    expect(lines({ a: undefined })).toEqual(['(ohne Argumente)'])
+  })
+
+  it('24 lange Namen mit langen Werten: Gesamtlänge bleibt begrenzt, mit Warnung (Prüfung F18)', async () => {
+    const { formatCallArgsForConfirm, MCP_CONFIRM_TOTAL_CHARS } = await import('./mcp')
+    const args = Object.fromEntries(Array.from({ length: 24 }, (_, i) => [`${String(i).padStart(2, '0')}_${'k'.repeat(97)}`, 'w'.repeat(500)]))
+    const res = formatCallArgsForConfirm(args)
+    const body = res.text.split('\n').filter(l => /^\d{2}_k/.test(l))
+    expect(body).toHaveLength(24)
+    expect(body.join('\n').length).toBeLessThan(MCP_CONFIRM_TOTAL_CHARS * 1.5)
+    expect(res.text).toMatch(/ACHTUNG: 24 Feldnamen sind in der Mitte gekürzt/)
+    expect(res.text).toMatch(/ACHTUNG: 24 Werte sind gekürzt/)
+  })
+})

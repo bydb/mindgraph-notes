@@ -276,7 +276,7 @@ export function AgentRunPanel({ run, onCancel, onAccept, onDiscard, onPreview, o
       {run.steps.length > 0 && (
         <div className="ai-bar-agent-steps">
           {run.steps.map(s => (
-            <div key={s.seq} className="ai-bar-agent-step" style={s.skill === 'shell_execute' ? { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 240, overflowY: 'auto' } : undefined}>{s.seq}. {computerStepLabel(s.skill, en ? 'en' : 'de') ?? s.skill}{s.summary ? ` — ${s.summary}` : ''}</div>
+            <div key={s.seq} className="ai-bar-agent-step" style={s.skill === 'shell_execute' || s.skill.startsWith('mcp__') ? { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 240, overflowY: 'auto' } : undefined}>{s.seq}. {computerStepLabel(s.skill, en ? 'en' : 'de') ?? s.skill}{s.summary ? ` — ${s.summary}` : ''}</div>
           ))}
         </div>
       )}

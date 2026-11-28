@@ -24,8 +24,8 @@ export interface McpCatalogEntry {
   suggestedTools: string[]
   /**
    * Kann der Dienst Personendaten liefern? → Dialog bei Cloud-Läufen (E31′). Im Zweifel ja (Codex F32):
-   * jedes Konto mit Vorgängen, Seiten oder Mitschnitten enthält Namen. Business Central läuft über das
-   * bestehende Formular und trägt das Merkmal dort nicht.
+   * jedes Konto mit Vorgängen, Seiten oder Mitschnitten enthält Namen. Business Central liefert Kunden
+   * und Lieferanten mit Ansprechpartnern; es läuft über das Formular und wird dort am Profil erkannt.
    */
   personalData: boolean
   /** Was der Dienst über den Datenweg sagt — nur was der Anbieter selbst angibt. */
@@ -109,7 +109,7 @@ export const MCP_CATALOG: readonly McpCatalogEntry[] = [
     kind: 'business-central',
     url: 'https://mcp.businesscentral.dynamics.com',
     suggestedTools: [],
-    personalData: false,
+    personalData: true,
     dataNote: { de: 'Ob nur gelesen wird, legt die Konfiguration in Business Central fest.', en: 'Whether it only reads is decided by the configuration in Business Central.' },
     match: { hosts: ['mcp.businesscentral.dynamics.com'], packages: [] }
   }
@@ -117,6 +117,19 @@ export const MCP_CATALOG: readonly McpCatalogEntry[] = [
 
 export function catalogEntry(id: unknown): McpCatalogEntry | undefined {
   return typeof id === 'string' ? MCP_CATALOG.find(e => e.id === id) : undefined
+}
+
+/**
+ * Kann dieser Server Personendaten liefern? EINE Stelle für Dialog, Anzeige und Herkunft
+ * (28.11.2026). Vorher setzte nur der Katalog das Merkmal: ein von Hand eingetragener Server
+ * (ERP, n8n, eigenes Programm) galt nie als Personendaten-Quelle, der Dialog vor einem Cloud-Lauf
+ * blieb aus. Regel „im Zweifel ja“: Nur ein Katalogeintrag, der es ausdrücklich verneint, zählt als
+ * nein. Berechnet statt gespeichert — schon eingetragene Server sind damit erfasst.
+ */
+export function serverHasPersonalData(cfg: { catalogId?: string; profile?: string; personalData?: boolean }): boolean {
+  if (cfg.personalData || cfg.profile === 'business-central') return true
+  const entry = catalogEntry(cfg.catalogId)
+  return entry ? entry.personalData : true
 }
 
 // ── Übernahme aus anderen Programmen (E32′, Codex F30) ────────────────────────────────────────

@@ -673,6 +673,8 @@ export interface McpServerSummary {
   catalogId: string | null;
   personalData: boolean;
   approvedTools: string[];
+  /** Davon mit Rückfrage vor jedem Aufruf. */
+  confirmEachCallTools: string[];
   /** Geschätzte Token aller Freigaben; null = für ältere Freigaben unbekannt. */
   approvedTokens: number | null;
   stdio?: { command: string; script: string | null; args: string[]; programDir: string; extraReadPaths: string[]; vaultRead: boolean; network: boolean; fullAccess: boolean };

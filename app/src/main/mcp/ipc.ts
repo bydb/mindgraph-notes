@@ -11,7 +11,7 @@ import { app, dialog, ipcMain, safeStorage, shell, BrowserWindow, type IpcMainIn
 import { createMcpMicrosoftLogin, type McpMicrosoftLogin } from './microsoftLogin'
 import { MicrosoftAuthError } from '../email/microsoftAuth'
 import {
-  type McpServerConfig, type McpToolView, type McpForeignData, toolBlockedReason
+  type McpServerConfig, type McpToolView, type McpForeignData, toolBlockedReason, toolMustConfirmEachCall, toolConfirmsEachCall
 } from '../../shared/mcp'
 import { createMcpStore, normalizeStdioInput, normalizeHttpInput, toolDefinitionHash, type StdioInput, type HttpInput, type McpStore } from './store'
 import { openMcpSession, stdioStartBlocker } from './client'
@@ -23,8 +23,8 @@ import { originNeedsPrivateApproval } from '../webResearch/egress'
 import { createMcpOAuthLogin, discoverOAuth, type McpOAuthLogin } from './oauthLogin'
 import { createMcpFetch } from './httpFetch'
 import { sameEndpoints, type McpOAuthSpec } from '../../shared/mcpOAuth'
-import { mcpToolTokenCost } from './agentTools'
-import { catalogEntry, parseForeignMcpConfig } from '../../shared/mcpCatalog'
+import { mcpToolTokenCost, type McpCallConfirm } from './agentTools'
+import { catalogEntry, parseForeignMcpConfig, serverHasPersonalData } from '../../shared/mcpCatalog'
 
 export interface McpIpcDeps {
   isTrustedSender: (event: IpcMainInvokeEvent) => boolean
@@ -97,8 +97,10 @@ function publicServer(cfg: McpServerConfig) {
     profile: cfg.profile ?? null,
     readOnlyConfirmed: !!cfg.readOnlyConfirmed,
     catalogId: cfg.catalogId ?? null,
-    personalData: !!cfg.personalData,
+    personalData: serverHasPersonalData(cfg),
     approvedTools: Object.keys(cfg.approvedTools).sort(),
+    /** Davon mit Rückfrage vor jedem Aufruf (gewählt oder durch den Namen erzwungen). */
+    confirmEachCallTools: Object.entries(cfg.approvedTools).filter(([n, a]) => toolConfirmsEachCall(n, a)).map(([n]) => n).sort(),
     // Summe der bei der Freigabe geschätzten Kosten; ältere Freigaben ohne Wert → null (unbekannt).
     approvedTokens: Object.values(cfg.approvedTools).every(a => typeof a.tokens === 'number') ? Object.values(cfg.approvedTools).reduce((n, a) => n + (a.tokens ?? 0), 0) : null,
     ...(cfg.stdio ? {
@@ -155,8 +157,9 @@ export async function confirmMcpPersonalDataForRun(
     return win ? dialog.showMessageBox(win, opts) : dialog.showMessageBox(opts)
   }
   const refuse = (label: string) => ({ ok: false as const, error: `Lauf nicht gestartet: Daten aus „${label}“ sollen nicht an ${route.providerLabel} gehen. Wählen Sie ein lokales Modell oder starten Sie ohne diesen Dienst bzw. mit einem neuen Auftrag.` })
-  // Business Central liefert Kunden- und Lieferantendaten mit Ansprechpartnern (Codex F39).
-  const isPersonal = (c: McpServerConfig) => !!c.personalData || c.profile === 'business-central'
+  // Business Central liefert Kunden- und Lieferantendaten mit Ansprechpartnern (Codex F39); frei
+  // eingetragene Server gelten im Zweifel als Personendaten-Quelle (28.11.2026).
+  const isPersonal = (c: McpServerConfig) => serverHasPersonalData(c)
   const noteFor = (c: McpServerConfig) => catalogEntry(c.catalogId ?? (c.profile === 'business-central' ? 'business-central' : undefined))?.dataNote.de ?? 'Dieser Dienst kann Personendaten liefern.'
   const asked = new Set<string>()
 
@@ -190,6 +193,31 @@ export async function confirmMcpPersonalDataForRun(
     if (now && bindings[id] && now.bindingHash !== bindings[id]) return { ok: false, error: `„${now.label}“ wurde während der Rückfrage geändert — bitte den Auftrag erneut starten.` }
   }
   return { ok: true, bindings }
+}
+
+/**
+ * Rückfrage vor EINEM Werkzeugaufruf (28.11.2026) — nativer Dialog am Fenster des Laufs. Ohne
+ * Fenster, bei geschlossenem Fenster oder abgebrochenem Lauf: abgelehnt, nie stillschweigend
+ * erlaubt. Der Dialog schließt mit dem Abbruchsignal des Laufs.
+ */
+export function mcpCallConfirmer(sender: Electron.WebContents): McpCallConfirm {
+  return async req => {
+    if (sender.isDestroyed() || req.signal.aborted) return false
+    const win = BrowserWindow.fromWebContents(sender)
+    if (!win || win.isDestroyed()) return false
+    const { response } = await dialog.showMessageBox(win, {
+      type: 'warning', buttons: ['Ablehnen', 'Einmal ausführen'], defaultId: 0, cancelId: 0, signal: req.signal,
+      title: 'Externes Werkzeug aufrufen?',
+      message: `Der Agent möchte „${req.tool}“ bei „${req.serverLabel}“ aufrufen.`,
+      detail: [
+        'Aufruf mit:',
+        req.argsText,
+        '',
+        'MindGraph kann nicht prüfen, was dieser Aufruf im anderen System bewirkt. Die Angaben oben hat das Modell gewählt — stimmen sie nicht mit Ihrem Auftrag überein, lehnen Sie ab.'
+      ].join('\n')
+    })
+    return response === 1 && !req.signal.aborted && !sender.isDestroyed()
+  }
 }
 
 async function confirm(event: IpcMainInvokeEvent, opts: MessageBoxOptions): Promise<boolean> {
@@ -579,7 +607,9 @@ export function registerMcpIpc(deps: McpIpcDeps): void {
             approved: !!approved && approved.definitionHash === hash && !blocked,
             ...(blocked ? { blockedReason: blocked } : approved && approved.definitionHash !== hash ? { blockedReason: 'Seit der Freigabe geändert — bitte prüfen und neu freigeben.' } : {}),
             ...(typeof t.annotations?.readOnlyHint === 'boolean' ? { serverSaysReadOnly: t.annotations.readOnlyHint } : {}),
-            approxTokens: mcpToolTokenCost(cfg.id, cfg.label, t)
+            approxTokens: mcpToolTokenCost(cfg.id, cfg.label, t),
+            ...(approved && approved.definitionHash === hash && toolConfirmsEachCall(t.name, approved) ? { confirmEachCall: true } : {}),
+            ...(toolMustConfirmEachCall(t.name) ? { mustConfirmEachCall: true } : {})
           }
         })
         inspected.set(id, { bindingHash: cfg.bindingHash, tools })
@@ -588,7 +618,7 @@ export function registerMcpIpc(deps: McpIpcDeps): void {
           const now = tools.get(name)
           if (!now || now.hash !== a.definitionHash || now.blocked) await store.setToolApproval(id, cfg.bindingHash, name, null)
           // Größe frisch halten (Codex F47): gleiche Freigabe, aktuelle Schätzung.
-          else if (a.tokens !== now.tokens) await store.setToolApproval(id, cfg.bindingHash, name, a.definitionHash, now.tokens)
+          else if (a.tokens !== now.tokens) await store.refreshToolTokens(id, cfg.bindingHash, name, a.definitionHash, now.tokens)
         }
         return ok({ tools: views, ms: Date.now() - t0 })
       } finally {
@@ -612,8 +642,12 @@ export function registerMcpIpc(deps: McpIpcDeps): void {
       // Jede einzelne Freigabe ist eine Nutzerentscheidung im Main-Dialog (E6, Codex F01): ein
       // eingeschleuster Renderer könnte sonst nach einem eigenen „Werkzeuge anzeigen“ beliebige
       // Werkzeuge freischalten.
-      const yes = await confirm(event, {
-        type: 'question', buttons: ['Abbrechen', 'Freigeben'], defaultId: 0, cancelId: 0,
+      // Zwei Stufen (28.11.2026): mit Rückfrage vor jedem Aufruf oder ohne. Für auslösende
+      // Werkzeuge (Name) gibt es nur die erste — der Knopf „ohne Rückfrage“ fehlt dann.
+      const must = toolMustConfirmEachCall(toolName)
+      const win = BrowserWindow.fromWebContents(event.sender) || BrowserWindow.getFocusedWindow()
+      const approveOpts: MessageBoxOptions = {
+        type: 'question', buttons: must ? ['Abbrechen', 'Freigeben, vor jedem Aufruf fragen'] : ['Abbrechen', 'Freigeben, vor jedem Aufruf fragen', 'Freigeben ohne Rückfrage'], defaultId: 0, cancelId: 0,
         title: 'Externes Werkzeug freigeben?',
         message: `„${toolName}“ von „${cfg.label}“ für den Notiz-Agenten freigeben?`,
         detail: [
@@ -624,14 +658,20 @@ export function registerMcpIpc(deps: McpIpcDeps): void {
           cfg.profile === 'business-central'
             ? 'Ob es nur liest, legt die Konfiguration in Business Central fest.'
             : 'MindGraph kann nicht prüfen, ob dieses Werkzeug nur liest. Geben Sie es nur frei, wenn der Anbieter das zusagt.',
-          'Ändert der Server Beschreibung oder Parameter, erlischt die Freigabe.'
+          'Ändert der Server Beschreibung oder Parameter, erlischt die Freigabe.',
+          '',
+          must
+            ? 'Der Name deutet auf ein Werkzeug, das etwas auslöst. Deshalb fragt MindGraph vor jedem Aufruf und zeigt, womit es aufgerufen wird.'
+            : '„Vor jedem Aufruf fragen“: MindGraph zeigt jeden Aufruf mit seinen Angaben, bevor er hinausgeht. „Ohne Rückfrage“ nur für Werkzeuge, die sicher nichts verändern.'
         ].join('\n')
-      })
-      if (!yes) return fail('Nicht freigegeben.')
+      }
+      const { response } = win ? await dialog.showMessageBox(win, approveOpts) : await dialog.showMessageBox(approveOpts)
+      if (response !== 1 && response !== 2) return fail('Nicht freigegeben.')
+      const confirmEachCall = must || response === 1
       // Zwischen Anzeige und Klick kann eine neue Abfrage gelaufen sein — gegen den Stand von jetzt prüfen.
       const now = inspected.get(id)?.tools.get(toolName)
       if (!now || now.hash !== tool.hash || (await store.get(id))?.bindingHash !== cfg.bindingHash) throw new Error('Das Werkzeug hat sich inzwischen geändert — bitte neu verbinden.')
-      return ok({ server: publicServer(await store.setToolApproval(id, cfg.bindingHash, toolName, tool.hash, tool.tokens)) })
+      return ok({ server: publicServer(await store.setToolApproval(id, cfg.bindingHash, toolName, tool.hash, tool.tokens, confirmEachCall)) })
     } catch (e) { return fail(e) }
   })
 

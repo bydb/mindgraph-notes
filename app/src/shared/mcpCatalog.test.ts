@@ -56,3 +56,20 @@ describe('Übernahme aus anderen Programmen (E32′)', () => {
     expect(() => parseForeignMcpConfig('{}')).toThrow(/keine MCP-Server/)
   })
 })
+
+describe('Personendaten — im Zweifel ja', () => {
+  it('frei eingetragene Server (HTTP von Hand, lokales Programm) gelten als Personendaten-Quelle', async () => {
+    const { serverHasPersonalData } = await import('./mcpCatalog')
+    expect(serverHasPersonalData({})).toBe(true)
+    expect(serverHasPersonalData({ personalData: false })).toBe(true)
+    expect(serverHasPersonalData({ catalogId: 'gibt-es-nicht' })).toBe(true)
+  })
+
+  it('Katalogeinträge nach ihrer Angabe; Business Central immer', async () => {
+    const { serverHasPersonalData } = await import('./mcpCatalog')
+    for (const e of MCP_CATALOG) expect(serverHasPersonalData({ catalogId: e.id }), e.id).toBe(e.personalData)
+    expect(serverHasPersonalData({ catalogId: 'business-central' })).toBe(true)
+    expect(serverHasPersonalData({ profile: 'business-central' })).toBe(true)
+    expect(serverHasPersonalData({ catalogId: 'business-central', profile: 'business-central' })).toBe(true)
+  })
+})

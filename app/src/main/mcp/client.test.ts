@@ -398,3 +398,37 @@ describe('HTTP-Netzweg (E13′)', () => {
     }
   })
 })
+
+describe('Stufe der Freigabe: Rückfrage je Aufruf (28.11.2026)', () => {
+  it('wird gespeichert, bleibt beim Auffrischen der Größe und beim Umbenennen und fällt nie still weg', async () => {
+    const dir = await fs.mkdtemp(path.join(tmpdir(), 'mg-mcp-confirm-'))
+    try {
+      const store = createMcpStore(dir, box)
+      const a = await store.put({ label: 'Svc', transport: 'http', http: normalizeHttpInput({ label: 'Svc', url: 'https://svc.example/mcp' }) })
+      let cfg = await store.setToolApproval(a.id, a.bindingHash, 'search', 'h1', 100, true)
+      expect(cfg.approvedTools.search.confirmEachCall).toBe(true)
+      // Größe auffrischen (ohne Angabe): Stufe bleibt.
+      cfg = await store.setToolApproval(a.id, a.bindingHash, 'search', 'h1', 120)
+      expect(cfg.approvedTools.search).toMatchObject({ confirmEachCall: true, tokens: 120 })
+      // Ausdrücklich ohne Rückfrage.
+      cfg = await store.setToolApproval(a.id, a.bindingHash, 'fetch', 'h2', 50, false)
+      expect(cfg.approvedTools.fetch.confirmEachCall).toBeUndefined()
+      // Umbenennen behält Freigaben und Stufe (verwirft nur die Größen).
+      const renamed = await store.put({ id: a.id, label: 'Dienst', transport: 'http', http: cfg.http! }, undefined, undefined, cfg.bindingHash)
+      expect(renamed.approvedTools.search).toEqual({ definitionHash: 'h1', confirmEachCall: true })
+      expect(renamed.approvedTools.fetch).toEqual({ definitionHash: 'h2' })
+      // Größe auffrischen legt nie eine Freigabe an (Prüfung F03): zurückgezogen bleibt zurückgezogen.
+      const withdrawn = await store.setToolApproval(a.id, renamed.bindingHash, 'fetch', null)
+      await store.refreshToolTokens(a.id, withdrawn.bindingHash, 'fetch', 'h2', 77)
+      expect((await store.get(a.id))!.approvedTools.fetch).toBeUndefined()
+      await store.refreshToolTokens(a.id, withdrawn.bindingHash, 'search', 'anderer-hash', 77)
+      await store.refreshToolTokens(a.id, withdrawn.bindingHash, 'search', 'h1', 77)
+      expect((await store.get(a.id))!.approvedTools.search).toEqual({ definitionHash: 'h1', confirmEachCall: true, tokens: 77 })
+      // Ohne Angabe fällt eine Rückfrage nie still weg, auch nicht bei neuer Prüfsumme.
+      const changed = await store.setToolApproval(a.id, renamed.bindingHash, 'search', 'h1-neu', 100)
+      expect(changed.approvedTools.search.confirmEachCall).toBe(true)
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true })
+    }
+  })
+})

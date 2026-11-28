@@ -64,7 +64,8 @@ function ServerCard({ server, blocker, en, vaultPath, onChanged, highlight }: {
     setError('')
     const res = await window.electronAPI.mcpSetTool(server.id, name, approved)
     if (!res.success) { setError(res.error || 'Fehler'); return }
-    setTools(ts => ts?.map(t => (t.name === name ? { ...t, approved } : t)) ?? null)
+    const asks = approved && !!res.server?.confirmEachCallTools?.includes(name)
+    setTools(ts => ts?.map(t => (t.name === name ? { ...t, approved, confirmEachCall: asks } : t)) ?? null)
     onChanged()
   }
   const remove = async () => {
@@ -237,10 +238,13 @@ function ServerCard({ server, blocker, en, vaultPath, onChanged, highlight }: {
                     <code>{t.name}</code>
                     {catalog?.suggestedTools.includes(t.name) && !t.blockedReason && <span className="mcp-suggested">{en ? 'suggested' : 'empfohlen'}</span>}
                     {t.serverSaysReadOnly === false && <span className="mcp-writes">{en ? 'service says: can change data' : 'laut Dienst: kann ändern'}</span>}
+                    {t.approved && t.confirmEachCall && <span className="mcp-suggested">{en ? 'asks before each call' : 'fragt vor jedem Aufruf'}</span>}
+                    {t.approved && !t.confirmEachCall && <span className="mcp-writes">{en ? 'runs without asking' : 'läuft ohne Rückfrage'}</span>}
                     {typeof t.approxTokens === 'number' && <span className="mcp-tokens">~{fmt(t.approxTokens)} Token</span>}
                   </label>
                   {t.description && <span className="settings-hint">{t.description.length > 280 ? `${t.description.slice(0, 280)} …` : t.description}</span>}
                   {t.blockedReason && <span className="mcp-tool-blocked">{t.blockedReason}</span>}
+                  {!t.blockedReason && t.mustConfirmEachCall && <span className="settings-hint">{en ? 'The name suggests this tool triggers something: MindGraph asks before every call.' : 'Der Name deutet auf ein auslösendes Werkzeug: MindGraph fragt vor jedem Aufruf.'}</span>}
                   {t.serverSaysReadOnly === true && <span className="settings-hint">{en ? 'The server states: read only (not verified by MindGraph).' : 'Der Server gibt an: liest nur (von MindGraph nicht geprüft).'}</span>}
                 </li>
               ))}

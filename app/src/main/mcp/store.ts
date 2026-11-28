@@ -305,7 +305,7 @@ export function createMcpStore(dir: string, box: SecretBox) {
           // Gespeicherte Größen hängen am Anzeigenamen (er steht im Vorspann): bei Umbenennung verwerfen,
           // „Werkzeuge anzeigen“ rechnet sie neu (Codex F47). Die Laufgrenze rechnet ohnehin frisch.
           approvedTools: keep
-            ? (existing!.label === label ? existing!.approvedTools : Object.fromEntries(Object.entries(existing!.approvedTools).map(([k, a]) => [k, { definitionHash: a.definitionHash }])))
+            ? (existing!.label === label ? existing!.approvedTools : Object.fromEntries(Object.entries(existing!.approvedTools).map(([k, a]) => [k, { definitionHash: a.definitionHash, ...(a.confirmEachCall ? { confirmEachCall: true } : {}) }])))
             : {},
           readOnlyConfirmed: keep ? existing!.readOnlyConfirmed : false,
           // „Nicht mehr fragen“ bei Personendaten hängt an der Bindung (E31′).
@@ -333,18 +333,37 @@ export function createMcpStore(dir: string, box: SecretBox) {
       })
     },
     /** Werkzeug freigeben/zurückziehen — nur mit Prüfsumme aus einer Main-seitigen Abfrage. */
-    setToolApproval(id: string, bindingHash: string, toolName: string, definitionHash: string | null, tokens?: number): Promise<McpServerConfig> {
+    /** `confirmEachCall` weggelassen = Stufe der bestehenden Freigabe behalten (Größe auffrischen). */
+    setToolApproval(id: string, bindingHash: string, toolName: string, definitionHash: string | null, tokens?: number, confirmEachCall?: boolean): Promise<McpServerConfig> {
       return serialized(async () => {
         const all = await readAll()
         const cfg = all.find(s => s.id === id)
         if (!cfg) throw new Error('Unbekannter Server.')
         if (cfg.bindingHash !== bindingHash) throw new Error('Die Einstellungen des Servers haben sich geändert — bitte neu verbinden.')
         const approvedTools = { ...cfg.approvedTools }
-        if (definitionHash) approvedTools[toolName] = { definitionHash, ...(typeof tokens === 'number' && Number.isFinite(tokens) ? { tokens: Math.max(0, Math.round(tokens)) } : {}) }
+        // Ohne Angabe bleibt eine bestehende Rückfrage erhalten — nie still auf „ohne Rückfrage“ fallen.
+        const confirm = confirmEachCall ?? (approvedTools[toolName]?.confirmEachCall === true)
+        if (definitionHash) approvedTools[toolName] = { definitionHash, ...(typeof tokens === 'number' && Number.isFinite(tokens) ? { tokens: Math.max(0, Math.round(tokens)) } : {}), ...(confirm ? { confirmEachCall: true } : {}) }
         else delete approvedTools[toolName]
         const next = { ...cfg, approvedTools }
         await writeAll(all.map(s => (s.id === id ? next : s)))
         return next
+      })
+    },
+    /**
+     * Nur die Größenschätzung einer BESTEHENDEN Freigabe auffrischen (Prüfung F03). Legt nie eine
+     * Freigabe an und ändert nie ihre Stufe: Vorher lief das über `setToolApproval` mit einer
+     * älteren Momentaufnahme — ein währenddessen zurückgezogenes Werkzeug kam so ohne Dialog
+     * und ohne Rückfrage zurück.
+     */
+    refreshToolTokens(id: string, bindingHash: string, toolName: string, definitionHash: string, tokens: number): Promise<void> {
+      return serialized(async () => {
+        const all = await readAll()
+        const cfg = all.find(s => s.id === id)
+        const cur = cfg?.approvedTools[toolName]
+        if (!cfg || cfg.bindingHash !== bindingHash || !cur || cur.definitionHash !== definitionHash || !Number.isFinite(tokens)) return
+        const next = { ...cfg, approvedTools: { ...cfg.approvedTools, [toolName]: { ...cur, tokens: Math.max(0, Math.round(tokens)) } } }
+        await writeAll(all.map(s => (s.id === id ? next : s)))
       })
     },
     setReadOnlyConfirmed(id: string, confirmed: boolean): Promise<McpServerConfig> {
