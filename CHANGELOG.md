@@ -2,6 +2,19 @@
 
 Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert.
 
+## [1.4.13] - 2026-11-29
+
+**Abläufe im Workflow Canvas können jetzt mitten im Lauf auf Ihre Freigabe warten und danach einen n8n-Ablauf anstoßen.** Ein Ablauf hält an einer Freigabe an, Sie prüfen oder ändern den Text und geben ihn frei oder lehnen ab. Erst dann sendet der neue Baustein „n8n-Webhook auslösen“ genau diesen Text an einen Ablauf in n8n oder einem anderen Dienst und reicht dessen Antwort weiter. Jeder Lauf hinterlässt ein Protokoll im Vault, das zeigt, was wann geschah, ohne Ihre Inhalte zu speichern.
+
+### Hintergrund
+
+- **Auslöser:** Wiederkehrende Arbeit soll sich mit vorhandenen Automatisierungen wie n8n verbinden lassen, ohne dass Text das Haus verlässt, den niemand gesehen hat.
+- **Freigabe mitten im Ablauf:** Der Baustein „Freigabe“ hält den Lauf an. Offene Freigaben stehen im Verlauf des Lauf-Panels; bei Läufen, die ein Auslöser gestartet hat, entsteht zusätzlich eine Aufgabe. Eine Freigabe verfällt nach 14 Tagen. Ein Ablauf darf mehrere Freigaben enthalten.
+- **n8n-Webhook:** Gesendet wird nur Text, der direkt aus einer Freigabe kommt; liegt ein KI-Schritt dazwischen, braucht es eine zweite Freigabe. Dazu gehen Lauf-Kennung und Ablaufname mit, von einer Mail nur Kennung und Absender. Ziele legen Sie am Baustein über einen Systemdialog an; Adresse und Schlüssel liegen verschlüsselt auf dem Gerät, im synchronisierten Ablauf steht nur eine Kennung. Antwortet der Dienst nicht rechtzeitig, sagt die App, dass der Ausgang unbekannt ist.
+- **Laufprotokoll:** Je Lauf eine Datei im Vault mit Zeiten, Schritten, verwendeten Modellen, Freigaben und Prüfsummen, nicht mit Texten. Die Protokolle bleiben auf dem Gerät und werden nicht synchronisiert.
+- **Externe Werkzeuge (MCP):** Werkzeuge, die etwas auslösen oder ändern, fragen vor jedem Aufruf einzeln nach und zeigen, was übergeben wird, auch wenn der Dienst sie selbst als ändernd meldet. Für n8n gibt es eine Vorlage, Verbindungsfehler werden verständlich erklärt, und „localhost“ funktioniert auf beiden lokalen Adressen.
+- **Grenzen:** Der Workflow Canvas ist ein Modul, das unter Einstellungen → Module eingeschaltet wird. Ein Rückweg von n8n in den Vault ist noch nicht eingebaut. Weiterleitungen folgt der Webhook nicht, und eine Adresse im eigenen Netz muss beim Anlegen ausdrücklich erlaubt werden.
+
 ## [1.4.12] - 2026-11-27
 
 **Der E-Mail-Assistent unterschreibt Antworten nur noch mit Ihrem Namen.** Übernehmen Sie einen Entwurf als Antwort, steht unter der Grußformel der Name Ihres Mailkontos. Steht dort ein anderer Name, sendet die App die Mail nicht und sagt, was nicht stimmt.
