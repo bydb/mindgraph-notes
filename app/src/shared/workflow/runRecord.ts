@@ -8,7 +8,7 @@
 // Notiz. Je Wert stehen nur Länge und Prüfsumme; Quellen und Ergebnis als Verweis. Es behauptet
 // nichts über Dinge außerhalb der App und sagt, was es nicht erfasst.
 
-import type { Workflow, WorkflowRun, WorkflowRunStatus, WorkflowRunTrigger, WorkflowStepStatus } from './model'
+import type { Workflow, WorkflowApprovalKind, WorkflowRun, WorkflowRunStatus, WorkflowRunTrigger, WorkflowStepStatus } from './model'
 
 export const RUN_RECORD_SCHEMA_VERSION = 2
 /** Aufbewahrung (Entscheidung des Nutzers, 29.11.2026): 12 Monate, höchstens 2 000 Läufe je Vault. */
@@ -70,6 +70,14 @@ export interface RunRecord {
    * wurde). `sha256` fehlt, wenn die Notiz nicht lesbar war — nie geraten.
    */
   written: Array<{ noteRel: string; sha256?: string }>
+  /**
+   * Freigabe mitten im Ablauf: `pending`, solange der Lauf wartet; danach die Entscheidung. Der
+   * vorgelegte und der freigegebene Text stehen NICHT hier (nur im lokalen Zwischenstand, bis zur
+   * Entscheidung).
+   */
+  approval?: { nodeId: string; label: string; decision: 'pending' | WorkflowApprovalKind; decidedAt?: string; expiresAt?: string }
+  /** Alle entschiedenen Freigaben dieses Laufs in Reihenfolge (mehrere Freigabe-Bausteine). */
+  approvals?: Array<{ nodeId: string; label: string; decision: WorkflowApprovalKind; decidedAt: string }>
   /** Übergabe an den Menschen am Ende. */
   result?: { kind: 'compose' | 'task' | 'note'; noteRel?: string; noteSha256?: string; taskRel?: string }
   /** Was dieses Protokoll ausdrücklich NICHT erfasst. */
@@ -91,6 +99,7 @@ export interface RunRecordSummary {
   resultKind?: 'compose' | 'task' | 'note'
   noteRel?: string
   writtenCount: number
+  approval?: 'pending' | WorkflowApprovalKind
 }
 
 export const RUN_RECORD_NOT_RECORDED: readonly string[] = [
@@ -200,6 +209,8 @@ export function buildRunRecord(input: {
   noteContents?: Record<string, string>
   sha256: (text: string) => string
   hmac: (text: string) => string
+  /** Prüfsumme der Definition, wenn sie feststeht (Ablehnen/Verfall: der Stand beim Anhalten). */
+  definitionHash?: string
 }): RunRecord {
   const { workflow, run, sha256, hmac } = input
   const contents = input.noteContents ?? {}
@@ -249,7 +260,7 @@ export function buildRunRecord(input: {
     runId: run.id,
     workflowId: workflow.id,
     workflowName: workflow.name,
-    definitionHash: sha256(definitionMaterial(workflow)),
+    definitionHash: input.definitionHash ?? sha256(definitionMaterial(workflow)),
     trigger: run.trigger,
     status: run.status,
     startedAt: run.startedAt,
@@ -263,6 +274,10 @@ export function buildRunRecord(input: {
       notes: [...notes].sort()
     },
     written,
+    ...(run.waiting
+      ? { approval: { nodeId: run.waiting.nodeId, label: run.waiting.label, decision: 'pending' as const, ...(run.waiting.expiresAt ? { expiresAt: run.waiting.expiresAt } : {}) } }
+      : run.approval ? { approval: { nodeId: run.approval.nodeId, label: run.approval.label, decision: run.approval.decision, decidedAt: run.approval.decidedAt } } : {}),
+    ...(run.approvals?.length ? { approvals: run.approvals.map(a => ({ nodeId: a.nodeId, label: a.label, decision: a.decision, decidedAt: a.decidedAt })) } : {}),
     ...(result ? { result } : {}),
     notRecorded: [...RUN_RECORD_NOT_RECORDED]
   }
@@ -283,7 +298,8 @@ export function summarizeRunRecord(record: RunRecord): RunRecordSummary {
     models: [...new Set(record.steps.map(s => s.model).filter((m): m is string => !!m))],
     ...(record.result ? { resultKind: record.result.kind } : {}),
     ...(record.result?.noteRel ? { noteRel: record.result.noteRel } : record.written?.[0] ? { noteRel: record.written[0].noteRel } : {}),
-    writtenCount: record.written?.length ?? 0
+    writtenCount: record.written?.length ?? 0,
+    ...(record.approval ? { approval: record.approval.decision } : {})
   }
 }
 

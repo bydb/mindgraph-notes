@@ -12,15 +12,17 @@ import * as path from 'path'
 import * as fs from 'fs/promises'
 import { setAiProvenanceInContent, todayIsoDate } from '../../shared/aiProvenance'
 import { discoverProjects, parseStatusMarker } from '../projectStatus/discovery'
-import { runWorkflow, type RunnerServices, type SeedEmail } from './runner'
+import { runWorkflow, isEventTrigger, type RunnerServices, type SeedEmail } from './runner'
 import { matchEmailToProjects, gateProjectMatch } from '../../shared/projectMatch'
 import { isHardLocked as isModelHardLocked, isCloudModel as isModelIsCloud } from '../../shared/modelCompatibility'
 import { recordLlmRun } from '../llm/telemetry'
 import { fromOllamaResponse, type OllamaTimings } from '../../shared/llmTelemetry'
 import { workflowModuleGate } from '../../shared/workflow/registry'
-import type { Workflow, WorkflowFile, WorkflowRunTrigger } from '../../shared/workflow/model'
+import type { Workflow, WorkflowFile, WorkflowRun, WorkflowRunTrigger } from '../../shared/workflow/model'
 import type { StepObservation } from '../../shared/workflow/runRecord'
-import { writeRunRecord, listRunRecords, readRunRecord, loadDeviceKey } from './runLog'
+import { writeRunRecord, listRunRecords, readRunRecord, loadDeviceKey, sha256Hex } from './runLog'
+import { savePendingRun, readPendingRun, listPendingRuns, approvalDeadline, claimPendingRun, releaseClaim, takeOrphanClaims, unclaimPendingRun, type PendingRun } from './pendingRuns'
+import { definitionMaterial, isValidRunId } from '../../shared/workflow/runRecord'
 import { ensureIndex as ragEnsureIndex, retrieve as ragRetrieve, chunksToContext as ragChunksToContext } from '../rag/retrieve'
 
 export interface WorkflowIpcDeps {
@@ -190,14 +192,21 @@ interface WorkflowRunPayload {
   projectsFolderRel?: string
 }
 
-ipcMain.handle('workflow-run', async (_event, payload: WorkflowRunPayload) => {
-  const { workflow, vaultPath } = payload
-  assertApprovedVault(vaultPath, 'workflow-run')
-  const models = payload.models || { selected: '', overrides: {} }
-  const features = payload.features || {}
-  const projectsFolderRel = payload.projectsFolderRel || '100 - ✅ Projekte'
-  // Kennung vorab, weil die angelegte Notiz auf ihr Laufprotokoll verweist.
-  const runId = `run-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+/** Was die Runner-Dienste je Lauf brauchen — für Start UND Fortsetzen nach einer Freigabe. */
+interface RunContext {
+  workflow: Workflow
+  vaultPath: string
+  runId: string
+  models?: { selected: string; overrides: Record<string, string> }
+  features?: Record<string, boolean>
+  projectsFolderRel?: string
+}
+
+function buildServices(ctx: RunContext): RunnerServices {
+  const { workflow, vaultPath, runId } = ctx
+  const models = ctx.models || { selected: '', overrides: {} }
+  const features = ctx.features || {}
+  const projectsFolderRel = ctx.projectsFolderRel || '100 - ✅ Projekte'
 
   const ollamaGenerate = async (prompt: string, model: string): Promise<string> => {
     if (!model) throw new Error('Kein Ollama-Modell konfiguriert.')
@@ -382,20 +391,16 @@ ipcMain.handle('workflow-run', async (_event, payload: WorkflowRunPayload) => {
       return rel
     }
   }
+  return services
+}
 
-  const seed = payload.seed ?? (payload.seedEmail ? { email: payload.seedEmail } : null)
-  const observations: StepObservation[] = []
-  const run = await runWorkflow(workflow, {
-    mode: 'execute',
-    trigger: payload.trigger || 'manual',
-    seed,
-    services,
-    runId,
-    observe: info => { observations.push(info) }
-  })
-  // Laufprotokoll (29.11.2026): jeder echte Lauf hinterlässt einen Nachweis ohne Arbeitsinhalte —
-  // auch der fehlgeschlagene. Scheitert das Schreiben, läuft der Lauf trotzdem als das zurück, was
-  // er war; der Fehler steht dabei, damit die Oberfläche nicht „protokolliert“ behauptet.
+/**
+ * Laufprotokoll (29.11.2026): jeder echte Lauf hinterlässt einen Nachweis ohne Arbeitsinhalte —
+ * auch der fehlgeschlagene und der angehaltene. Scheitert das Schreiben, läuft der Lauf trotzdem
+ * als das zurück, was er war; der Fehler steht dabei, damit die Oberfläche nicht „protokolliert“
+ * behauptet.
+ */
+async function recordRun(vaultPath: string, workflow: Pick<Workflow, 'id' | 'name' | 'nodes' | 'edges'>, run: WorkflowRun, observations: StepObservation[], seedEmailId?: string, definitionHash?: string): Promise<WorkflowRun> {
   try {
     const deviceKey = await loadDeviceKey(app.getPath('userData'))
     const readNote = async (noteRel: string): Promise<string | null> => {
@@ -405,13 +410,270 @@ ipcMain.handle('workflow-run', async (_event, payload: WorkflowRunPayload) => {
         return await fs.readFile(safe, 'utf-8')
       } catch { return null }
     }
-    await writeRunRecord({ vaultPath, workflow, run, observations, seedEmailId: seed?.email?.id, validatePath, deviceKey, readNote })
+    await writeRunRecord({ vaultPath, workflow, run, observations, seedEmailId, validatePath, deviceKey, readNote, ...(definitionHash ? { definitionHash } : {}) })
     return { ...run, recorded: true }
   } catch (e) {
     console.error('[workflow] Laufprotokoll nicht geschrieben:', e)
     return { ...run, recorded: false, recordError: e instanceof Error ? e.message : String(e) }
   }
+}
+
+/** Modelle je Schritt aus den Beobachtungen (für das Protokoll nach dem Fortsetzen, F10). */
+function stepModelsOf(observations: StepObservation[]): Record<string, { model?: string; modelTried?: string }> {
+  const out: Record<string, { model?: string; modelTried?: string }> = {}
+  for (const o of observations) if (o.model || o.modelTried) out[o.nodeId] = { ...(o.model ? { model: o.model } : {}), ...(o.modelTried ? { modelTried: o.modelTried } : {}) }
+  return out
+}
+
+/**
+ * Lauf ist an einer Freigabe angehalten: Zwischenstand ablegen; erst DANACH (bei Auslöser-Läufen)
+ * die Aufgabe „Freigabe nötig“ anlegen (F14). Scheitert das Ablegen, ehrlich als fehlgeschlagen
+ * führen. Gilt für den ersten Halt UND für einen weiteren Halt nach einer Freigabe (F09).
+ */
+async function persistPause(input: {
+  vaultPath: string; workflow: Workflow; run: WorkflowRun; trigger: WorkflowRunTrigger; seed: PendingRun['seed']
+  pause: { outputs: Record<string, Record<string, unknown>>; aiLastModel: string | null } | null
+  observations: StepObservation[]; priorStepModels?: PendingRun['stepModels']; services: RunnerServices
+}): Promise<WorkflowRun> {
+  const { vaultPath, workflow, run } = input
+  if (run.status !== 'waiting' || !run.waiting) return run
+  try {
+    await savePendingRun(vaultPath, validatePath, {
+      runId: run.id, workflowId: workflow.id, workflowName: workflow.name, definitionHash: sha256Hex(definitionMaterial(workflow)),
+      trigger: input.trigger, seed: input.seed, startedAt: run.startedAt, pausedAt: new Date().toISOString(),
+      expiresAt: run.waiting.expiresAt ?? approvalDeadline(), waiting: run.waiting,
+      outputs: input.pause?.outputs ?? {}, steps: run.steps, aiLastModel: input.pause?.aiLastModel ?? null,
+      stepModels: { ...(input.priorStepModels ?? {}), ...stepModelsOf(input.observations) },
+      ...(run.approvals?.length ? { approvals: run.approvals } : {})
+    })
+  } catch (e) {
+    return { ...run, status: 'failed', finishedAt: new Date().toISOString(), waiting: undefined, error: `Freigabe konnte nicht abgelegt werden: ${e instanceof Error ? e.message : String(e)}` }
+  }
+  if (isEventTrigger(input.trigger)) {
+    await input.services.createTask(`- [ ] Freigabe nötig: ${workflow.name?.trim() || 'Ablauf ohne Namen'} (Workflow Canvas → Verlauf)`).catch(e => console.warn('[workflow] Aufgabe „Freigabe nötig“:', e))
+  }
+  return run
+}
+
+/** Beobachtungen der Schritte VOR dem Halt aus dem Zwischenstand (nur Modelle, keine Eingänge). */
+function priorObservations(stepModels: PendingRun['stepModels']): StepObservation[] {
+  return Object.entries(stepModels ?? {}).map(([nodeId, m]) => ({ nodeId, ...m }))
+}
+
+/**
+ * Modul-Freigaben aus den Vault-Einstellungen — NIE vom Renderer (F14, F18). Fehlt die Datei oder
+ * ein Schlüssel, gilt das Modul als aus (wie die Vorgaben im Renderer). Gilt für Start UND Fortsetzen.
+ */
+async function vaultFeatures(vaultPath: string): Promise<Record<string, boolean>> {
+  const out: Record<string, boolean> = {}
+  try {
+    const safe = await assertSafePath(validatePath(vaultPath, '.mindgraph/vault-settings.json'), 'workflow-features')
+    const raw = JSON.parse(await fs.readFile(safe, 'utf-8')) as { features?: Record<string, unknown> }
+    if (raw && raw.features && typeof raw.features === 'object') {
+      for (const [k, v] of Object.entries(raw.features)) if (v === true) out[k] = true
+    }
+  } catch { /* fehlt oder unlesbar: alles aus */ }
+  return out
+}
+
+ipcMain.handle('workflow-run', async (_event, payload: WorkflowRunPayload) => {
+  const { workflow, vaultPath } = payload
+  assertApprovedVault(vaultPath, 'workflow-run')
+  // Nebenbei: verfallene und verwaiste Freigaben aufräumen (nicht nur beim Öffnen des Verlaufs, F13).
+  void housekeeping(vaultPath).catch(e => console.warn('[workflow] Freigaben aufräumen:', e))
+  // Kennung vorab, weil die angelegte Notiz auf ihr Laufprotokoll verweist.
+  const runId = `run-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+  const services = buildServices({ workflow, vaultPath, runId, models: payload.models, features: await vaultFeatures(vaultPath), projectsFolderRel: payload.projectsFolderRel })
+  const seed = payload.seed ?? (payload.seedEmail ? { email: payload.seedEmail } : null)
+  const trigger = payload.trigger || 'manual'
+  const observations: StepObservation[] = []
+  let pause: { outputs: Record<string, Record<string, unknown>>; aiLastModel: string | null } | null = null
+  let run = await runWorkflow(workflow, {
+    mode: 'execute', trigger, seed, services, runId,
+    observe: info => { observations.push(info) },
+    onPause: p => { pause = p },
+    approvalExpiresAt: approvalDeadline()
+  })
+  run = await persistPause({ vaultPath, workflow, run, trigger, seed, pause, observations, services })
+  return recordRun(vaultPath, workflow, run, observations, seed?.email?.id)
 })
+
+/** Kennungen, die gerade fortgesetzt oder als verfallen protokolliert werden (je Profil EINE Instanz). */
+const resuming = new Set<string>()
+
+ipcMain.handle('workflow-pending-list', async (_event, vaultPath: string, opts?: { workflowId?: string }) => {
+  try {
+    assertApprovedVault(vaultPath, 'workflow-pending-list')
+    await housekeeping(vaultPath)
+    const list = await listPendingRuns(vaultPath, validatePath)
+    const workflowId = typeof opts?.workflowId === 'string' ? opts.workflowId : undefined
+    return { success: true, pending: list.filter(p => !workflowId || p.workflowId === workflowId) }
+  } catch (error) {
+    return { success: false, error: error instanceof Error ? error.message : String(error), pending: [] }
+  }
+})
+
+ipcMain.handle('workflow-pending-get', async (_event, vaultPath: string, runId: string) => {
+  try {
+    assertApprovedVault(vaultPath, 'workflow-pending-get')
+    await housekeeping(vaultPath)
+    const p = await readPendingRun(vaultPath, validatePath, runId)
+    if (!p) return { success: false, error: 'Dieser Lauf wartet nicht (mehr) auf eine Freigabe.', run: null }
+    // Als Lauf zum Anzeigen im Lauf-Panel — mit dem Text, der freigegeben werden soll. `recorded`
+    // nur, wenn es beim Anhalten wirklich geschrieben wurde.
+    const run: WorkflowRun = {
+      id: p.runId, workflowId: p.workflowId, mode: 'execute', trigger: p.trigger, status: 'waiting', startedAt: p.startedAt, steps: p.steps,
+      waiting: { ...p.waiting, expiresAt: p.expiresAt }, ...(p.approvals?.length ? { approvals: p.approvals, approval: p.approvals[p.approvals.length - 1] } : {})
+    }
+    return { success: true, run }
+  } catch (error) {
+    return { success: false, error: error instanceof Error ? error.message : String(error), run: null }
+  }
+})
+
+/** Schritte für ein abgelehntes oder verfallenes Ende: der Freigabe-Schritt gilt nicht als erledigt. */
+function stepsEndedAt(p: PendingRun, decision: 'rejected' | 'expired'): WorkflowRun['steps'] {
+  return p.steps.map(st => (st.nodeId === p.waiting.nodeId
+    ? { ...st, status: 'skipped' as const, log: [decision === 'rejected' ? 'Abgelehnt' : 'Freigabe verfallen'] }
+    : st))
+}
+
+ipcMain.handle('workflow-resume', async (_event, req: {
+  vaultPath: string; runId: string; decision: 'approve' | 'reject'; editedText?: string
+  models?: RunContext['models']; features?: RunContext['features']; projectsFolderRel?: string
+}) => {
+  const { vaultPath, runId } = req ?? ({} as typeof req)
+  let claimedBeforeSteps = false
+  try {
+    assertApprovedVault(vaultPath, 'workflow-resume')
+    if (!isValidRunId(runId)) throw new Error('Ungültige Lauf-Kennung.')
+    if (req.decision !== 'approve' && req.decision !== 'reject') throw new Error('Unbekannte Entscheidung.')
+    if (resuming.has(runId)) throw new Error('Diese Freigabe wird gerade schon bearbeitet.')
+    resuming.add(runId)
+  } catch (error) {
+    return { success: false, error: error instanceof Error ? error.message : String(error) }
+  }
+  try {
+    await housekeeping(vaultPath)
+    const preview = await readPendingRun(vaultPath, validatePath, runId)
+    if (!preview) return { success: false, error: 'Dieser Lauf wartet nicht (mehr) auf eine Freigabe — vielleicht schon entschieden oder verfallen.' }
+    if (Date.parse(preview.expiresAt) <= Date.now()) return { success: false, error: 'Die Frist dieser Freigabe ist abgelaufen.' }
+    // Die Definition kommt aus der gespeicherten Ablage, NICHT vom Renderer — und muss dieselbe sein
+    // wie beim Anhalten. Sonst liefen die restlichen Schritte gegen einen anderen Ablauf.
+    const file = await readWorkflowsFile(vaultPath)
+    const workflow = file?.workflows.find(w => w.id === preview.workflowId)
+    const decidedAt = new Date().toISOString()
+    const workflowForRecord = workflow ?? { id: preview.workflowId, name: preview.workflowName, nodes: [], edges: [] }
+
+    if (req.decision === 'approve') {
+      if (!workflow) return { success: false, error: 'Der Ablauf ist nicht mehr vorhanden. Die Freigabe lässt sich nur noch ablehnen.' }
+      if (sha256Hex(definitionMaterial(workflow)) !== preview.definitionHash) {
+        return { success: false, error: 'Der Ablauf wurde seit dem Anhalten geändert (Bausteine, Einstellungen oder Verbindungen). Fortsetzen würde andere Schritte ausführen als geplant — bitte ablehnen und den Lauf neu starten.' }
+      }
+      if (typeof req.editedText === 'string' && !req.editedText.trim()) return { success: false, error: 'Der freigegebene Text ist leer.' }
+    }
+    // Atomar nehmen (Umbenennen): ein zweites Fortsetzen findet ihn nicht mehr; bei Absturz bleibt er
+    // als „in Arbeit“ liegen und wird beim nächsten Aufräumen ehrlich protokolliert (F13).
+    const pending = await claimPendingRun(vaultPath, validatePath, runId)
+    if (!pending) return { success: false, error: 'Diese Freigabe wurde gerade schon entschieden.' }
+    claimedBeforeSteps = true
+    const prior = priorObservations(pending.stepModels)
+
+    if (req.decision === 'reject') {
+      const run: WorkflowRun = {
+        id: runId, workflowId: pending.workflowId, mode: 'execute', trigger: pending.trigger, status: 'cancelled', startedAt: pending.startedAt, finishedAt: decidedAt,
+        steps: stepsEndedAt(pending, 'rejected'),
+        approval: { nodeId: pending.waiting.nodeId, label: pending.waiting.label, decision: 'rejected', decidedAt },
+        approvals: [...(pending.approvals ?? []), { nodeId: pending.waiting.nodeId, label: pending.waiting.label, decision: 'rejected', decidedAt }]
+      }
+      claimedBeforeSteps = false
+      const recorded = await recordRun(vaultPath, workflowForRecord, run, prior, pending.seed?.email?.id, pending.definitionHash)
+      await releaseClaim(vaultPath, validatePath, runId)
+      return { success: true, run: recorded }
+    }
+
+    const value = typeof req.editedText === 'string' ? req.editedText : pending.waiting.value
+    const decision: 'approved' | 'edited' = value !== pending.waiting.value ? 'edited' : 'approved'
+    const features = await vaultFeatures(vaultPath)
+    const services = buildServices({ workflow: workflow!, vaultPath, runId, models: req.models, features, projectsFolderRel: req.projectsFolderRel })
+    const observations: StepObservation[] = []
+    let pause: { outputs: Record<string, Record<string, unknown>>; aiLastModel: string | null } | null = null
+    // Ab hier können Schritte etwas geschrieben haben: bei einem Fehler NICHT zurücknehmen, sondern
+    // den „in Arbeit“-Eintrag fürs ehrliche Protokollieren als unterbrochen liegen lassen.
+    claimedBeforeSteps = false
+    let run = await runWorkflow(workflow!, {
+      mode: 'execute', trigger: pending.trigger, seed: pending.seed, services, runId,
+      observe: info => { observations.push(info) },
+      onPause: p => { pause = p },
+      approvalExpiresAt: approvalDeadline(),
+      resume: {
+        outputs: pending.outputs, steps: pending.steps, startedAt: pending.startedAt, aiLastModel: pending.aiLastModel ?? null,
+        priorApprovals: pending.approvals ?? [],
+        approval: { nodeId: pending.waiting.nodeId, port: pending.waiting.port, value, decision }
+      }
+    })
+    // Ein weiterer Freigabe-Baustein: erneut anhalten und ablegen (F09).
+    run = await persistPause({ vaultPath, workflow: workflow!, run, trigger: pending.trigger, seed: pending.seed, pause, observations, priorStepModels: pending.stepModels, services })
+    const recorded = await recordRun(vaultPath, workflow!, run, [...prior, ...observations], pending.seed?.email?.id)
+    await releaseClaim(vaultPath, validatePath, runId)
+    return { success: true, run: recorded }
+  } catch (error) {
+    // Fehler nach dem Nehmen, aber BEVOR ein Schritt lief: zurückgeben, der Lauf wartet wieder (F17).
+    if (claimedBeforeSteps) await unclaimPendingRun(vaultPath, validatePath, runId).catch(() => undefined)
+    return { success: false, error: error instanceof Error ? error.message : String(error) }
+  } finally {
+    // Fehler NACH dem ersten Schritt: der „in Arbeit“-Eintrag bleibt liegen und wird beim nächsten
+    // Aufräumen als unterbrochen protokolliert — nie still verworfen.
+    resuming.delete(runId)
+  }
+})
+
+/**
+ * Aufräumen der Freigaben: verfallene als „verfallen“ protokollieren, nach Absturz verwaiste
+ * „in Arbeit“-Einträge als abgebrochen. Je Lauf über `resuming` gegen gleichzeitiges Fortsetzen
+ * gesperrt (F13).
+ */
+async function housekeeping(vaultPath: string): Promise<void> {
+  const at = new Date().toISOString()
+  const asRecordWorkflow = async (p: PendingRun) => {
+    const file = await readWorkflowsFile(vaultPath).catch(() => null)
+    return file?.workflows.find(w => w.id === p.workflowId) ?? { id: p.workflowId, name: p.workflowName, nodes: [], edges: [] }
+  }
+  for (const orphan of await takeOrphanClaims(vaultPath, validatePath, resuming)) {
+    // Schon zu Ende protokolliert (Absturz nur zwischen Protokoll und Aufräumen), oder ein neuer
+    // Halt an einer weiteren Freigabe liegt schon ab: dann nichts überschreiben (F17).
+    const existing = await readRunRecord(vaultPath, validatePath, orphan.runId).catch(() => null)
+    if (existing && existing.status !== 'waiting') continue
+    if (await readPendingRun(vaultPath, validatePath, orphan.runId)) continue
+    await recordRun(vaultPath, await asRecordWorkflow(orphan), {
+      id: orphan.runId, workflowId: orphan.workflowId, mode: 'execute', trigger: orphan.trigger, status: 'failed', startedAt: orphan.startedAt, finishedAt: at,
+      steps: orphan.steps, error: 'Fortsetzen nach der Freigabe wurde unterbrochen (App beendet oder abgestürzt). Ob die Schritte danach etwas geschrieben haben, ist nicht bekannt.',
+      ...(orphan.approvals?.length ? { approvals: orphan.approvals } : {})
+    }, priorObservations(orphan.stepModels), orphan.seed?.email?.id, orphan.definitionHash)
+  }
+  const now = Date.now()
+  for (const p of await listPendingRuns(vaultPath, validatePath)) {
+    if (Date.parse(p.expiresAt) > now || resuming.has(p.runId)) continue
+    resuming.add(p.runId)
+    try {
+      const full = await claimPendingRun(vaultPath, validatePath, p.runId)
+      if (!full) continue
+      await recordRun(vaultPath, await asRecordWorkflow(full), {
+        id: full.runId, workflowId: full.workflowId, mode: 'execute', trigger: full.trigger, status: 'cancelled', startedAt: full.startedAt, finishedAt: at,
+        steps: stepsEndedAt(full, 'expired'),
+        approval: { nodeId: full.waiting.nodeId, label: full.waiting.label, decision: 'expired', decidedAt: at },
+        approvals: [...(full.approvals ?? []), { nodeId: full.waiting.nodeId, label: full.waiting.label, decision: 'expired', decidedAt: at }]
+      }, priorObservations(full.stepModels), full.seed?.email?.id, full.definitionHash)
+      await releaseClaim(vaultPath, validatePath, p.runId)
+    } finally {
+      resuming.delete(p.runId)
+    }
+  }
+}
+
+async function readWorkflowsFile(vaultPath: string): Promise<WorkflowFile | null> {
+  try { return JSON.parse(await fs.readFile(getWorkflowsPath(vaultPath), 'utf-8')) as WorkflowFile } catch { return null }
+}
 
 // Verlauf: Kurzliste der protokollierten Läufe (neueste zuerst) und ein einzelnes Protokoll.
 ipcMain.handle('workflow-runs-list', async (_event, vaultPath: string, opts?: { workflowId?: string; limit?: number }) => {

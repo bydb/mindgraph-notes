@@ -86,7 +86,9 @@ export async function runEventForWorkflow(
     let changed = false
     for (const it of fresh) {
       const result = await deps.runOne(wf, it, trigger)
-      if (result.status === 'success') { ledger[ledgerKey(wf.id, it.itemKey)] = now(); changed = true }
+      // Ein angehaltener Lauf (wartet auf Freigabe) gilt als ausgelöst — sonst startete er beim
+      // nächsten Abruf ein zweites Mal für denselben Eintrag.
+      if (result.status === 'success' || result.status === 'waiting') { ledger[ledgerKey(wf.id, it.itemKey)] = now(); changed = true }
       else allSucceeded = false
       last = result
     }

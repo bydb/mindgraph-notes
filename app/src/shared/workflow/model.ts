@@ -65,7 +65,8 @@ export interface Workflow {
 }
 
 export type WorkflowRunMode = 'simulate' | 'execute'
-export type WorkflowRunStatus = 'running' | 'success' | 'failed' | 'cancelled'
+/** `waiting`: angehalten an einem Freigabe-Baustein; `cancelled`: Freigabe abgelehnt oder verfallen. */
+export type WorkflowRunStatus = 'running' | 'success' | 'failed' | 'cancelled' | 'waiting'
 
 export type WorkflowStepStatus =
   | 'pending'
@@ -106,10 +107,34 @@ export interface WorkflowRun {
   steps: WorkflowRunStep[]
   handoff?: WorkflowHandoff
   error?: string
+  /** Angehalten an einem Freigabe-Baustein: was der Mensch freigeben soll (Arbeitsinhalt, nur lokal). */
+  waiting?: WorkflowWaiting
+  /** Entscheidung an der (zuletzt entschiedenen) Freigabe — nach dem Fortsetzen oder Ablehnen. */
+  approval?: WorkflowApprovalDecision
+  /** Alle bisher entschiedenen Freigaben dieses Laufs, in Reihenfolge (mehrere Freigabe-Bausteine). */
+  approvals?: WorkflowApprovalDecision[]
   /** Echte Läufe: Wurde das Laufprotokoll geschrieben? Fehlt bei Simulationen. */
   recorded?: boolean
   /** Warum das Laufprotokoll nicht geschrieben wurde. */
   recordError?: string
+}
+
+export interface WorkflowWaiting {
+  nodeId: string
+  label: string
+  /** Welcher Eingang den Text trug — derselbe Ausgang führt ihn nach der Freigabe weiter. */
+  port: 'text' | 'draft'
+  value: string
+  /** Bis wann die Freigabe möglich ist (danach verfällt der Lauf). */
+  expiresAt?: string
+}
+
+export type WorkflowApprovalKind = 'approved' | 'edited' | 'rejected' | 'expired'
+export interface WorkflowApprovalDecision {
+  nodeId: string
+  label: string
+  decision: WorkflowApprovalKind
+  decidedAt: string
 }
 
 /** Ergebnis von validateWorkflow (validation.ts). */

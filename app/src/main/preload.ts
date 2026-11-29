@@ -109,6 +109,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   workflowRun: (payload: object) => ipcRenderer.invoke('workflow-run', payload),
   workflowRunsList: (vaultPath: string, opts?: { workflowId?: string; limit?: number }) => ipcRenderer.invoke('workflow-runs-list', vaultPath, opts),
   workflowRunRecord: (vaultPath: string, runId: string) => ipcRenderer.invoke('workflow-run-record', vaultPath, runId),
+  workflowPendingList: (vaultPath: string, opts?: { workflowId?: string }) => ipcRenderer.invoke('workflow-pending-list', vaultPath, opts),
+  workflowPendingGet: (vaultPath: string, runId: string) => ipcRenderer.invoke('workflow-pending-get', vaultPath, runId),
+  workflowResume: (req: object) => ipcRenderer.invoke('workflow-resume', req),
 
   // Plugin-Transport (ein generischer Kanal, nicht-generische Actions)
   pluginInvoke: (pluginId: string, actionId: string, payload?: unknown) =>

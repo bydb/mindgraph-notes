@@ -290,6 +290,19 @@ export const WORKFLOW_ACTIONS: WorkflowActionDefinition[] = [
     outputs: [out('approval', 'Freigabe', 'human_approval')]
   },
 
+  {
+    // Freigabe MITTEN im Ablauf (29.11.2026, docs/codex-collab/workflow-laufprotokoll-und-freigabe.md,
+    // Teil B). Hält den Lauf an; der Mensch gibt frei, ändert und gibt frei, oder lehnt ab. Erst
+    // danach laufen die folgenden Schritte — mit dem freigegebenen Text.
+    id: 'human.approve',
+    moduleId: 'human',
+    label: 'Freigabe (hält an)',
+    description:
+      'Hält den Lauf an und legt Text oder Entwurf zur Freigabe vor. Nach „Freigeben“ (auch geändert) laufen die folgenden Schritte mit dem freigegebenen Text weiter; „Ablehnen“ beendet den Lauf. Von Hand gestartet: im Lauf-Panel; aus einem Auslöser: als Aufgabe.',
+    inputs: [inp('text', 'Text', 'text'), inp('draft', 'Antwortentwurf', 'draft_reply')],
+    outputs: [out('text', 'Freigegebener Text', 'text'), out('draft', 'Freigegebener Entwurf', 'draft_reply')]
+  },
+
   // Layer C/D (antares.mahnung, edoobox.newBooking) sind jetzt PLUGIN-beigesteuert:
   // sie stehen in den jeweiligen Manifesten (workflowActions) und werden zur Laufzeit über
   // registerWorkflowActions() eingespielt. Der Kern nennt sie nicht mehr (Deletion-Test).

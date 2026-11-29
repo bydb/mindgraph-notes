@@ -78,6 +78,7 @@ function Detail({ record, onBack }: { record: RunRecord; onBack: () => void }) {
           ))}
         </div>
       )}
+      {record.approval && <div className="wf-history-note">{t(`workflowRunPanel.approval.${record.approval.decision}` as TranslationKey)}{record.approval.decidedAt ? ` · ${when(record.approval.decidedAt, language)}` : ''}</div>}
       {record.result && (
         <div className="wf-run-handoff">
           {t(`workflowRunHistory.result.${record.result.kind}` as TranslationKey)}
@@ -98,7 +99,7 @@ function Detail({ record, onBack }: { record: RunRecord; onBack: () => void }) {
 function Row({ run, onOpen }: { run: RunRecordSummary; onOpen: () => void }) {
   const { t, language } = useTranslation()
   return (
-    <li className={`wf-run-step wf-run-step--${run.status === 'failed' ? 'failed' : 'success'}`}>
+    <li className={`wf-run-step wf-run-step--${run.status === 'failed' || run.status === 'cancelled' ? 'failed' : run.status === 'waiting' ? 'pending' : 'success'}`}>
       <button className="wf-btn wf-btn--ghost wf-history-row" onClick={onOpen}>
         <span className="wf-run-step__label">{when(run.startedAt, language)}</span>
         <span className="wf-run-step__log">
@@ -108,6 +109,7 @@ function Row({ run, onOpen }: { run: RunRecordSummary; onOpen: () => void }) {
           {run.models.length ? ` · ${run.models.join(', ')}` : ''}
           {run.resultKind ? ` · ${t(`workflowRunHistory.result.${run.resultKind}` as TranslationKey)}` : ''}
           {run.writtenCount ? ` · ${t('workflowRunHistory.writtenCount', { count: run.writtenCount })}` : ''}
+          {run.approval ? ` · ${t(`workflowRunPanel.approval.${run.approval}` as TranslationKey)}` : ''}
         </span>
       </button>
     </li>
@@ -126,6 +128,8 @@ export function WorkflowRunHistory() {
   const record = useWorkflowStore(s => s.historyRecord)
   const loadHistory = useWorkflowStore(s => s.loadHistory)
   const recordWarning = useWorkflowStore(s => s.recordWarning)
+  const pending = useWorkflowStore(s => s.pending)
+  const openPending = useWorkflowStore(s => s.openPending)
   const openRecord = useWorkflowStore(s => s.openHistoryRecord)
 
   // Neu laden beim Öffnen, beim Wechsel des Ablaufs und nach jedem Lauf.
@@ -140,7 +144,22 @@ export function WorkflowRunHistory() {
     <div className="wf-history">
       {error && <div className="wf-run-error">{error}</div>}
       {recordWarning && <div className="wf-run-error">{t('workflowRunHistory.recordFailedBackground', { error: recordWarning })}</div>}
-      {history.length === 0 && !error && <div className="wf-history-note">{t('workflowRunHistory.empty')}</div>}
+      {pending.length > 0 && (
+        <div className="wf-approval">
+          <div className="wf-approval__head">{t('workflowRunHistory.pendingTitle', { count: pending.length })}</div>
+          <ol className="wf-run-steps">
+            {pending.map(p => (
+              <li key={p.runId} className="wf-run-step">
+                <button className="wf-btn wf-btn--ghost wf-history-row" onClick={() => void openPending(vaultPath, p.runId)}>
+                  <span className="wf-run-step__label">{when(p.pausedAt, language)}</span>
+                  <span className="wf-run-step__log">{p.label} · {t(`workflowRunHistory.trigger.${p.trigger}` as TranslationKey)} · {t('workflowRunPanel.approvalExpires', { date: when(p.expiresAt, language) })}</span>
+                </button>
+              </li>
+            ))}
+          </ol>
+        </div>
+      )}
+      {history.length === 0 && pending.length === 0 && !error && <div className="wf-history-note">{t('workflowRunHistory.empty')}</div>}
       <ol className="wf-run-steps">
         {history.map(h => <Row key={h.runId} run={h} onOpen={() => void openRecord(vaultPath, h.runId)} />)}
       </ol>

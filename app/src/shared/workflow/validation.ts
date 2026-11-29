@@ -159,5 +159,37 @@ export function validateWorkflow(workflow: Workflow): WorkflowValidationResult {
     issues.push({ level: 'warning', message: 'Kein Auslöser-Node — der Workflow hat keinen klaren Startpunkt.' })
   }
 
+  // 5) Freigabe-Bausteine (29.11.2026, Prüfung F11/F14): brauchen einen verbundenen Eingang; ein
+  //    schreibender Baustein, der weder vor noch nach der Freigabe liegt, läuft unabhängig von ihr —
+  //    je nach Reihenfolge schon VOR dem Anhalten, auch wenn die Freigabe später abgelehnt wird.
+  const approvals = workflow.nodes.filter(n => n.actionId === 'human.approve')
+  if (approvals.length > 0) {
+    const forward = new Map<string, string[]>()
+    const backward = new Map<string, string[]>()
+    for (const e of workflow.edges) {
+      if (!nodeById.has(e.fromNodeId) || !nodeById.has(e.toNodeId)) continue
+      forward.set(e.fromNodeId, [...(forward.get(e.fromNodeId) ?? []), e.toNodeId])
+      backward.set(e.toNodeId, [...(backward.get(e.toNodeId) ?? []), e.fromNodeId])
+    }
+    const reach = (start: string, adj: Map<string, string[]>) => {
+      const seen = new Set<string>()
+      const stack = [...(adj.get(start) ?? [])]
+      while (stack.length) { const id = stack.pop()!; if (seen.has(id)) continue; seen.add(id); stack.push(...(adj.get(id) ?? [])) }
+      return seen
+    }
+    for (const ap of approvals) {
+      const connected = (incomingByPort.get(`${ap.id}:text`) || 0) + (incomingByPort.get(`${ap.id}:draft`) || 0)
+      if (connected === 0) issues.push({ level: 'error', nodeId: ap.id, message: 'Freigabe: Verbinde „Text“ oder „Antwortentwurf“ — sonst gibt es nichts freizugeben.' })
+      const related = new Set([ap.id, ...reach(ap.id, forward), ...reach(ap.id, backward)])
+      for (const n of workflow.nodes) {
+        const a = getActionById(n.actionId)
+        if (!a || related.has(n.id)) continue
+        if (a.privacy?.writesToDisk || a.isTerminal) {
+          issues.push({ level: 'warning', nodeId: n.id, message: `„${a.label}“ hängt nicht an der Freigabe und kann schon vor ihr laufen — auch wenn sie später abgelehnt wird.` })
+        }
+      }
+    }
+  }
+
   return { ok: issues.every(i => i.level !== 'error'), issues }
 }

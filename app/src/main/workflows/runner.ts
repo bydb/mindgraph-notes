@@ -96,6 +96,29 @@ export interface RunOptions {
    * Lauf nicht stören.
    */
   observe?: (info: { nodeId: string; inputs?: Record<string, unknown>; model?: string; modelTried?: string }) => void
+  /**
+   * Fortsetzen nach einer Freigabe: Ausgänge und Schritte der schon erledigten Bausteine, und was
+   * am Freigabe-Baustein entschieden wurde. Erledigte Schritte laufen NICHT erneut.
+   */
+  resume?: WorkflowResumeState
+  /**
+   * Beim Anhalten: Ausgänge der erledigten Schritte und das zuletzt arbeitende Modell, damit der Main
+   * den Zwischenstand ablegen und später mit KI-Kennzeichnung fortsetzen kann (Prüfung F10).
+   */
+  onPause?: (snapshot: { outputs: Record<string, Record<string, unknown>>; aiLastModel: string | null }) => void
+  /** Frist der Freigabe (ISO), wird in `waiting.expiresAt` übernommen. */
+  approvalExpiresAt?: string
+}
+
+export interface WorkflowResumeState {
+  outputs: Record<string, Record<string, unknown>>
+  steps: WorkflowRunStep[]
+  startedAt: string
+  approval: { nodeId: string; port: 'text' | 'draft'; value: string; decision: 'approved' | 'edited' }
+  /** Modell, das vor dem Anhalten zuletzt gearbeitet hat — ohne fehlte der KI-Stempel (F10). */
+  aiLastModel?: string | null
+  /** Schon früher in diesem Lauf entschiedene Freigaben (mehrere Freigabe-Bausteine, F09). */
+  priorApprovals?: WorkflowRun['approvals']
 }
 
 /** Modell der letzten LLM-Action dieses Laufs — null, wenn keine gelaufen ist. */
@@ -464,7 +487,7 @@ export async function runWorkflow(workflow: Workflow, opts: RunOptions): Promise
   if (!opts.seed && opts.seedEmail) opts.seed = { email: opts.seedEmail }
   // Modell-Spur pro Lauf frisch — ein früherer Lauf darf einen rein deterministischen
   // Folgelauf nicht fälschlich als KI-Inhalt stempeln.
-  opts.aiTrace = { lastModel: null, calls: 0 }
+  opts.aiTrace = { lastModel: opts.resume?.aiLastModel ?? null, calls: 0 }
   // Nie leer: Ohne Namen bildete reviewNoteTitle den Dateinamen der Prüfnotiz aus dem Arbeitstext,
   // und dieser Pfad stünde im Laufprotokoll (Prüfung F02).
   opts.workflowName = workflow.name?.trim() || 'Ablauf ohne Namen'
@@ -475,7 +498,7 @@ export async function runWorkflow(workflow: Workflow, opts: RunOptions): Promise
     mode: opts.mode,
     trigger: opts.trigger,
     status: 'running',
-    startedAt,
+    startedAt: opts.resume?.startedAt ?? startedAt,
     steps: []
   }
 
@@ -487,11 +510,38 @@ export async function runWorkflow(workflow: Workflow, opts: RunOptions): Promise
   const outputs: NodeOutputs = new Map()
   const steps: WorkflowRunStep[] = []
   let handoff: WorkflowHandoff | undefined
+  let approval: WorkflowRun['approval']
+  const approvals: NonNullable<WorkflowRun['approvals']> = [...(opts.resume?.priorApprovals ?? [])]
+  const withApprovals = () => (approvals.length ? { approval: approvals[approvals.length - 1], approvals } : {})
+  // Fortsetzen: erledigte Schritte übernehmen, nicht erneut ausführen.
+  const resume = opts.resume
+  if (resume) {
+    for (const [id, out] of Object.entries(resume.outputs)) outputs.set(id, out)
+    // Der angehaltene Freigabe-Schritt wird unten durch die Entscheidung ersetzt, nicht verdoppelt.
+    steps.push(...resume.steps.filter(st => st.nodeId !== resume.approval.nodeId))
+  }
 
   for (const nodeId of order) {
     const node = nodeById.get(nodeId)
     if (!node) continue
+    if (resume && nodeId !== resume.approval.nodeId && Object.prototype.hasOwnProperty.call(resume.outputs, nodeId)) continue
     const action = getActionById(node.actionId)
+    // Die Freigabe ist entschieden: den (ggf. geänderten) Text weitergeben, nicht erneut anhalten.
+    if (resume && nodeId === resume.approval.nodeId) {
+      const changed = resume.approval.decision === 'edited'
+      const label = action?.label || node.actionId
+      // Auf BEIDE Ausgänge: „Entwurf → Freigabe → Notiz (Text)“ bekam sonst nichts (Prüfung F11).
+      const out = { text: resume.approval.value, draft: resume.approval.value }
+      outputs.set(nodeId, out)
+      steps.push({
+        nodeId, actionId: node.actionId, label, status: 'success', startedAt: nowIso(), finishedAt: nowIso(),
+        log: [changed ? 'Geändert und freigegeben' : 'Freigegeben'], outputs: out
+      })
+      approval = { nodeId, label, decision: resume.approval.decision, decidedAt: nowIso() }
+      approvals.push(approval)
+      try { opts.observe?.({ nodeId, inputs: {} }) } catch { /* Protokoll stört den Lauf nie */ }
+      continue
+    }
     const step: WorkflowRunStep = {
       nodeId, actionId: node.actionId, label: action?.label || node.actionId,
       status: 'running', startedAt: nowIso(), log: []
@@ -499,13 +549,13 @@ export async function runWorkflow(workflow: Workflow, opts: RunOptions): Promise
 
     if (!action) {
       step.status = 'failed'; step.error = 'Unbekannte Action'; step.finishedAt = nowIso(); steps.push(step)
-      return { ...baseRun, status: 'failed', finishedAt: nowIso(), steps, error: step.error }
+      return { ...baseRun, status: 'failed', finishedAt: nowIso(), steps, error: step.error, ...withApprovals() }
     }
 
     // Modul aktiv?
     if (!opts.services.isModuleActive(action.moduleId)) {
       step.status = 'failed'; step.error = `Modul „${action.moduleId}" ist deaktiviert.`; step.finishedAt = nowIso(); steps.push(step)
-      return { ...baseRun, status: 'failed', finishedAt: nowIso(), steps, error: step.error }
+      return { ...baseRun, status: 'failed', finishedAt: nowIso(), steps, error: step.error, ...withApprovals() }
     }
 
     // LLM-Guards. Der Cloud-Guard hing früher AUSSCHLIESSLICH an `hardLockModule` —
@@ -523,7 +573,7 @@ export async function runWorkflow(workflow: Workflow, opts: RunOptions): Promise
         step.status = 'failed'
         step.error = `Modell „${model}" ist für ${action.hardLockModule} gesperrt (Prompt-Injection-Schutz).`
         step.finishedAt = nowIso(); steps.push(step)
-        return { ...baseRun, status: 'failed', finishedAt: nowIso(), steps, error: step.error }
+        return { ...baseRun, status: 'failed', finishedAt: nowIso(), steps, error: step.error, ...withApprovals() }
       }
       // Privacy-Hard-Lock: gehostete Ollama-Cloud-Modelle (`:cloud`/`-cloud`) leiten die
       // Inferenz an Ollama-Server weiter → personenbezogene Mail-/Buchungs-/Mahnungs-
@@ -535,12 +585,13 @@ export async function runWorkflow(workflow: Workflow, opts: RunOptions): Promise
         step.status = 'failed'
         step.error = `Modell „${model}" ist ein Ollama-Cloud-Modell und für Workflow-Schritte mit personenbezogenen Inhalten gesperrt — die Inhalte würden den Rechner verlassen. Bitte ein lokales oder selbst-gehostetes Modell wählen.`
         step.finishedAt = nowIso(); steps.push(step)
-        return { ...baseRun, status: 'failed', finishedAt: nowIso(), steps, error: step.error }
+        return { ...baseRun, status: 'failed', finishedAt: nowIso(), steps, error: step.error, ...withApprovals() }
       }
     }
 
     const executor = resolveExecutor(node.actionId)
-    if (!executor) {
+    // Der Freigabe-Baustein hat keinen Executor: er wird im Lauf selbst behandelt (Anhalten).
+    if (!executor && node.actionId !== 'human.approve') {
       step.status = 'skipped'; step.log.push('Keine Implementierung (Phase 2).'); step.finishedAt = nowIso(); steps.push(step)
       outputs.set(nodeId, {})
       continue
@@ -555,7 +606,30 @@ export async function runWorkflow(workflow: Workflow, opts: RunOptions): Promise
     let inputs: Record<string, unknown> = {}
     try {
       inputs = gatherInputs(node, workflow, outputs)
-      const result = await executor(node, inputs, opts)
+      // Freigabe-Baustein: anhalten, Zwischenstand an den Main geben, Rest wartet.
+      if (node.actionId === 'human.approve') {
+        // Den Eingang nehmen, der wirklich Text trägt (F11); bei beiden: Text vor Entwurf.
+        const textIn = inputs.text != null ? asText(inputs.text) : ''
+        const draftIn = inputs.draft != null ? asText(inputs.draft) : ''
+        const port: 'text' | 'draft' = textIn.trim() ? 'text' : 'draft'
+        const value = port === 'text' ? textIn : draftIn
+        if (!value.trim()) throw new Error('Freigabe: Es liegt kein Text vor — verbinde den Eingang „Text“ oder „Antwortentwurf“.')
+        step.status = 'success'
+        step.log = ['Hält an und wartet auf Freigabe']
+        step.finishedAt = nowIso()
+        steps.push(step)
+        try { opts.observe?.({ nodeId, inputs }) } catch { /* Protokoll stört den Lauf nie */ }
+        const snapshot: Record<string, Record<string, unknown>> = {}
+        for (const [id, out] of outputs) snapshot[id] = out
+        opts.onPause?.({ outputs: snapshot, aiLastModel: opts.aiTrace?.lastModel ?? null })
+        // Die Aufgabe „Freigabe nötig“ legt der Main erst an, wenn der Zwischenstand gesichert ist
+        // (Prüfung F14) — sonst bliebe bei einem Fehler eine Aufgabe ohne wartenden Lauf liegen.
+        return {
+          ...baseRun, status: 'waiting', steps, ...withApprovals(),
+          waiting: { nodeId, label: step.label, port, value, ...(opts.approvalExpiresAt ? { expiresAt: opts.approvalExpiresAt } : {}) }
+        }
+      }
+      const result = await executor!(node, inputs, opts)
       const m = usedModel()
       try { opts.observe?.({ nodeId, inputs, ...(m ? { model: m } : {}) }) } catch { /* Protokoll stört den Lauf nie */ }
       outputs.set(nodeId, result.outputs)
@@ -572,9 +646,9 @@ export async function runWorkflow(workflow: Workflow, opts: RunOptions): Promise
       step.error = e instanceof Error ? e.message : String(e)
       step.finishedAt = nowIso()
       steps.push(step)
-      return { ...baseRun, status: 'failed', finishedAt: nowIso(), steps, error: step.error }
+      return { ...baseRun, status: 'failed', finishedAt: nowIso(), steps, error: step.error, ...withApprovals() }
     }
   }
 
-  return { ...baseRun, status: 'success', finishedAt: nowIso(), steps, handoff }
+  return { ...baseRun, status: 'success', finishedAt: nowIso(), steps, handoff, ...withApprovals() }
 }

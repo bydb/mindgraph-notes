@@ -95,7 +95,11 @@ async function loadOrCreateKey(file: string): Promise<Buffer> {
 
 // ── Ordner prüfen ──────────────────────────────────────────────────────────────────────────
 
-/** Echter Ordner (keine Verknüpfung)? `create`: fehlenden Ordner anlegen. */
+/** Echter Ordner (keine Verknüpfung)? `create`: fehlenden Ordner anlegen. Auch für pendingRuns.ts. */
+export async function ensureRealDir(abs: string, create: boolean): Promise<boolean> {
+  return realDir(abs, create)
+}
+
 async function realDir(abs: string, create: boolean): Promise<boolean> {
   try {
     const st = await fs.lstat(abs)
@@ -180,6 +184,7 @@ export async function writeRunRecord(input: {
   deviceKey: Buffer
   readNote: (noteRel: string) => Promise<string | null>
   now?: number
+  definitionHash?: string
 }): Promise<RunRecord> {
   const { vaultPath, run, validatePath } = input
   if (!isValidRunId(run.id)) throw new Error('Laufprotokoll: ungültige Lauf-Kennung.')
@@ -192,7 +197,8 @@ export async function writeRunRecord(input: {
   }
   const record = buildRunRecord({
     workflow: input.workflow, run, observations: input.observations, seedEmailId: input.seedEmailId,
-    noteContents, sha256: sha256Hex, hmac: t => hmacHex(input.deviceKey, t)
+    noteContents, sha256: sha256Hex, hmac: t => hmacHex(input.deviceKey, t),
+    ...(input.definitionHash ? { definitionHash: input.definitionHash } : {})
   })
 
   return serialized(vaultPath, async () => {

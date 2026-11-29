@@ -81,6 +81,16 @@ interface WorkflowStoreState {
   historyRecord: RunRecord | null
   /** Ein Lauf im Hintergrund wurde nicht protokolliert (Grund) — sonst ginge das still unter. */
   recordWarning: string | null
+  /** Wartende Freigaben dieses Ablaufs (ohne Text). */
+  pending: Array<{ runId: string; workflowId: string; workflowName: string; label: string; pausedAt: string; expiresAt: string; trigger: WorkflowRunTrigger }>
+  /** Reiter des Lauf-Panels — im Store, damit „Freigabe öffnen“ im Verlauf auf „Lauf“ springen kann. */
+  panelTab: 'run' | 'history'
+  setPanelTab: (tab: 'run' | 'history') => void
+  openPending: (vaultPath: string, runId: string) => Promise<void>
+  /** Fehler der letzten Freigabe-Entscheidung — im Store, damit er das Neu-Zeichnen überlebt (F12). */
+  approvalError: string | null
+  /** Freigeben (optional geändert) oder ablehnen; das Ergebnis wird der aktuelle Lauf. */
+  resolveApproval: (vaultPath: string, decision: 'approve' | 'reject', editedText?: string) => Promise<string | null>
   loadHistory: (vaultPath: string) => Promise<void>
   openHistoryRecord: (vaultPath: string, runId: string | null) => Promise<void>
 
@@ -549,13 +559,51 @@ export const useWorkflowStore = create<WorkflowStoreState>()((set, get) => {
   historyError: null,
   historyRecord: null,
   recordWarning: null,
+  pending: [],
+  panelTab: 'run',
+  approvalError: null,
+  setPanelTab: (tab) => set({ panelTab: tab }),
+  openPending: async (vaultPath, runId) => {
+    const res = await window.electronAPI.workflowPendingGet(vaultPath, runId)
+    if (res.success && res.run) set({ run: res.run, panelTab: 'run', approvalError: null })
+    else set({ historyError: res.error || 'Freigabe nicht lesbar' })
+  },
+  resolveApproval: async (vaultPath, decision, editedText) => {
+    const current = get().run
+    if (!current || current.status !== 'waiting') return 'Kein Lauf wartet auf eine Freigabe.'
+    const ollama = useUIStore.getState().ollama
+    set({ running: true, approvalError: null })
+    try {
+      const res = await window.electronAPI.workflowResume({
+        vaultPath, runId: current.id, decision, ...(typeof editedText === 'string' ? { editedText } : {}),
+        models: { selected: ollama.selectedModel, overrides: (ollama.moduleModelOverrides || {}) as Record<string, string> },
+        features: useVaultSettingsStore.getState().features as unknown as Record<string, boolean>,
+        projectsFolderRel: useUIStore.getState().projectsRootFolder || undefined
+      })
+      if (!res.success || !res.run) {
+        const msg = res.error || 'Freigabe fehlgeschlagen.'
+        set({ running: false, approvalError: msg })
+        return msg
+      }
+      set({ run: res.run, running: false, approvalError: null })
+      void get().loadHistory(vaultPath)
+      return null
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e)
+      set({ running: false, approvalError: msg })
+      return msg
+    }
+  },
   loadHistory: async (vaultPath) => {
     const workflowId = get().workflow.id
     try {
-      const res = await window.electronAPI.workflowRunsList(vaultPath, { workflowId, limit: 30 })
+      const [res, pend] = await Promise.all([
+        window.electronAPI.workflowRunsList(vaultPath, { workflowId, limit: 30 }),
+        window.electronAPI.workflowPendingList(vaultPath, { workflowId })
+      ])
       // Inzwischen auf einen anderen Ablauf gewechselt: Ergebnis verwerfen.
       if (get().workflow.id !== workflowId) return
-      set({ history: res.runs, historyOldest: res.oldest, historyMore: res.more, historyError: res.success ? null : (res.error || 'Verlauf nicht lesbar') })
+      set({ history: res.runs, historyOldest: res.oldest, historyMore: res.more, pending: pend.success ? pend.pending : [], historyError: res.success ? null : (res.error || 'Verlauf nicht lesbar') })
     } catch (e) {
       set({ history: [], historyError: e instanceof Error ? e.message : String(e) })
     }
@@ -671,7 +719,7 @@ export const useWorkflowStore = create<WorkflowStoreState>()((set, get) => {
     }
 
     triggerBatchRunning = true
-    set({ running: true, run: null })
+    set(st => ({ running: true, ...(st.run?.status === 'waiting' ? {} : { run: null }) }))
     let lastReal: WorkflowRun | null = null
     let lastSkip: WorkflowRun | null = null
     try {
@@ -698,7 +746,8 @@ export const useWorkflowStore = create<WorkflowStoreState>()((set, get) => {
           // Nur erfolgreiche Läufe als „erledigt" markieren — sonst macht ein
           // transienter Fehler (Ollama aus, Hard-Lock, RAG-Fehler) die Mail dauerhaft
           // unsichtbar für den Workflow (runWorkflow liefert failed-Runs, wirft nicht).
-          if (result.status === 'success') await useEmailStore.getState().markWorkflowRun(vaultPath, email.id, wf.id, result.id)
+          // Angehalten an einer Freigabe zählt als ausgelöst (sonst zweiter Lauf für dieselbe Mail).
+          if (result.status === 'success' || result.status === 'waiting') await useEmailStore.getState().markWorkflowRun(vaultPath, email.id, wf.id, result.id)
           lastReal = result
         }
       }
@@ -706,7 +755,8 @@ export const useWorkflowStore = create<WorkflowStoreState>()((set, get) => {
       console.warn('[workflow] runForNewEmails:', redactForLog(e))
     } finally {
       triggerBatchRunning = false
-      set({ running: false, run: lastReal ?? lastSkip ?? get().run })
+      // Einen offenen, wartenden Lauf im Panel nicht überschreiben (F12).
+      set({ running: false, run: get().run?.status === 'waiting' ? get().run : (lastReal ?? lastSkip ?? get().run) })
     }
   },
 
@@ -767,7 +817,7 @@ export const useWorkflowStore = create<WorkflowStoreState>()((set, get) => {
       console.warn('[workflow] runTrigger:', e)
     } finally {
       triggerBatchRunning = false
-      set({ running: false, run: finalRun ?? get().run })
+      set({ running: false, run: get().run?.status === 'waiting' ? get().run : (finalRun ?? get().run) })
     }
   },
 
@@ -824,7 +874,7 @@ export const useWorkflowStore = create<WorkflowStoreState>()((set, get) => {
             seed: { text: dateText, meta: { scheduledAt: now.toISOString(), frequency: schedule.frequency } },
             models, features, projectsFolderRel
           })
-          set({ run: result })
+          if (get().run?.status !== 'waiting') set({ run: result })
         } catch (e) {
           console.warn('[workflow] runScheduledIfDue:', e)
         }
