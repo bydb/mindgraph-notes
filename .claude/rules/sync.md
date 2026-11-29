@@ -25,4 +25,4 @@ paths:
 - **Server-Tombstone-Retention**: 90 Tage (v0.3.2+).
 - **Activation-Codes atomar claimen** (v0.5.17): Validierung + Claim in einem `UPDATE` mit Bedingung. Vorher zwei parallele Connects konnten denselben Code beanspruchen.
 - **Sync-Speicherlimit bei Updates** (v0.5.17): Limit-Vergleich subtrahiert jetzt die alte Größe (`currentSize - oldSize + neueGröße`); legitime Updates nahe am 5-GB-Limit schlagen nicht mehr fehl.
-- **Was NICHT in den Sync wandert**: `.mindgraph/backups/` (Auto-Backups), `.mindgraph/embeddings-*.json`, `.mindgraph/notes-cache.json`, die feste Liste `EXCLUDE_PATTERNS` in `fileTracker.ts` und die vom Nutzer gewählten Ausschlüsse (`ExcludeConfig`: Ordner und Dateiendungen, `shouldInclude`).
+- **Was NICHT in den Sync wandert**: `.mindgraph/backups/` (Auto-Backups), `.mindgraph/embeddings-*.json`, `.mindgraph/notes-cache.json`, `.mindgraph/workflow-runs/` (Laufprotokolle des Workflow Canvas, seit 29.11.2026), die feste Liste `EXCLUDE_PATTERNS` in `fileTracker.ts` und die vom Nutzer gewählten Ausschlüsse (`ExcludeConfig`: Ordner und Dateiendungen, `shouldInclude`).
