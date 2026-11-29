@@ -10,6 +10,7 @@ import type {
   WorkflowSeedItem,
   WorkflowValidationResult
 } from '../../shared/workflow/model'
+import type { RunRecord, RunRecordSummary } from '../../shared/workflow/runRecord'
 import type { EmailMessage } from '../../shared/types'
 import { getActionById, getPortDef } from '../../shared/workflow/registry'
 import { canConnectPorts, validateWorkflow } from '../../shared/workflow/validation'
@@ -72,6 +73,16 @@ interface WorkflowStoreState {
   simulate: () => void
   execute: (vaultPath: string) => Promise<void>
   clearRun: () => void
+  /** Verlauf aus dem Laufprotokoll (Main). `historyNote` sagt, ab wann er reicht oder warum er fehlt. */
+  history: RunRecordSummary[]
+  historyOldest: string | null
+  historyMore: boolean
+  historyError: string | null
+  historyRecord: RunRecord | null
+  /** Ein Lauf im Hintergrund wurde nicht protokolliert (Grund) — sonst ginge das still unter. */
+  recordWarning: string | null
+  loadHistory: (vaultPath: string) => Promise<void>
+  openHistoryRecord: (vaultPath: string, runId: string | null) => Promise<void>
 
   loadFromDisk: (vaultPath: string) => Promise<void>
   persist: (vaultPath: string) => Promise<void>
@@ -95,6 +106,21 @@ let triggerBatchRunning = false
 // ein Klick nicht den gesamten Backlog gegen Ollama feuert (jede Mail = 2 LLM-Calls
 // + emails.json-Write). Schützt CPU und vermeidet Vault-Schreib-Stürme.
 const MAX_TRIGGER_BATCH = 5
+
+/** Laufende Nummer der Verlaufs-Detailabfrage — nur die jüngste Antwort wird übernommen. */
+let historyTicket = 0
+
+/**
+ * Lauf im Hintergrund über den Main. Wurde er nicht protokolliert, steht das im Verlauf, statt
+ * still unterzugehen (Prüfung F04). Wirft wie `workflowRun`.
+ */
+async function runViaMain(payload: Parameters<typeof window.electronAPI.workflowRun>[0]): Promise<WorkflowRun> {
+  const result = await window.electronAPI.workflowRun(payload)
+  if (result && result.mode === 'execute' && result.recorded === false) {
+    useWorkflowStore.setState({ recordWarning: result.recordError || 'unbekannter Grund' })
+  }
+  return result
+}
 
 // Letzter auf Platte geschriebener Stand. Verhindert Write↔Watch↔Reload-Loops:
 // nach dem Laden gesetzt, sodass das Autosave direkt nach loadFromDisk ein No-Op ist,
@@ -482,7 +508,8 @@ export const useWorkflowStore = create<WorkflowStoreState>()((set, get) => {
         run: {
           id: genId('run'), workflowId: wf.id, mode: 'execute', trigger: 'manual',
           status: 'success', startedAt: new Date().toISOString(), finishedAt: new Date().toISOString(),
-          steps: [{ nodeId: '-', actionId: '-', label: 'Trigger', status: 'skipped', log: [skipMsg] }]
+          steps: [{ nodeId: '-', actionId: '-', label: 'Trigger', status: 'skipped', log: [skipMsg] }],
+          recorded: false, recordError: 'Der Lauf hat nicht begonnen (keine Daten für den Auslöser).'
         }
       })
       return
@@ -507,13 +534,44 @@ export const useWorkflowStore = create<WorkflowStoreState>()((set, get) => {
         run: {
           id: 'run-error', workflowId: get().workflow.id, mode: 'execute', trigger: 'manual',
           status: 'failed', startedAt: new Date().toISOString(), finishedAt: new Date().toISOString(),
-          steps: [], error: e instanceof Error ? e.message : String(e)
+          steps: [], error: e instanceof Error ? e.message : String(e),
+          recorded: false, recordError: 'Der Lauf hat den Hauptprozess nicht erreicht.'
         }
       })
     }
   },
 
   clearRun: () => set({ run: null }),
+
+  history: [],
+  historyOldest: null,
+  historyMore: false,
+  historyError: null,
+  historyRecord: null,
+  recordWarning: null,
+  loadHistory: async (vaultPath) => {
+    const workflowId = get().workflow.id
+    try {
+      const res = await window.electronAPI.workflowRunsList(vaultPath, { workflowId, limit: 30 })
+      // Inzwischen auf einen anderen Ablauf gewechselt: Ergebnis verwerfen.
+      if (get().workflow.id !== workflowId) return
+      set({ history: res.runs, historyOldest: res.oldest, historyMore: res.more, historyError: res.success ? null : (res.error || 'Verlauf nicht lesbar') })
+    } catch (e) {
+      set({ history: [], historyError: e instanceof Error ? e.message : String(e) })
+    }
+  },
+  openHistoryRecord: async (vaultPath, runId) => {
+    // Nur die zuletzt angeforderte Antwort zählt (Prüfung F05): „zurück“ während des Ladens darf
+    // nicht von der verspäteten Antwort wieder überschrieben werden.
+    const ticket = ++historyTicket
+    if (!runId) { set({ historyRecord: null }); return }
+    try {
+      const res = await window.electronAPI.workflowRunRecord(vaultPath, runId)
+      if (ticket === historyTicket) set({ historyRecord: res.record })
+    } catch {
+      if (ticket === historyTicket) set({ historyRecord: null })
+    }
+  },
 
   loadFromDisk: async (vaultPath) => {
     try {
@@ -630,7 +688,7 @@ export const useWorkflowStore = create<WorkflowStoreState>()((set, get) => {
           continue
         }
         for (const email of candidates) {
-          const result = await window.electronAPI.workflowRun({
+          const result = await runViaMain({
             workflow: wf,
             vaultPath,
             trigger,
@@ -675,7 +733,7 @@ export const useWorkflowStore = create<WorkflowStoreState>()((set, get) => {
     // Ein Seed-Lauf via IPC. Wirft NICHT bei normalen Fehlern (→ result.status); der Dispatch
     // wertet das aus (Exactly-once + afterRun-Gate). Geteilt über alle Workflows dieses Batches.
     const runOne = (wf: Workflow, it: WorkflowSeedItem, trigger: WorkflowRunTrigger) =>
-      window.electronAPI.workflowRun({
+      runViaMain({
         workflow: wf, vaultPath, trigger,
         seed: { text: it.text, meta: it.meta, email: it.email },
         models, features, projectsFolderRel
@@ -761,7 +819,7 @@ export const useWorkflowStore = create<WorkflowStoreState>()((set, get) => {
         try { localStorage.setItem(scheduleStateKey(vaultPath), JSON.stringify(state)) } catch { /* Quota */ }
         try {
           const dateText = `Geplanter Lauf — ${now.toISOString().slice(0, 10)} ${schedule.time || '09:00'}`
-          const result = await window.electronAPI.workflowRun({
+          const result = await runViaMain({
             workflow: wf, vaultPath, trigger: 'event-scheduled',
             seed: { text: dateText, meta: { scheduledAt: now.toISOString(), frequency: schedule.frequency } },
             models, features, projectsFolderRel

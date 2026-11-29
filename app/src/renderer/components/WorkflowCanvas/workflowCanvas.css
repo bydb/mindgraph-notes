@@ -294,3 +294,13 @@
 .wf-run-step__log { opacity: 0.75; }
 .wf-run-step__err { color: #ff6b7a; }
 .wf-run-handoff { margin-top: 8px; padding: 6px 8px; background: var(--accent-color, #4a9eff)18; border-radius: 6px; }
+
+/* Lauf-Panel: Reiter „Lauf“ / „Verlauf“ und die Verlaufsliste aus dem Laufprotokoll. */
+.wf-runpanel-wrap { display: flex; flex-direction: column; min-height: 0; }
+.wf-runpanel-tabs { display: flex; gap: 4px; padding: 4px 8px 0; }
+.wf-runpanel-tabs .wf-btn { font-size: 12px; padding: 2px 10px; border-radius: 6px 6px 0 0; opacity: 0.65; }
+.wf-runpanel-tabs .wf-btn.is-on { opacity: 1; border-bottom: 2px solid var(--accent-color); }
+.wf-history-row { display: flex; gap: 10px; width: 100%; text-align: left; padding: 2px 4px; }
+.wf-history-note { font-size: 11px; opacity: 0.7; margin-top: 6px; }
+.wf-history-note ul { margin: 2px 0 4px 16px; padding: 0; }
+

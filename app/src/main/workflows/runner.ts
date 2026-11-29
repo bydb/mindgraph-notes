@@ -83,9 +83,19 @@ export interface RunOptions {
    * in eine Notiz durchreicht, ist kein KI-Inhalt und darf nicht so ausgewiesen werden.
    * Wird von `runWorkflow` beim Start initialisiert.
    */
-  aiTrace?: { lastModel: string | null }
+  aiTrace?: { lastModel: string | null; calls?: number }
   /** Name des laufenden Workflows — für Titel von Artefakten (Prüfnotiz). Setzt `runWorkflow`. */
   workflowName?: string
+  /** Kennung des Laufs, wenn der Aufrufer sie vorab braucht (Laufprotokoll, Verweis in der Notiz). */
+  runId?: string
+  /**
+   * Meldet je Schritt Eingänge und Modell — für das Laufprotokoll. `model` nur, wenn der Schritt
+   * wirklich ein Modell aufgerufen hat und gelang; `modelTried`, wenn der Versuch scheiterte oder
+   * gesperrt wurde (Prüfung F04). Die Eingänge
+   * stehen bewusst nicht im WorkflowRun (der geht an den Renderer). Ein Fehler hier darf den
+   * Lauf nicht stören.
+   */
+  observe?: (info: { nodeId: string; inputs?: Record<string, unknown>; model?: string; modelTried?: string }) => void
 }
 
 /** Modell der letzten LLM-Action dieses Laufs — null, wenn keine gelaufen ist. */
@@ -95,7 +105,7 @@ function aiModelOf(opts: RunOptions): string | null {
 
 /** Von jeder LLM-Action nach dem Modell-Aufruf zu setzen. */
 function noteAiModel(opts: RunOptions, model: string): void {
-  if (opts.aiTrace) opts.aiTrace.lastModel = model
+  if (opts.aiTrace) { opts.aiTrace.lastModel = model; opts.aiTrace.calls = (opts.aiTrace.calls ?? 0) + 1 }
 }
 
 interface ExecResult {
@@ -454,11 +464,13 @@ export async function runWorkflow(workflow: Workflow, opts: RunOptions): Promise
   if (!opts.seed && opts.seedEmail) opts.seed = { email: opts.seedEmail }
   // Modell-Spur pro Lauf frisch — ein früherer Lauf darf einen rein deterministischen
   // Folgelauf nicht fälschlich als KI-Inhalt stempeln.
-  opts.aiTrace = { lastModel: null }
-  opts.workflowName = workflow.name
+  opts.aiTrace = { lastModel: null, calls: 0 }
+  // Nie leer: Ohne Namen bildete reviewNoteTitle den Dateinamen der Prüfnotiz aus dem Arbeitstext,
+  // und dieser Pfad stünde im Laufprotokoll (Prüfung F02).
+  opts.workflowName = workflow.name?.trim() || 'Ablauf ohne Namen'
   const order = topoSort(workflow)
   const baseRun: WorkflowRun = {
-    id: genId('run'),
+    id: opts.runId || genId('run'),
     workflowId: workflow.id,
     mode: opts.mode,
     trigger: opts.trigger,
@@ -504,6 +516,8 @@ export async function runWorkflow(workflow: Workflow, opts: RunOptions): Promise
     const usesModel = Boolean(action.hardLockModule) || node.config.model != null
     if (usesModel) {
       const model = opts.services.resolveModel(node.config.model as string | undefined, action.hardLockModule)
+      const refused = (action.hardLockModule && opts.services.isHardLocked(model, action.hardLockModule)) || opts.services.isCloudModel(model)
+      if (refused) { try { opts.observe?.({ nodeId, ...(model ? { modelTried: model } : {}) }) } catch { /* Protokoll stört den Lauf nie */ } }
       // Hard-Lock nur für LLM-Aktionen mit untrusted Input (hardLockModule benannt).
       if (action.hardLockModule && opts.services.isHardLocked(model, action.hardLockModule)) {
         step.status = 'failed'
@@ -532,9 +546,18 @@ export async function runWorkflow(workflow: Workflow, opts: RunOptions): Promise
       continue
     }
 
+    // Welches Modell der Schritt WIRKLICH aufgerufen hat, sagt die Modell-Spur (noteAiModel im
+    // Executor zählt mit) — nicht die Einstellung am Baustein. Vorher bekam auch ein Datei-Baustein
+    // mit leerem `config.model` ein Modell zugeschrieben (Prüfung F04). Die Spur selbst bleibt
+    // unberührt: Schreib-Bausteine lesen daraus das Modell der KI-Kennzeichnung.
+    const callsBefore = opts.aiTrace?.calls ?? 0
+    const usedModel = (): string | undefined => ((opts.aiTrace?.calls ?? 0) > callsBefore ? opts.aiTrace?.lastModel ?? undefined : undefined)
+    let inputs: Record<string, unknown> = {}
     try {
-      const inputs = gatherInputs(node, workflow, outputs)
+      inputs = gatherInputs(node, workflow, outputs)
       const result = await executor(node, inputs, opts)
+      const m = usedModel()
+      try { opts.observe?.({ nodeId, inputs, ...(m ? { model: m } : {}) }) } catch { /* Protokoll stört den Lauf nie */ }
       outputs.set(nodeId, result.outputs)
       step.outputs = result.outputs
       step.log = result.log
@@ -543,6 +566,8 @@ export async function runWorkflow(workflow: Workflow, opts: RunOptions): Promise
       if (result.handoff) handoff = result.handoff
       steps.push(step)
     } catch (e) {
+      const tried = usedModel() ?? (usesModel ? opts.services.resolveModel(node.config.model as string | undefined, action.hardLockModule) || undefined : undefined)
+      try { opts.observe?.({ nodeId, inputs, ...(tried ? { modelTried: tried } : {}) }) } catch { /* Protokoll stört den Lauf nie */ }
       step.status = 'failed'
       step.error = e instanceof Error ? e.message : String(e)
       step.finishedAt = nowIso()

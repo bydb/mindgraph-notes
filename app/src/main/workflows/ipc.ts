@@ -7,7 +7,7 @@
 // nicht beim Import. Was der Block aus index.ts braucht (Pfadprüfung, die eine Schreibgrenze,
 // Einstellungen), kommt über WorkflowIpcDeps herein — index.ts ist der Einstiegspunkt und lässt
 // sich von hier aus nicht importieren.
-import { ipcMain } from 'electron'
+import { app, ipcMain } from 'electron'
 import * as path from 'path'
 import * as fs from 'fs/promises'
 import { setAiProvenanceInContent, todayIsoDate } from '../../shared/aiProvenance'
@@ -19,6 +19,8 @@ import { recordLlmRun } from '../llm/telemetry'
 import { fromOllamaResponse, type OllamaTimings } from '../../shared/llmTelemetry'
 import { workflowModuleGate } from '../../shared/workflow/registry'
 import type { Workflow, WorkflowFile, WorkflowRunTrigger } from '../../shared/workflow/model'
+import type { StepObservation } from '../../shared/workflow/runRecord'
+import { writeRunRecord, listRunRecords, readRunRecord, loadDeviceKey } from './runLog'
 import { ensureIndex as ragEnsureIndex, retrieve as ragRetrieve, chunksToContext as ragChunksToContext } from '../rag/retrieve'
 
 export interface WorkflowIpcDeps {
@@ -194,6 +196,8 @@ ipcMain.handle('workflow-run', async (_event, payload: WorkflowRunPayload) => {
   const models = payload.models || { selected: '', overrides: {} }
   const features = payload.features || {}
   const projectsFolderRel = payload.projectsFolderRel || '100 - ✅ Projekte'
+  // Kennung vorab, weil die angelegte Notiz auf ihr Laufprotokoll verweist.
+  const runId = `run-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
 
   const ollamaGenerate = async (prompt: string, model: string): Promise<string> => {
     if (!model) throw new Error('Kein Ollama-Modell konfiguriert.')
@@ -331,6 +335,9 @@ ipcMain.handle('workflow-run', async (_event, payload: WorkflowRunPayload) => {
         'status: inbox',
         'source: workflow',
         `workflow: ${JSON.stringify(wfName)}`,
+        // Verweis auf das Laufprotokoll (.mindgraph/workflow-runs) — damit von der Notiz aus
+        // nachvollziehbar bleibt, welcher Lauf sie angelegt hat.
+        `workflow-lauf: ${runId}`,
         'tags:',
         '  - Note',
         '  - inbox',
@@ -376,11 +383,54 @@ ipcMain.handle('workflow-run', async (_event, payload: WorkflowRunPayload) => {
     }
   }
 
-  return runWorkflow(workflow, {
+  const seed = payload.seed ?? (payload.seedEmail ? { email: payload.seedEmail } : null)
+  const observations: StepObservation[] = []
+  const run = await runWorkflow(workflow, {
     mode: 'execute',
     trigger: payload.trigger || 'manual',
-    seed: payload.seed ?? (payload.seedEmail ? { email: payload.seedEmail } : null),
-    services
+    seed,
+    services,
+    runId,
+    observe: info => { observations.push(info) }
   })
+  // Laufprotokoll (29.11.2026): jeder echte Lauf hinterlässt einen Nachweis ohne Arbeitsinhalte —
+  // auch der fehlgeschlagene. Scheitert das Schreiben, läuft der Lauf trotzdem als das zurück, was
+  // er war; der Fehler steht dabei, damit die Oberfläche nicht „protokolliert“ behauptet.
+  try {
+    const deviceKey = await loadDeviceKey(app.getPath('userData'))
+    const readNote = async (noteRel: string): Promise<string | null> => {
+      try {
+        // Über die abgesicherte Prüfung des Main (löst Verknüpfungen auf, nur bestätigte Vaults).
+        const safe = await assertSafePath(validatePath(vaultPath, noteRel), 'workflow-run-record')
+        return await fs.readFile(safe, 'utf-8')
+      } catch { return null }
+    }
+    await writeRunRecord({ vaultPath, workflow, run, observations, seedEmailId: seed?.email?.id, validatePath, deviceKey, readNote })
+    return { ...run, recorded: true }
+  } catch (e) {
+    console.error('[workflow] Laufprotokoll nicht geschrieben:', e)
+    return { ...run, recorded: false, recordError: e instanceof Error ? e.message : String(e) }
+  }
+})
+
+// Verlauf: Kurzliste der protokollierten Läufe (neueste zuerst) und ein einzelnes Protokoll.
+ipcMain.handle('workflow-runs-list', async (_event, vaultPath: string, opts?: { workflowId?: string; limit?: number }) => {
+  try {
+    assertApprovedVault(vaultPath, 'workflow-runs-list')
+    const workflowId = typeof opts?.workflowId === 'string' ? opts.workflowId : undefined
+    const limit = typeof opts?.limit === 'number' && Number.isFinite(opts.limit) ? opts.limit : undefined
+    return { success: true, ...(await listRunRecords(vaultPath, validatePath, { workflowId, limit })) }
+  } catch (error) {
+    return { success: false, error: error instanceof Error ? error.message : String(error), runs: [], oldest: null, more: false }
+  }
+})
+
+ipcMain.handle('workflow-run-record', async (_event, vaultPath: string, runId: string) => {
+  try {
+    assertApprovedVault(vaultPath, 'workflow-run-record')
+    return { success: true, record: await readRunRecord(vaultPath, validatePath, runId) }
+  } catch (error) {
+    return { success: false, error: error instanceof Error ? error.message : String(error), record: null }
+  }
 })
 }

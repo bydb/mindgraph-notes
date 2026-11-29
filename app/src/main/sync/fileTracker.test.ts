@@ -39,6 +39,14 @@ describe('isSyncable', () => {
     expect(isSyncable('.mindgraph/excalidraw-library.json')).toBe(true)
   })
 
+  it('schließt die Laufprotokolle des Workflow Canvas aus — Ordner und Inhalt, beide Trennzeichen', () => {
+    expect(isSyncable('.mindgraph/workflow-runs')).toBe(false)
+    expect(isSyncable('.mindgraph/workflow-runs/2026-11/run-1795900000000-abc123.json')).toBe(false)
+    expect(isSyncable('.mindgraph\\workflow-runs\\2026-11\\run-1795900000000-abc123.json')).toBe(false)
+    // Die Ablauf-Definitionen selbst wandern weiter mit.
+    expect(isSyncable('.mindgraph/workflows.json')).toBe(true)
+  })
+
   it('schließt OS-Müll und temporäre Dateien aus', () => {
     expect(isSyncable('.DS_Store')).toBe(false)
     expect(isSyncable('ordner/Thumbs.db')).toBe(false)

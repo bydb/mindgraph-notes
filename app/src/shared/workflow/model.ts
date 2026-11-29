@@ -106,6 +106,10 @@ export interface WorkflowRun {
   steps: WorkflowRunStep[]
   handoff?: WorkflowHandoff
   error?: string
+  /** Echte Läufe: Wurde das Laufprotokoll geschrieben? Fehlt bei Simulationen. */
+  recorded?: boolean
+  /** Warum das Laufprotokoll nicht geschrieben wurde. */
+  recordError?: string
 }
 
 /** Ergebnis von validateWorkflow (validation.ts). */

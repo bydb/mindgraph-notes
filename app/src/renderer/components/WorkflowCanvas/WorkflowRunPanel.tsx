@@ -1,6 +1,8 @@
 import { useWorkflowStore } from '../../stores/workflowStore'
 import type { WorkflowStepStatus } from '../../../shared/workflow/model'
+import { useState } from 'react'
 import { useTranslation } from '../../utils/translations'
+import { WorkflowRunHistory } from './WorkflowRunHistory'
 
 // Text-Ausgaben lesbar machen (Arrays → Zeilen, Strings direkt; Objekte wie
 // Analyse/Projekt/json bleiben weg, da als Rohtext wenig hilfreich).
@@ -18,7 +20,22 @@ const STEP_ICON: Record<WorkflowStepStatus, string> = {
   skipped: '–'
 }
 
+/** Lauf oder Verlauf — der Verlauf ist auch ohne aktuellen Lauf erreichbar. */
 export function WorkflowRunPanel() {
+  const { t } = useTranslation()
+  const [tab, setTab] = useState<'run' | 'history'>('run')
+  return (
+    <div className="wf-runpanel-wrap">
+      <div className="wf-runpanel-tabs" role="tablist">
+        <button role="tab" aria-selected={tab === 'run'} className={`wf-btn wf-btn--ghost ${tab === 'run' ? 'is-on' : ''}`} onClick={() => setTab('run')}>{t('workflowRunPanel.tabRun')}</button>
+        <button role="tab" aria-selected={tab === 'history'} className={`wf-btn wf-btn--ghost ${tab === 'history' ? 'is-on' : ''}`} onClick={() => setTab('history')}>{t('workflowRunPanel.tabHistory')}</button>
+      </div>
+      {tab === 'run' ? <CurrentRun /> : <div className="wf-runpanel"><WorkflowRunHistory /></div>}
+    </div>
+  )
+}
+
+function CurrentRun() {
   const { t } = useTranslation()
   const run = useWorkflowStore(s => s.run)
   const running = useWorkflowStore(s => s.running)
@@ -45,6 +62,8 @@ export function WorkflowRunPanel() {
       </div>
 
       {run.error && <div className="wf-run-error">{run.error}</div>}
+      {run.mode === 'execute' && run.recorded === true && <div className="wf-history-note">{t('workflowRunPanel.recorded')}</div>}
+      {run.mode === 'execute' && run.recorded === false && <div className="wf-run-error">{t('workflowRunPanel.notRecorded', { error: run.recordError || '' })}</div>}
 
       <ol className="wf-run-steps">
         {run.steps.map((step, idx) => (

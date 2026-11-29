@@ -111,6 +111,10 @@ function shouldExclude(relativePath: string, fileName: string): boolean {
   // Projekt-RAG-Indizes sind geräte-lokal abgeleitete Daten (große Embeddings,
   // modellabhängig) — wie die Backups vom Sync ausgeschlossen.
   if (relativePath.startsWith('.mindgraph/rag/') || relativePath.startsWith('.mindgraph\\rag\\')) return true
+  // Laufprotokolle des Workflow Canvas: Nachweis dessen, was DIESES Gerät ausgeführt hat. Der
+  // Ordner .mindgraph wird sonst mitgenommen — die Protokolle bleiben wie die Sicherungen lokal
+  // (29.11.2026; später auch der Zwischenstand wartender Läufe, der Arbeitsinhalte enthält).
+  if (relativePath === '.mindgraph/workflow-runs' || relativePath === '.mindgraph\\workflow-runs' || relativePath.startsWith('.mindgraph/workflow-runs/') || relativePath.startsWith('.mindgraph\\workflow-runs\\')) return true
   // Smart-Connections-Embedding-Caches: ebenfalls geräte-lokal ableitbar UND größenkritisch —
   // embeddings-bge-m3-latest.json wuchs auf 83 MB und sprengte nach base64 (×4/3 ≈ 106 MiB)
   // das 100-MiB-ws-maxPayload des Sync-Servers → Verbindungsabbruch + Retry-Endlosschleife.
