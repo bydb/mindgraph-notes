@@ -2,6 +2,18 @@
 
 Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert.
 
+## [1.4.14] - 2026-11-29
+
+**Die Einstellungen sagen jetzt, wie gut sich das lokale Modell Inkling 2 Mini für jede Funktion eignet, und zeigen, welche Funktion welches Modell lädt.** Für Mail-Zusammenfassung und Dashboard ist Inkling gut geeignet, für das Tagesresümee nicht. Warnt die App, dass mehrere Modelle zusammen nicht in den Arbeitsspeicher passen, steht neben jedem Modell, welche Funktion es nutzt. So finden Sie sofort die Einstellung, die Sie ändern müssen.
+
+### Hintergrund
+
+- **Auslöser:** Inkling 2 Mini erschien als „ungetestet“ in allen Funktionen. Außerdem nannte der Speicherhinweis nur Modellnamen; wo das zweite Modell eingestellt war, musste man suchen.
+- **Messung:** Jede Funktion lief dreimal mit denselben Testfällen wie die übrigen Modelle der Übersicht. Mail-Zusammenfassung und Dashboard: geeignet. Aufgaben aus Mails, Notiz-Agent und Projekt-Status: mit Vorbehalt. Tagesresümee: nicht geeignet.
+- **Warum Vorbehalte:** Inkling denkt vor jeder Antwort nach, auch wenn das abgeschaltet ist; laut Hersteller lässt sich das nicht ganz verhindern. Wo die App die Antwortlänge begrenzt, bleibt die Antwort deshalb manchmal leer, beim Tagesresümee in etwa jedem vierten Lauf. Bei Mails erkennt das Modell nur in gut der Hälfte der Fälle, ob eine Antwort nötig ist.
+- **Speicherbedarf:** Inkling belegt bei üblichem Kontext rund 23 GB. Die Speicherwarnung rechnet jetzt mit diesem gemessenen Wert.
+- **Grenzen:** Gemessen wurde auf einem Mac mit 32 GB Arbeitsspeicher. Die Bewertung gilt für genau diese Fassung des Modells; andere Quantisierungen bleiben „ungetestet“.
+
 ## [1.4.13] - 2026-11-29
 
 **Abläufe im Workflow Canvas können jetzt mitten im Lauf auf Ihre Freigabe warten und danach einen n8n-Ablauf anstoßen.** Ein Ablauf hält an einer Freigabe an, Sie prüfen oder ändern den Text und geben ihn frei oder lehnen ab. Erst dann sendet der neue Baustein „n8n-Webhook auslösen“ genau diesen Text an einen Ablauf in n8n oder einem anderen Dienst und reicht dessen Antwort weiter. Jeder Lauf hinterlässt ein Protokoll im Vault, das zeigt, was wann geschah, ohne Ihre Inhalte zu speichern.
