@@ -4,6 +4,7 @@ import { getActionById } from '../../../shared/workflow/registry'
 import type { WorkflowConfigField } from '../../../shared/workflow/types'
 import { IconWarning } from '../Shared/Icons'
 import { useTranslation } from '../../utils/translations'
+import { WebhookTargetField } from './WebhookTargetField'
 
 export function WorkflowInspector() {
   const { t } = useTranslation()
@@ -31,6 +32,10 @@ export function WorkflowInspector() {
     const value = (node.config[field.key] ?? field.default ?? '') as string | number | boolean
     const set = (v: unknown) => updateNodeConfig(node.id, { [field.key]: v })
 
+    // Webhook-Ziele kommen aus dem Main, nicht aus festen Optionen.
+    if (node.actionId === 'n8n.webhook' && field.key === 'target') {
+      return <WebhookTargetField value={String(value)} onChange={v => set(v)} />
+    }
     switch (field.type) {
       case 'textarea':
         return (
@@ -96,12 +101,15 @@ export function WorkflowInspector() {
 
       {action.config?.length ? (
         <div className="wf-inspector__fields">
-          {action.config.map(field => (
-            <label className="wf-field" key={field.key}>
-              <span className="wf-field__label">{field.label}</span>
-              {renderField(field)}
-            </label>
-          ))}
+          {action.config.map(field => (node.actionId === 'n8n.webhook' && field.key === 'target'
+            // Mehrere Bedienelemente — kein <label> drumherum (Prüfung F08).
+            ? <div className="wf-field" key={field.key}><span className="wf-field__label">{field.label}</span>{renderField(field)}</div>
+            : (
+              <label className="wf-field" key={field.key}>
+                <span className="wf-field__label">{field.label}</span>
+                {renderField(field)}
+              </label>
+            )))}
         </div>
       ) : (
         <p className="wf-inspector__desc">{t('workflowInspector.noConfigNeeded')}</p>

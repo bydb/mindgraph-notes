@@ -52,7 +52,8 @@ const SIM_LINE: Record<string, string> = {
   'notes.search': 'Notizsuche: Beispieltreffer',
   'human.reviewText': 'Wartet auf menschliche Freigabe',
   'human.reviewDraftReply': 'Wartet auf menschliche Freigabe (Entwurf prüfen)',
-  'human.approve': 'Hält an und legt den Text zur Freigabe vor; danach laufen die folgenden Schritte weiter'
+  'human.approve': 'Hält an und legt den Text zur Freigabe vor; danach laufen die folgenden Schritte weiter',
+  'n8n.webhook': 'Würde den freigegebenen Text an das Webhook-Ziel senden (in der Simulation wird nichts gesendet)'
 }
 
 function nowIso(): string {

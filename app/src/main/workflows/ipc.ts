@@ -7,7 +7,18 @@
 // nicht beim Import. Was der Block aus index.ts braucht (Pfadprüfung, die eine Schreibgrenze,
 // Einstellungen), kommt über WorkflowIpcDeps herein — index.ts ist der Einstiegspunkt und lässt
 // sich von hier aus nicht importieren.
-import { app, ipcMain } from 'electron'
+import { app, ipcMain, dialog, safeStorage, BrowserWindow, type IpcMainInvokeEvent, type MessageBoxOptions } from 'electron'
+import { createMcpFetch, assertMcpUrlAllowed } from '../mcp/httpFetch'
+import { sendWebhook, WebhookError } from './webhookSend'
+import { originNeedsPrivateApproval } from '../webResearch/egress'
+import { createWebhookTargetStore, type WebhookTargetStore } from './webhookTargets'
+import { normalizeWebhookInput, webhookTargetIdFromName, type WebhookTargetInput } from '../../shared/webhookTargets'
+
+/** Antwort eines Webhooks höchstens 1 MB, Zeitgrenze 60 s (Plan Schritt 4, B). */
+const WEBHOOK_MAX_RESPONSE_BYTES = 1024 * 1024
+const WEBHOOK_TIMEOUT_MS = 60_000
+// Die Socket-Grenze im Netzweg liegt 5 s darüber, damit allein die Zeitgrenze von sendWebhook
+// entscheidet und die Meldung stimmt (Prüfung F10).
 import * as path from 'path'
 import * as fs from 'fs/promises'
 import { setAiProvenanceInContent, todayIsoDate } from '../../shared/aiProvenance'
@@ -26,6 +37,8 @@ import { definitionMaterial, isValidRunId } from '../../shared/workflow/runRecor
 import { ensureIndex as ragEnsureIndex, retrieve as ragRetrieve, chunksToContext as ragChunksToContext } from '../rag/retrieve'
 
 export interface WorkflowIpcDeps {
+  /** Nur das eigene Hauptfenster (Top-Frame) darf Webhook-Ziele verwalten (Prüfung F04). */
+  isTrustedSender: (event: IpcMainInvokeEvent) => boolean
   assertApprovedVault: (vaultPath: string, op: string) => void
   assertSafePath: (requestedPath: string, op: string) => Promise<string>
   validatePath: (basePath: string, requestedPath: string) => string
@@ -38,7 +51,15 @@ export interface WorkflowIpcDeps {
 }
 
 export function registerWorkflowIpc(deps: WorkflowIpcDeps): void {
-const { assertApprovedVault, assertSafePath, validatePath, writeFileSafe, updateMarkdownSafe, loadUISettings } = deps
+const { assertApprovedVault, assertSafePath, validatePath, writeFileSafe, updateMarkdownSafe, loadUISettings, isTrustedSender } = deps
+// Webhook-Ziele (Schritt 4): unter userData, Geheimnisse über safeStorage. Erst beim ersten Zugriff
+// angelegt — die Registrierung läuft vor jedem userData-Zugriff (CLAUDE.md, Instanzsperre).
+let webhookStoreCache: WebhookTargetStore | null = null
+const webhookStore = (): WebhookTargetStore => (webhookStoreCache ??= createWebhookTargetStore(app.getPath('userData'), {
+  available: () => safeStorage.isEncryptionAvailable(),
+  encrypt: s => safeStorage.encryptString(s),
+  decrypt: b => safeStorage.decryptString(b)
+}))
 function getWorkflowsPath(vaultPath: string): string {
   return path.join(vaultPath, '.mindgraph', 'workflows.json')
 }
@@ -379,6 +400,25 @@ function buildServices(ctx: RunContext): RunnerServices {
       return noteRel
     },
     searchNotes: async (query) => searchWorkflowNotes(vaultPath, query),
+    callWebhook: async (targetId, body, idempotencyKey) => {
+      const { entry, url: rawUrl, secret } = await webhookStore().resolve(targetId)
+      const fail = (message: string, status = 0): never => {
+        throw Object.assign(new Error(message), { external: { targetId, target: entry.name, origin: entry.origin, status } })
+      }
+      let url: URL
+      try { url = assertMcpUrlAllowed(rawUrl, entry.approvedPrivateOrigin) } catch { return fail(`Webhook „${entry.name}“: Die Adresse ist nicht mehr zulässig. Bitte das Ziel neu anlegen.`) }
+      if (url.origin !== entry.origin) fail(`Webhook „${entry.name}“: Die Adresse passt nicht mehr zum Ziel.`)
+      try {
+        const res = await sendWebhook({
+          targetName: entry.name, url, body, idempotencyKey, timeoutMs: WEBHOOK_TIMEOUT_MS,
+          headers: secret ? { [secret.name]: secret.value } : {},
+          fetchFn: createMcpFetch({ approvedPrivateOrigin: entry.approvedPrivateOrigin, maxBytes: WEBHOOK_MAX_RESPONSE_BYTES, connectTimeoutMs: WEBHOOK_TIMEOUT_MS + 5_000 })
+        })
+        return { status: res.status, body: res.body, origin: entry.origin, targetName: entry.name }
+      } catch (e) {
+        return fail(e instanceof Error ? e.message : String(e), e instanceof WebhookError ? e.status : 0)
+      }
+    },
     createTask: async (taskLine) => {
       const rel = '000 - 📥 inbox/Workflow-Aufgaben.md'
       const abs = path.join(vaultPath, rel)
@@ -419,9 +459,11 @@ async function recordRun(vaultPath: string, workflow: Pick<Workflow, 'id' | 'nam
 }
 
 /** Modelle je Schritt aus den Beobachtungen (für das Protokoll nach dem Fortsetzen, F10). */
-function stepModelsOf(observations: StepObservation[]): Record<string, { model?: string; modelTried?: string }> {
-  const out: Record<string, { model?: string; modelTried?: string }> = {}
-  for (const o of observations) if (o.model || o.modelTried) out[o.nodeId] = { ...(o.model ? { model: o.model } : {}), ...(o.modelTried ? { modelTried: o.modelTried } : {}) }
+function stepModelsOf(observations: StepObservation[]): NonNullable<PendingRun['stepModels']> {
+  const out: NonNullable<PendingRun['stepModels']> = {}
+  for (const o of observations) {
+    if (o.model || o.modelTried || o.external) out[o.nodeId] = { ...(o.model ? { model: o.model } : {}), ...(o.modelTried ? { modelTried: o.modelTried } : {}), ...(o.external ? { external: o.external } : {}) }
+  }
   return out
 }
 
@@ -670,6 +712,79 @@ async function housekeeping(vaultPath: string): Promise<void> {
     }
   }
 }
+
+// ── Webhook-Ziele verwalten (Schritt 4) ────────────────────────────────────────────────────
+
+// Ohne eigenes Fenster kein Dialog — dann gilt er als abgelehnt (Prüfung F04, wie mcpCallConfirmer).
+async function confirmDialog(event: IpcMainInvokeEvent, opts: MessageBoxOptions): Promise<boolean> {
+  if (event.sender.isDestroyed()) return false
+  const win = BrowserWindow.fromWebContents(event.sender)
+  if (!win || win.isDestroyed()) return false
+  const { response } = await dialog.showMessageBox(win, opts)
+  return response === 1
+}
+const UNTRUSTED = { success: false, error: 'Nicht autorisierter Aufrufer' }
+
+ipcMain.handle('webhook-targets-list', async (event) => {
+  if (!isTrustedSender(event)) return { ...UNTRUSTED, targets: [] }
+  try { return { success: true, targets: await webhookStore().list() } } catch (e) { return { success: false, error: e instanceof Error ? e.message : String(e), targets: [] } }
+})
+
+ipcMain.handle('webhook-target-add', async (event, input: WebhookTargetInput) => {
+  if (!isTrustedSender(event)) return UNTRUSTED
+  try {
+    const n = normalizeWebhookInput(input)
+    let approvedPrivateOrigin: string | undefined
+    if (await originNeedsPrivateApproval(n.url.toString())) {
+      const yes = await confirmDialog(event, {
+        type: 'warning', buttons: ['Abbrechen', 'Erlauben'], defaultId: 0, cancelId: 0,
+        title: 'Adresse im eigenen Netz erlauben?', message: 'Das Webhook-Ziel liegt in Ihrem lokalen Netz.',
+        detail: `Adresse: ${n.url.origin}\n\nNur erlauben, wenn Sie diesen Dienst selbst betreiben oder Ihre IT ihn bereitstellt.`
+      })
+      if (!yes) return { success: false, error: 'Adresse im eigenen Netz wurde nicht freigegeben.' }
+      approvedPrivateOrigin = n.url.origin
+    }
+    // Prüft Schema und Ziel genauso wie beim späteren Senden (https, sonst nur freigegebenes Netz).
+    assertMcpUrlAllowed(n.url.toString(), approvedPrivateOrigin)
+    const yes = await confirmDialog(event, {
+      type: 'question', buttons: ['Abbrechen', 'Anlegen'], defaultId: 0, cancelId: 0,
+      title: 'Webhook-Ziel anlegen?', message: `„${n.name}“ als Ziel für Workflow-Abläufe anlegen?`,
+      detail: [
+        `Adresse: ${n.url.toString()}`,
+        n.secretHeaderName ? `Geheime Kopfzeile: ${n.secretHeaderName} (verschlüsselt gespeichert, nur an diese Adresse)` : 'Ohne geheime Kopfzeile.',
+        '',
+        'Gesendet wird nur, wenn ein Ablauf es nach einer Freigabe tut: der freigegebene Text, die Lauf-Kennung und der Ablaufname; von einer Mail nur Kennung und Absender.'
+      ].join('\n')
+    })
+    if (!yes) return { success: false, error: 'Nicht angelegt.' }
+    const t = await webhookStore().add({
+      idBase: webhookTargetIdFromName(n.name), name: n.name, url: n.url.toString(), origin: n.url.origin,
+      ...(n.secretHeaderName ? { secretHeaderName: n.secretHeaderName } : {}),
+      ...(approvedPrivateOrigin ? { approvedPrivateOrigin } : {})
+    }, n.secretValue)
+    return { success: true, target: t }
+  } catch (e) {
+    return { success: false, error: e instanceof Error ? e.message : String(e) }
+  }
+})
+
+ipcMain.handle('webhook-target-remove', async (event, id: string) => {
+  if (!isTrustedSender(event)) return UNTRUSTED
+  try {
+    const t = await webhookStore().get(id)
+    if (!t) return { success: false, error: 'Unbekanntes Ziel.' }
+    const yes = await confirmDialog(event, {
+      type: 'warning', buttons: ['Abbrechen', 'Entfernen'], defaultId: 0, cancelId: 0,
+      title: 'Webhook-Ziel entfernen?', message: `„${t.name}“ entfernen?`,
+      detail: 'Abläufe, die dieses Ziel nutzen, können danach nichts mehr senden, bis ein anderes Ziel gewählt ist.'
+    })
+    if (!yes) return { success: false, error: 'Nicht entfernt.' }
+    await webhookStore().remove(id)
+    return { success: true }
+  } catch (e) {
+    return { success: false, error: e instanceof Error ? e.message : String(e) }
+  }
+})
 
 async function readWorkflowsFile(vaultPath: string): Promise<WorkflowFile | null> {
   try { return JSON.parse(await fs.readFile(getWorkflowsPath(vaultPath), 'utf-8')) as WorkflowFile } catch { return null }

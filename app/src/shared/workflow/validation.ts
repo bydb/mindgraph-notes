@@ -191,5 +191,35 @@ export function validateWorkflow(workflow: Workflow): WorkflowValidationResult {
     }
   }
 
+  // 6) Webhook nur mit Text DIREKT aus einer Freigabe (Plan Schritt 4, D; Prüfung F01): Es darf nichts
+  //    hinausgehen, das kein Mensch gesehen hat. Ein Modell- oder Suchschritt zwischen Freigabe und
+  //    Webhook erzeugte sonst neuen, ungesehenen Text. Der Runner prüft dasselbe beim Ausführen.
+  for (const wh of workflow.nodes.filter(n => n.actionId === 'n8n.webhook')) {
+    const src = webhookApprovalSource(workflow, wh.id)
+    if (!src.ok) issues.push({ level: 'error', nodeId: wh.id, message: `Webhook: ${src.reason}` })
+    if (!String(wh.config?.target ?? '').trim()) issues.push({ level: 'error', nodeId: wh.id, message: 'Webhook: Bitte ein Ziel wählen.' })
+  }
+
   return { ok: issues.every(i => i.level !== 'error'), issues }
 }
+
+/**
+ * Woher kommt der Text eines Webhook-Bausteins? Erlaubt ist GENAU eine Verbindung an „text“, und sie
+ * kommt direkt aus einem Freigabe-Baustein (Ausgang `text` oder `draft`). Am Eingang „email“ darf
+ * etwas hängen (gesendet werden davon nur Kennung und Absender); jede andere Verbindung ist ein Fehler.
+ * Geteilt von Ablaufprüfung und Runner (Prüfung F01).
+ */
+export function webhookApprovalSource(workflow: Pick<Workflow, 'nodes' | 'edges'>, webhookNodeId: string): { ok: true; approvalNodeId: string } | { ok: false; reason: string } {
+  const incoming = workflow.edges.filter(e => e.toNodeId === webhookNodeId)
+  const other = incoming.filter(e => e.toPortId !== 'text' && e.toPortId !== 'email')
+  if (other.length) return { ok: false, reason: 'unbekannter Eingang verbunden.' }
+  if (incoming.filter(e => e.toPortId === 'email').length > 1) return { ok: false, reason: 'höchstens eine Mail verbinden.' }
+  const text = incoming.filter(e => e.toPortId === 'text')
+  if (text.length !== 1) return { ok: false, reason: text.length === 0 ? 'der Eingang „Freigegebener Text“ ist nicht verbunden.' : 'der Eingang „Freigegebener Text“ darf nur EINE Verbindung haben.' }
+  const from = workflow.nodes.find(n => n.id === text[0].fromNodeId)
+  if (from?.actionId !== 'human.approve' || (text[0].fromPortId !== 'text' && text[0].fromPortId !== 'draft')) {
+    return { ok: false, reason: 'der Text muss direkt aus einer Freigabe kommen — sonst ginge Text hinaus, den kein Mensch gesehen hat. Soll er danach noch bearbeitet werden, vor dem Webhook eine weitere Freigabe einbauen.' }
+  }
+  return { ok: true, approvalNodeId: from.id }
+}
+

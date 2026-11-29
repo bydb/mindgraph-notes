@@ -15,6 +15,7 @@ import { randomBytes } from 'crypto'
 import { RUN_RECORD_DIR, isValidRunId, runIdFromFileName } from '../../shared/workflow/runRecord'
 import type { WorkflowApprovalDecision, WorkflowRunStep, WorkflowRunTrigger, WorkflowSeed, WorkflowWaiting } from '../../shared/workflow/model'
 import { ensureRealDir, type ValidatePath } from './runLog'
+import type { WebhookCallRecord } from '../../shared/workflow/runRecord'
 
 /** Frist einer Freigabe (Plan: 14 Tage), danach verfällt der Lauf. */
 export const APPROVAL_DAYS = 14
@@ -44,7 +45,7 @@ export interface PendingRun {
   /** Zuletzt arbeitendes Modell vor dem Anhalten — für die KI-Kennzeichnung danach (F10). */
   aiLastModel?: string | null
   /** Modelle je erledigtem Schritt — damit das endgültige Protokoll sie noch nennt (F10). */
-  stepModels?: Record<string, { model?: string; modelTried?: string }>
+  stepModels?: Record<string, { model?: string; modelTried?: string; external?: WebhookCallRecord }>
   /** Schon entschiedene frühere Freigaben dieses Laufs (F09). */
   approvals?: WorkflowApprovalDecision[]
   /** Wurde das Protokoll beim Anhalten geschrieben? */

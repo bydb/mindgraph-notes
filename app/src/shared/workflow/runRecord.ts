@@ -43,6 +43,8 @@ export interface RunRecordStep {
   model?: string
   /** Modell, das versucht, aber gesperrt oder ohne Antwort war. */
   modelTried?: string
+  /** Aufruf nach außen (Webhook): Ziel, Origin, Statuscode — nie Adresse mit Pfad, nie Inhalt. */
+  external?: WebhookCallRecord
   error?: string
   inputs: Record<string, ValueDigest>
   outputs: Record<string, ValueDigest>
@@ -178,6 +180,7 @@ export interface StepObservation {
   inputs?: Record<string, unknown>
   model?: string
   modelTried?: string
+  external?: WebhookCallRecord
 }
 
 /** Bausteine, deren Port `note` eine GESCHRIEBENE Notiz meint (nicht gelesen). */
@@ -234,6 +237,7 @@ export function buildRunRecord(input: {
       ...(durationMs !== undefined ? { durationMs } : {}),
       ...(o?.model ? { model: o.model } : {}),
       ...(o?.modelTried && !o.model ? { modelTried: o.modelTried } : {}),
+      ...(o?.external ? { external: { targetId: o.external.targetId, target: o.external.target, origin: o.external.origin, status: o.external.status } } : {}),
       ...(step.error ? { error: sanitizeRecordError(step.error) } : {}),
       inputs: digestAll(o?.inputs, hmac),
       outputs: digestAll(step.outputs, hmac)
@@ -355,3 +359,10 @@ export function runRecordsToPrune(
   for (const e of keep.slice(maxCount)) remove.push(e.file)
   return remove
 }
+
+/**
+ * Aufruf nach außen (Webhook) im Protokoll: feste Kennung, Anzeigename, Origin und Statuscode
+ * (0 = keine Antwort / Abbruch). Nie Adresse mit Pfad, nie Inhalt.
+ */
+export interface WebhookCallRecord { targetId: string; target: string; origin: string; status: number } 
+

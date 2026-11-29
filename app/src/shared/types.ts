@@ -1592,6 +1592,9 @@ export interface ElectronAPI {
   workflowRunRecord: (vaultPath: string, runId: string) => Promise<{ success: boolean; error?: string; record: import('./workflow/runRecord').RunRecord | null }>;
   workflowPendingList: (vaultPath: string, opts?: { workflowId?: string }) => Promise<{ success: boolean; error?: string; pending: Array<{ runId: string; workflowId: string; workflowName: string; trigger: import('./workflow/model').WorkflowRunTrigger; label: string; pausedAt: string; expiresAt: string }> }>;
   workflowPendingGet: (vaultPath: string, runId: string) => Promise<{ success: boolean; error?: string; run: import('./workflow/model').WorkflowRun | null }>;
+  webhookTargetsList: () => Promise<{ success: boolean; error?: string; targets: import('./webhookTargets').WebhookTargetView[] }>;
+  webhookTargetAdd: (input: import('./webhookTargets').WebhookTargetInput) => Promise<{ success: boolean; error?: string; target?: import('./webhookTargets').WebhookTargetView }>;
+  webhookTargetRemove: (id: string) => Promise<{ success: boolean; error?: string }>;
   workflowResume: (req: { vaultPath: string; runId: string; decision: 'approve' | 'reject'; editedText?: string; models?: { selected: string; overrides: Record<string, string> }; features?: Record<string, boolean>; projectsFolderRel?: string }) => Promise<{ success: boolean; error?: string; run?: import('./workflow/model').WorkflowRun }>;
 
   // Plugin-Transport

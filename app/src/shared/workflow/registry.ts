@@ -38,7 +38,8 @@ export const WORKFLOW_MODULE_LABELS: Partial<Record<WorkflowModuleId, string>> =
   human: 'Menschliche Prüfung',
   calendar: 'Kalender',
   tasks: 'Aufgaben',
-  schedule: 'Zeitplan'
+  schedule: 'Zeitplan',
+  webhook: 'Webhook (n8n)'
 }
 
 export const WORKFLOW_ACTIONS: WorkflowActionDefinition[] = [
@@ -301,6 +302,21 @@ export const WORKFLOW_ACTIONS: WorkflowActionDefinition[] = [
       'Hält den Lauf an und legt Text oder Entwurf zur Freigabe vor. Nach „Freigeben“ (auch geändert) laufen die folgenden Schritte mit dem freigegebenen Text weiter; „Ablehnen“ beendet den Lauf. Von Hand gestartet: im Lauf-Panel; aus einem Auslöser: als Aufgabe.',
     inputs: [inp('text', 'Text', 'text'), inp('draft', 'Antwortentwurf', 'draft_reply')],
     outputs: [out('text', 'Freigegebener Text', 'text'), out('draft', 'Freigegebener Entwurf', 'draft_reply')]
+  },
+
+  {
+    // Schritt 4 (29.11.2026, docs/codex-collab/workflow-n8n-webhook.md): übergibt einen FREIGEGEBENEN
+    // Text an einen n8n-Webhook beim Kunden. Ziel (Adresse, Schlüssel) liegt im Main; der Ablauf
+    // speichert nur die Kennung. Muss hinter einer Freigabe liegen (Ablaufprüfung + Runner).
+    id: 'n8n.webhook',
+    moduleId: 'webhook',
+    label: 'n8n-Webhook auslösen',
+    description:
+      'Sendet den freigegebenen Text (dazu Lauf-Kennung und Ablaufname, von einer Mail nur Kennung und Absender) per POST an ein Webhook-Ziel, z. B. einen n8n-Ablauf. Die Antwort des Ablaufs kommt als Text zurück. Nur hinter einer Freigabe möglich.',
+    inputs: [inp('text', 'Freigegebener Text', 'text', { required: true }), inp('email', 'Mail (nur Kennung/Absender)', 'email')],
+    outputs: [out('text', 'Antwort', 'text')],
+    config: [{ key: 'target', label: 'Ziel', type: 'select', options: [] }],
+    privacy: { writesToDisk: false }
   },
 
   // Layer C/D (antares.mahnung, edoobox.newBooking) sind jetzt PLUGIN-beigesteuert:

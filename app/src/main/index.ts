@@ -2617,6 +2617,7 @@ ipcMain.handle('delete-annotation', async (
 // ============ WORKFLOW CANVAS ============
 // Handler und Runner-Dienste liegen in main/workflows/ipc.ts (am 29.11.2026 herausgelöst).
 registerWorkflowIpc({
+  isTrustedSender,
   assertApprovedVault,
   assertSafePath,
   validatePath,

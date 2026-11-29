@@ -36,6 +36,7 @@ export type WorkflowModuleId =
   | 'calendar'
   | 'tasks'
   | 'schedule'
+  | 'webhook'
 
 /**
  * Welche VaultFeatures-Toggle ein Workflow-Modul gated. null = Kern-Modul
@@ -53,5 +54,6 @@ export const MODULE_FEATURE_GATE: Partial<Record<WorkflowModuleId, string | null
   human: null,
   calendar: null,
   tasks: null,
-  schedule: null
+  schedule: null,
+  webhook: null
 }

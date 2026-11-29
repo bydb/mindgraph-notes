@@ -13,7 +13,9 @@ import type { ModuleId as CompatModuleId } from '../../shared/modelCompatibility
 import {
   getActionById
 } from '../../shared/workflow/registry'
-import { topoSort } from '../../shared/workflow/validation'
+import { topoSort, webhookApprovalSource } from '../../shared/workflow/validation'
+import { webhookBody } from '../../shared/webhookTargets'
+import type { WebhookCallRecord } from '../../shared/workflow/runRecord'
 import type {
   Workflow,
   WorkflowNode,
@@ -66,6 +68,9 @@ export interface RunnerServices {
   appendNote: (noteRel: string, text: string, aiModel?: string | null) => Promise<string>
   searchNotes: (query: string) => Promise<string[]>
   createTask: (taskLine: string) => Promise<string>
+  /** Webhook-Ziel aufrufen (Main: Netzweg mit Pinning, Geheimnis aus dem Profil). */
+  /** Wirft bei Fehlern; ein Fehler mit Eigenschaft `external` (WebhookCallRecord) wird so protokolliert. */
+  callWebhook?: (targetId: string, body: string, idempotencyKey: string) => Promise<{ status: number; body: string; origin: string; targetName: string }>
 }
 
 export interface RunOptions {
@@ -95,7 +100,7 @@ export interface RunOptions {
    * stehen bewusst nicht im WorkflowRun (der geht an den Renderer). Ein Fehler hier darf den
    * Lauf nicht stören.
    */
-  observe?: (info: { nodeId: string; inputs?: Record<string, unknown>; model?: string; modelTried?: string }) => void
+  observe?: (info: { nodeId: string; inputs?: Record<string, unknown>; model?: string; modelTried?: string; external?: WebhookCallRecord }) => void
   /**
    * Fortsetzen nach einer Freigabe: Ausgänge und Schritte der schon erledigten Bausteine, und was
    * am Freigabe-Baustein entschieden wurde. Erledigte Schritte laufen NICHT erneut.
@@ -135,6 +140,8 @@ interface ExecResult {
   outputs: Record<string, unknown>
   log: string[]
   handoff?: WorkflowHandoff
+  /** Aufruf nach außen — Ziel und Ergebnis fürs Laufprotokoll (ohne Inhalt). */
+  external?: WebhookCallRecord
 }
 
 type NodeOutputs = Map<string, Record<string, unknown>>
@@ -239,6 +246,22 @@ function seededRecipient(opts: RunOptions, inputs: Record<string, unknown> = {})
 
 /** actionId → Implementierung. */
 const EXECUTORS: Record<string, Executor> = {
+  'n8n.webhook': async (node, inputs, opts) => {
+    if (!opts.services.callWebhook) throw new Error('Webhook: in dieser Umgebung nicht verfügbar.')
+    const targetId = String(node.config.target ?? '').trim()
+    if (!targetId) throw new Error('Webhook: Kein Ziel gewählt.')
+    const text = asText(inputs.text)
+    if (!text.trim()) throw new Error('Webhook: Es liegt kein Text vor.')
+    const email = inputs.email ? asEmail(inputs.email) : null
+    const { body, idempotencyKey } = webhookBody({ text, runId: opts.runId!, workflowName: opts.workflowName ?? '', nodeId: node.id, email: email ? { id: email.id, from: email.from } : null })
+    const res = await opts.services.callWebhook(targetId, body, idempotencyKey)
+    return {
+      outputs: { text: res.body },
+      log: [`An „${res.targetName}“ (${res.origin}) gesendet — Antwort ${res.status}`],
+      external: { targetId, target: res.targetName, origin: res.origin, status: res.status }
+    }
+  },
+
   'email.selectedEmail': triggerEmailExecutor,
   // Layer A/B: verhalten sich am Port wie email.selectedEmail — sie geben die
   // geseedete Mail aus. Welche Mails sie seeden, entscheidet das Trigger-Prädikat
@@ -492,8 +515,10 @@ export async function runWorkflow(workflow: Workflow, opts: RunOptions): Promise
   // und dieser Pfad stünde im Laufprotokoll (Prüfung F02).
   opts.workflowName = workflow.name?.trim() || 'Ablauf ohne Namen'
   const order = topoSort(workflow)
+  // Kennung immer festlegen: Der Webhook bildet daraus seine Idempotenz-Kennung (Prüfung F07).
+  opts.runId = opts.runId || genId('run')
   const baseRun: WorkflowRun = {
-    id: opts.runId || genId('run'),
+    id: opts.runId,
     workflowId: workflow.id,
     mode: opts.mode,
     trigger: opts.trigger,
@@ -629,9 +654,17 @@ export async function runWorkflow(workflow: Workflow, opts: RunOptions): Promise
           waiting: { nodeId, label: step.label, port, value, ...(opts.approvalExpiresAt ? { expiresAt: opts.approvalExpiresAt } : {}) }
         }
       }
+      // Webhook nur nach einer in DIESEM Lauf entschiedenen Freigabe, die vor ihm liegt (Plan D) —
+      // unabhängig davon, was die Ablaufprüfung im Fenster gesagt hat.
+      if (node.actionId === 'n8n.webhook') {
+        const src = webhookApprovalSource(workflow, nodeId)
+        if (!src.ok) throw new Error(`Webhook: ${src.reason} Es wird nichts gesendet.`)
+        const ok = approvals.some(a => (a.decision === 'approved' || a.decision === 'edited') && a.nodeId === src.approvalNodeId)
+        if (!ok) throw new Error('Webhook: Die Freigabe direkt vor diesem Schritt ist in diesem Lauf nicht erteilt — es wird nichts gesendet.')
+      }
       const result = await executor!(node, inputs, opts)
       const m = usedModel()
-      try { opts.observe?.({ nodeId, inputs, ...(m ? { model: m } : {}) }) } catch { /* Protokoll stört den Lauf nie */ }
+      try { opts.observe?.({ nodeId, inputs, ...(m ? { model: m } : {}), ...(result.external ? { external: result.external } : {}) }) } catch { /* Protokoll stört den Lauf nie */ }
       outputs.set(nodeId, result.outputs)
       step.outputs = result.outputs
       step.log = result.log
@@ -641,7 +674,9 @@ export async function runWorkflow(workflow: Workflow, opts: RunOptions): Promise
       steps.push(step)
     } catch (e) {
       const tried = usedModel() ?? (usesModel ? opts.services.resolveModel(node.config.model as string | undefined, action.hardLockModule) || undefined : undefined)
-      try { opts.observe?.({ nodeId, inputs, ...(tried ? { modelTried: tried } : {}) }) } catch { /* Protokoll stört den Lauf nie */ }
+      // Auch ein fehlgeschlagener Aufruf nach außen gehört ins Protokoll (Prüfung F06).
+      const ext = (e as { external?: WebhookCallRecord } | null)?.external
+      try { opts.observe?.({ nodeId, inputs, ...(tried ? { modelTried: tried } : {}), ...(ext ? { external: ext } : {}) }) } catch { /* Protokoll stört den Lauf nie */ }
       step.status = 'failed'
       step.error = e instanceof Error ? e.message : String(e)
       step.finishedAt = nowIso()

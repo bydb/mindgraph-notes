@@ -63,6 +63,7 @@ function Detail({ record, onBack }: { record: RunRecord; onBack: () => void }) {
                 {t(`workflowRunHistory.stepStatus.${step.status}` as TranslationKey)} · {duration(step.durationMs, notMeasured)}
                 {step.model ? ` · ${step.model}` : ''}
                 {step.modelTried ? ` · ${t('workflowRunHistory.modelTried', { model: step.modelTried })}` : ''}
+                {step.external ? ` · ${t('workflowRunHistory.external', { target: step.external.target, origin: step.external.origin, status: step.external.status ? String(step.external.status) : '—' })}` : ''}
                 {out > 0 ? ` · ${t('workflowRunHistory.outputChars', { count: out.toLocaleString(language === 'en' ? 'en-GB' : 'de-DE') })}` : ''}
               </span>
               {step.error && <span className="wf-run-step__err">{step.error}</span>}

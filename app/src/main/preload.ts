@@ -112,6 +112,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   workflowPendingList: (vaultPath: string, opts?: { workflowId?: string }) => ipcRenderer.invoke('workflow-pending-list', vaultPath, opts),
   workflowPendingGet: (vaultPath: string, runId: string) => ipcRenderer.invoke('workflow-pending-get', vaultPath, runId),
   workflowResume: (req: object) => ipcRenderer.invoke('workflow-resume', req),
+  webhookTargetsList: () => ipcRenderer.invoke('webhook-targets-list'),
+  webhookTargetAdd: (input: object) => ipcRenderer.invoke('webhook-target-add', input),
+  webhookTargetRemove: (id: string) => ipcRenderer.invoke('webhook-target-remove', id),
 
   // Plugin-Transport (ein generischer Kanal, nicht-generische Actions)
   pluginInvoke: (pluginId: string, actionId: string, payload?: unknown) =>
