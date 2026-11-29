@@ -247,7 +247,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   mcpList: () => ipcRenderer.invoke('mcp-list'),
   mcpPickPath: (kind: 'file' | 'folder') => ipcRenderer.invoke('mcp-pick-path', kind),
   mcpSaveStdio: (input: { id?: string; label: string; command: string; script?: string; args?: string[]; extraReadPaths?: string[]; vaultRead?: boolean; network?: boolean; fullAccess?: boolean }) => ipcRenderer.invoke('mcp-save-stdio', input),
-  mcpSaveHttp: (input: { id?: string; label: string; url: string; headers?: Record<string, string>; secretHeaders?: Record<string, string>; profile?: 'business-central'; microsoft?: { clientId?: string; tenant?: string }; useOAuth?: boolean }) => ipcRenderer.invoke('mcp-save-http', input),
+  mcpSaveHttp: (input: { id?: string; label: string; url: string; headers?: Record<string, string>; secretHeaders?: Record<string, string>; profile?: 'business-central'; microsoft?: { clientId?: string; tenant?: string }; useOAuth?: boolean; template?: string }) => ipcRenderer.invoke('mcp-save-http', input),
   mcpAddCatalog: (catalogId: string) => ipcRenderer.invoke('mcp-add-catalog', catalogId),
   mcpOAuthLogin: (id: string) => ipcRenderer.invoke('mcp-oauth-login', id),
   mcpOAuthCancel: () => ipcRenderer.invoke('mcp-oauth-cancel'),

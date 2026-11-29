@@ -6,6 +6,7 @@ import type { McpServerSummary } from '../../../shared/types'
 import type { McpToolView } from '../../../shared/mcp'
 import { BC_REQUIRED_HEADERS, MCP_MAX_TOOL_TOKENS_PER_RUN } from '../../../shared/mcp'
 import { MCP_CATALOG, catalogEntry } from '../../../shared/mcpCatalog'
+import { bearerFromAccessKey } from '../../../shared/mcpConnect'
 import './McpSection.css'
 
 // Externe Werkzeuge (MCP) — Server eintragen, verbinden, Werkzeuge einzeln freigeben.
@@ -19,10 +20,10 @@ import './McpSection.css'
 type Mode = 'stdio' | 'http'
 
 interface StdioForm { label: string; command: string; script: string; args: string; extraReadPaths: string[]; vaultRead: boolean; network: boolean; fullAccess: boolean }
-interface HttpForm { label: string; url: string; headers: Array<{ name: string; value: string }>; secretName: string; secretValue: string; bc: boolean; microsoft: boolean; msClientId: string; msTenant: string; oauth: boolean }
+interface HttpForm { label: string; url: string; headers: Array<{ name: string; value: string }>; secretName: string; secretValue: string; bc: boolean; microsoft: boolean; msClientId: string; msTenant: string; oauth: boolean; template: string; accessKey: string }
 
 const EMPTY_STDIO: StdioForm = { label: '', command: '', script: '', args: '', extraReadPaths: [], vaultRead: false, network: false, fullAccess: false }
-const EMPTY_HTTP: HttpForm = { label: '', url: '', headers: [], secretName: 'Authorization', secretValue: '', bc: false, microsoft: false, msClientId: '', msTenant: '', oauth: false }
+const EMPTY_HTTP: HttpForm = { label: '', url: '', headers: [], secretName: 'Authorization', secretValue: '', bc: false, microsoft: false, msClientId: '', msTenant: '', oauth: false, template: '', accessKey: '' }
 
 /** Argumente: durch Leerzeichen getrennt, "in Anführungszeichen" zusammenhalten. */
 function splitArgs(text: string): string[] {
@@ -136,7 +137,7 @@ function ServerCard({ server, blocker, en, vaultPath, onChanged, highlight }: {
       <div className="mcp-server-head">
         <div>
           <strong>{server.label}</strong>
-          <span className="mcp-server-kind">{catalog ? (en ? 'Service from the MindGraph list' : 'Dienst aus der MindGraph-Liste') : server.transport === 'stdio' ? (en ? 'Local program' : 'Lokales Programm') : (en ? 'Network server' : 'Server über das Netz')}{server.profile === 'business-central' ? ' · Business Central' : ''}</span>
+          <span className="mcp-server-kind">{catalog?.kind === 'template' ? (en ? `${catalog.name} · your own address` : `${catalog.name} · eigene Adresse`) : catalog ? (en ? 'Service from the MindGraph list' : 'Dienst aus der MindGraph-Liste') : server.transport === 'stdio' ? (en ? 'Local program' : 'Lokales Programm') : (en ? 'Network server' : 'Server über das Netz')}{server.profile === 'business-central' ? ' · Business Central' : ''}</span>
           <div className="settings-hint mcp-server-where">{where}</div>
           {server.http && Object.keys(server.http.headers).length > 0 && (
             <div className="settings-hint">{Object.entries(server.http.headers).map(([k, v]) => `${k}: ${v}`).join(' · ')}</div>
@@ -306,13 +307,20 @@ export function McpSection() {
     void reload()
   }
   const saveHttp = async () => {
-    setSaving(true); setError('')
+    setError('')
+    // Vorlage: aus dem Zugriffsschlüssel wird die Kopfzeile gebildet (ein mitkopiertes „Bearer“ fällt weg).
+    let templateSecret: Record<string, string> | null = null
+    if (http.template && !http.oauth && !http.microsoft) {
+      try { templateSecret = { Authorization: bearerFromAccessKey(http.accessKey) } } catch (e) { setError(e instanceof Error ? e.message : String(e)); return }
+    }
+    setSaving(true)
     const headers = Object.fromEntries(http.headers.filter(h => h.name.trim()).map(h => [h.name.trim(), h.value]))
     const res = await window.electronAPI.mcpSaveHttp({
       label: http.label.trim() || (http.bc ? 'Business Central' : (en ? 'Network server' : 'Externer Server')),
       url: http.url.trim(),
       headers,
-      secretHeaders: !http.microsoft && !http.oauth && http.secretName.trim() && http.secretValue ? { [http.secretName.trim()]: http.secretValue } : {},
+      secretHeaders: templateSecret ?? (!http.microsoft && !http.oauth && http.secretName.trim() && http.secretValue ? { [http.secretName.trim()]: http.secretValue } : {}),
+      ...(http.template ? { template: http.template } : {}),
       ...(http.oauth && !http.microsoft ? { useOAuth: true } : {}),
       ...(http.bc ? { profile: 'business-central' as const } : {}),
       ...(http.microsoft ? { microsoft: { ...(http.msClientId.trim() ? { clientId: http.msClientId.trim() } : {}), ...(http.msTenant.trim() ? { tenant: http.msTenant.trim() } : {}) } } : {})
@@ -327,6 +335,8 @@ export function McpSection() {
     if (!entry) return
     setError('')
     if (entry.kind === 'business-central') { setMode('http'); useBcTemplate(true); return }
+    // Dienst unter eigener Adresse (n8n): vorbelegtes Formular, nur Adresse und Zugriffsschlüssel.
+    if (entry.kind === 'template') { setMode('http'); setHttp({ ...EMPTY_HTTP, label: entry.name, template: entry.id }); return }
     setAdding(id)
     const res = await window.electronAPI.mcpAddCatalog(id)
     setAdding(null)
@@ -352,7 +362,7 @@ export function McpSection() {
   const takenCatalog = new Set(servers.map(s => s.catalogId).filter(Boolean))
   const useBcTemplate = (on: boolean) => {
     setHttp(h => on
-      ? { ...h, bc: true, microsoft: true, url: h.url || 'https://mcp.businesscentral.dynamics.com', headers: BC_REQUIRED_HEADERS.map(name => ({ name, value: h.headers.find(x => x.name === name)?.value ?? '' })) }
+      ? { ...h, template: '', accessKey: '', bc: true, microsoft: true, url: h.url || 'https://mcp.businesscentral.dynamics.com', headers: BC_REQUIRED_HEADERS.map(name => ({ name, value: h.headers.find(x => x.name === name)?.value ?? '' })) }
       : { ...h, bc: false })
   }
 
@@ -386,12 +396,12 @@ export function McpSection() {
         {MCP_CATALOG.map(c => {
           const taken = takenCatalog.has(c.id)
           return (
-            <button key={c.id} type="button" className={`mcp-tile ${importFound.includes(c.id) ? 'is-found' : ''}`} onClick={() => void addCatalog(c.id)} disabled={taken || adding !== null}>
+            <button key={c.id} type="button" className={`mcp-tile ${importFound.includes(c.id) ? 'is-found' : ''}`} onClick={() => void addCatalog(c.id)} disabled={(taken && c.kind !== 'template') || adding !== null}>
               <span className="mcp-tile-mark" style={{ background: c.color }} aria-hidden="true">{c.name.charAt(0)}</span>
               <span className="mcp-tile-body">
                 <strong>{c.name}</strong>
                 <span className="settings-hint">{en ? c.summary.en : c.summary.de}</span>
-                <span className="mcp-tile-state">{taken ? (en ? 'Set up' : 'Eingerichtet') : adding === c.id ? (en ? 'Checking …' : 'Prüfe …') : importFound.includes(c.id) ? (en ? 'Found — connect' : 'Gefunden — verbinden') : (en ? 'Connect' : 'Verbinden')}</span>
+                <span className="mcp-tile-state">{taken && c.kind === 'template' ? (en ? 'Set up — connect another' : 'Eingerichtet — weiteren verbinden') : taken ? (en ? 'Set up' : 'Eingerichtet') : adding === c.id ? (en ? 'Checking …' : 'Prüfe …') : importFound.includes(c.id) ? (en ? 'Found — connect' : 'Gefunden — verbinden') : (en ? 'Connect' : 'Verbinden')}</span>
               </span>
             </button>
           )
@@ -419,7 +429,7 @@ export function McpSection() {
       {!mode && (
         <div className="mcp-add">
           <span className="settings-hint">{en ? 'Not in the list?' : 'Nicht in der Liste?'}</span>
-          <button type="button" className="settings-btn-secondary" onClick={() => { setError(''); setMode('http') }}>{en ? 'Own network server …' : 'Eigener Server über das Netz …'}</button>
+          <button type="button" className="settings-btn-secondary" onClick={() => { setError(''); setHttp(EMPTY_HTTP); setMode('http') }}>{en ? 'Own network server …' : 'Eigener Server über das Netz …'}</button>
           <button type="button" className="settings-btn-secondary" onClick={() => { setError(''); setMode('stdio') }}>{en ? 'Own local program …' : 'Eigenes lokales Programm …'}</button>
         </div>
       )}
@@ -463,7 +473,7 @@ export function McpSection() {
 
       {mode === 'http' && (
         <div className="mcp-form">
-          <label className="mcp-check"><input type="checkbox" checked={http.bc} onChange={e => useBcTemplate(e.target.checked)} />Business Central</label>
+          {!http.template && <label className="mcp-check"><input type="checkbox" checked={http.bc} onChange={e => useBcTemplate(e.target.checked)} />Business Central</label>}
           {http.bc && (
             <div className="settings-hint">
               {en
@@ -472,7 +482,7 @@ export function McpSection() {
             </div>
           )}
           <label>{en ? 'Name' : 'Name'}<input value={http.label} onChange={e => setHttp({ ...http, label: e.target.value })} /></label>
-          <label>{en ? 'Address (https)' : 'Adresse (https)'}<input value={http.url} onChange={e => setHttp({ ...http, url: e.target.value })} placeholder="https://…/mcp" /></label>
+          <label>{en ? 'Address (https)' : 'Adresse (https)'}<input value={http.url} onChange={e => setHttp({ ...http, url: e.target.value })} placeholder={catalogEntry(http.template)?.urlPlaceholder ?? 'https://…/mcp'} /></label>
           {http.headers.map((h, i) => (
             <span key={i} className="mcp-path">
               <input value={h.name} onChange={e => setHttp({ ...http, headers: http.headers.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)) })} placeholder={en ? 'Header' : 'Kopfzeile'} disabled={http.bc && (BC_REQUIRED_HEADERS as readonly string[]).includes(h.name)} />
@@ -482,20 +492,30 @@ export function McpSection() {
           {!http.bc && <button type="button" className="settings-btn-secondary" onClick={() => setHttp({ ...http, headers: [...http.headers, { name: '', value: '' }] })}>{en ? 'Add fixed header' : 'Feste Kopfzeile hinzufügen'}</button>}
           {!http.bc && <label className="mcp-check"><input type="checkbox" checked={http.oauth} onChange={e => setHttp({ ...http, oauth: e.target.checked, microsoft: e.target.checked ? false : http.microsoft })} />{en ? 'Sign in in the browser (OAuth, MCP standard)' : 'Anmeldung im Browser (OAuth, MCP-Standard)'}</label>}
           {http.oauth && <div className="settings-hint">{en ? 'MindGraph reads the sign-in details from the server before saving. It only signs in if the sign-in page is at the same address as the server.' : 'MindGraph liest die Anmeldedaten vor dem Speichern beim Server. Angemeldet wird nur, wenn die Anmeldeseite auf derselben Adresse liegt wie der Server.'}</div>}
-          <label className="mcp-check"><input type="checkbox" checked={http.microsoft} onChange={e => setHttp({ ...http, microsoft: e.target.checked, oauth: e.target.checked ? false : http.oauth })} />{en ? 'Sign in via Microsoft (organisation account)' : 'Anmeldung über Microsoft (Organisationskonto)'}</label>
+          {!http.template && <label className="mcp-check"><input type="checkbox" checked={http.microsoft} onChange={e => setHttp({ ...http, microsoft: e.target.checked, oauth: e.target.checked ? false : http.oauth })} />{en ? 'Sign in via Microsoft (organisation account)' : 'Anmeldung über Microsoft (Organisationskonto)'}</label>}
           {http.microsoft && (
             <span className="mcp-path">
               <input value={http.msClientId} onChange={e => setHttp({ ...http, msClientId: e.target.value })} placeholder={en ? 'Own application ID (optional)' : 'Eigene Anwendungs-ID (optional)'} />
               <input value={http.msTenant} onChange={e => setHttp({ ...http, msTenant: e.target.value })} placeholder={en ? 'Tenant (optional)' : 'Mandant (optional)'} />
             </span>
           )}
-          {!http.microsoft && !http.oauth && <span className="mcp-path">
+          {http.template && !http.oauth && !http.microsoft && (() => {
+            const tpl = catalogEntry(http.template)
+            return (
+              <>
+                <label>{en ? 'Access key' : 'Zugriffsschlüssel'}<input type="password" value={http.accessKey} onChange={e => setHttp({ ...http, accessKey: e.target.value })} placeholder={en ? 'Paste the key (encrypted)' : 'Schlüssel einfügen (verschlüsselt)'} /></label>
+                {tpl?.keyHelp && <div className="settings-hint">{en ? tpl.keyHelp.en : tpl.keyHelp.de}</div>}
+                {tpl?.pathSuffix && <div className="settings-hint">{en ? `The address ends in ${tpl.pathSuffix}. With an address in your own network, MindGraph asks once whether to allow it.` : `Die Adresse endet auf ${tpl.pathSuffix}. Bei einer Adresse im eigenen Netz fragt MindGraph einmal nach, ob sie erlaubt ist.`}</div>}
+              </>
+            )
+          })()}
+          {!http.template && !http.microsoft && !http.oauth && <span className="mcp-path">
             <input value={http.secretName} onChange={e => setHttp({ ...http, secretName: e.target.value })} placeholder="Authorization" />
             <input type="password" value={http.secretValue} onChange={e => setHttp({ ...http, secretValue: e.target.value })} placeholder={en ? 'Secret value (encrypted)' : 'Geheimer Wert (verschlüsselt)'} />
           </span>}
           <div className="mcp-add">
             <button type="button" className="settings-btn-primary" onClick={saveHttp} disabled={saving || !http.url.trim()}>{en ? 'Check and approve …' : 'Prüfen und freigeben …'}</button>
-            <button type="button" className="settings-btn-secondary" onClick={() => setMode(null)}>{en ? 'Cancel' : 'Abbrechen'}</button>
+            <button type="button" className="settings-btn-secondary" onClick={() => { setHttp(EMPTY_HTTP); setMode(null) }}>{en ? 'Cancel' : 'Abbrechen'}</button>
           </div>
         </div>
       )}

@@ -440,3 +440,19 @@ describe('Stufe der Freigabe: Rückfrage je Aufruf (28.11.2026)', () => {
     }
   })
 })
+
+describe('Geheime Kopfzeilen: auch der Wert wird geprüft (Prüfung F02, 29.11.2026)', () => {
+  it('Zeilenumbruch, Nullzeichen und Nicht-ASCII im Wert werden beim Speichern abgelehnt', () => {
+    const base = { label: 'Svc', url: 'https://svc.example/mcp' }
+    expect(() => normalizeHttpInput({ ...base, secretHeaders: { Authorization: 'Bearer abc\r\nX-Evil: 1' } })).toThrow(/unzulässige Zeichen/)
+    expect(() => normalizeHttpInput({ ...base, secretHeaders: { Authorization: `Bearer abc${String.fromCharCode(0)}` } })).toThrow(/unzulässige Zeichen/)
+    expect(() => normalizeHttpInput({ ...base, secretHeaders: { Authorization: `Bearer abc${String.fromCharCode(0x200b)}` } })).toThrow(/unzulässige Zeichen/)
+    expect(() => normalizeHttpInput({ ...base, secretHeaders: { ' Authorization ': 'Bearer „abc' } })).toThrow(/unzulässige Zeichen/)
+  })
+  it('gültige Werte und leere („nicht ändern“) bleiben erlaubt', () => {
+    const base = { label: 'Svc', url: 'https://svc.example/mcp' }
+    expect(normalizeHttpInput({ ...base, secretHeaders: { Authorization: 'Bearer eyJhbGciOi.J9_-abc+/=' } }).secretHeaderNames).toEqual(['Authorization'])
+    expect(normalizeHttpInput({ ...base, secretHeaders: { Authorization: '' } }).secretHeaderNames).toEqual(['Authorization'])
+  })
+})
+

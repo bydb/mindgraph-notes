@@ -55,6 +55,17 @@ export type ResolveAll = (
   callback: (err: NodeJS.ErrnoException | null, addresses: Array<{ address: string; family: number }>) => void
 ) => void
 
+/** Loopback dieses Rechners: 127.0.0.0/8 und ::1 (auch als IPv4-abgebildete Form). */
+export function isLoopbackAddress(address: string): boolean {
+  const a = address.toLowerCase()
+  if (a === '::1' || a === '0:0:0:0:0:0:0:1') return true
+  // IPv4, auch als abgebildete Form ::ffff:127.x.y.z — jedes Oktett 0..255, sonst keine Adresse.
+  const v4 = /^(?:::ffff:)?(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(a)
+  if (v4) return v4[1] === '127' && v4.slice(1).every(o => Number(o) <= 255)
+  // Abgebildete Form in Hexadezimal: ::ffff:7fXX:XXXX
+  return /^::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}$/.test(a)
+}
+
 /** Erste global routbare Adresse aus einer Auflösungsliste, sonst null. */
 export function selectPublicAddress(
   addresses: Array<{ address: string; family: number }>
@@ -91,6 +102,11 @@ export function createValidatingLookup(policy: LookupPolicy, resolveAll: Resolve
         return callback(e)
       }
       const wantsAll = (options as { all?: boolean } | null)?.all
+      // „localhost“ löst zu ::1 UND 127.0.0.1 auf; ein Dienst (z. B. ein Container) lauscht oft nur
+      // auf einer davon — real am 28.11.2026: „connect ECONNREFUSED ::1:5679“. Sind ALLE Adressen
+      // dieses freigegebenen Origins Loopback, bekommt der Socket alle und probiert sie der Reihe
+      // nach. Keine Aufweichung: es bleibt derselbe Rechner und dasselbe freigegebene Origin.
+      if (wantsAll && allowPrivate && list.length > 1 && list.every(a => isLoopbackAddress(a.address))) return callback(null, list)
       if (wantsAll) callback(null, [pick])
       else callback(null, pick.address, pick.family)
     })

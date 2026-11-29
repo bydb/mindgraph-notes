@@ -1001,7 +1001,7 @@ export interface ElectronAPI {
   mcpList: () => Promise<{ success: boolean; servers?: McpServerSummary[]; blockers?: Record<string, string>; sandbox?: { ok: boolean; reason?: string }; error?: string }>;
   mcpPickPath: (kind: 'file' | 'folder') => Promise<{ success: boolean; path?: string | null; error?: string }>;
   mcpSaveStdio: (input: { id?: string; label: string; command: string; script?: string; args?: string[]; extraReadPaths?: string[]; vaultRead?: boolean; network?: boolean; fullAccess?: boolean }) => Promise<{ success: boolean; server?: McpServerSummary; error?: string }>;
-  mcpSaveHttp: (input: { id?: string; label: string; url: string; headers?: Record<string, string>; secretHeaders?: Record<string, string>; profile?: 'business-central'; microsoft?: { clientId?: string; tenant?: string }; useOAuth?: boolean }) => Promise<{ success: boolean; server?: McpServerSummary; error?: string }>;
+  mcpSaveHttp: (input: { id?: string; label: string; url: string; headers?: Record<string, string>; secretHeaders?: Record<string, string>; profile?: 'business-central'; microsoft?: { clientId?: string; tenant?: string }; useOAuth?: boolean; template?: string }) => Promise<{ success: boolean; server?: McpServerSummary; error?: string }>;
   mcpAddCatalog: (catalogId: string) => Promise<{ success: boolean; server?: McpServerSummary; error?: string }>;
   mcpOAuthLogin: (id: string) => Promise<{ success: boolean; server?: McpServerSummary; error?: string }>;
   mcpOAuthCancel: () => Promise<{ success: boolean }>;

@@ -71,6 +71,9 @@ export function createMcpFetch(opts: McpFetchOptions = {}): McpFetch {
       method,
       headers,
       lookup: createValidatingLookup({ requestOrigin: url.origin, approvedPrivateOrigin: opts.approvedPrivateOrigin }) as unknown as http.RequestOptions['lookup'],
+      // Ausdrücklich, nicht per Voreinstellung (Prüfung F04): Nur so fragt Node alle Adressen ab und
+      // probiert bei „localhost“ nach ::1 auch 127.0.0.1.
+      ...({ autoSelectFamily: true } as object),
       signal: init.signal ?? undefined
     }, res => {
       const status = res.statusCode || 0

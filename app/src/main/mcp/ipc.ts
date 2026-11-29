@@ -24,7 +24,7 @@ import { createMcpOAuthLogin, discoverOAuth, type McpOAuthLogin } from './oauthL
 import { createMcpFetch } from './httpFetch'
 import { sameEndpoints, type McpOAuthSpec } from '../../shared/mcpOAuth'
 import { mcpToolTokenCost, type McpCallConfirm } from './agentTools'
-import { catalogEntry, parseForeignMcpConfig, serverHasPersonalData } from '../../shared/mcpCatalog'
+import { catalogEntry, parseForeignMcpConfig, serverHasPersonalData, templateCatalogId } from '../../shared/mcpCatalog'
 
 export interface McpIpcDeps {
   isTrustedSender: (event: IpcMainInvokeEvent) => boolean
@@ -340,11 +340,11 @@ export function registerMcpIpc(deps: McpIpcDeps): void {
   }
   ipcMain.handle('mcp-save-stdio', (event, input: StdioInput & { id?: string }) => saveStdio(event, input))
 
-  ipcMain.handle('mcp-save-http', async (event, rawInput: HttpInput & { id?: string; useOAuth?: boolean }) => {
+  ipcMain.handle('mcp-save-http', async (event, rawInput: HttpInput & { id?: string; useOAuth?: boolean; template?: string }) => {
     try {
       guard(event)
       // `oauth` setzt nur der Main (Codex F22): eine Angabe des Renderers wird verworfen.
-      const { oauth: _fromRenderer, useOAuth, ...input } = rawInput
+      const { oauth: _fromRenderer, useOAuth, template, ...input } = rawInput
       void _fromRenderer
       let approvedPrivateOrigin: string | undefined
       let url: URL
@@ -410,7 +410,12 @@ export function registerMcpIpc(deps: McpIpcDeps): void {
       if (!yes) return fail('Nicht freigegeben.')
       // Nach dem Dialog: Hat sich der Eintrag inzwischen geändert (zweite Änderung parallel), wird
       // abgelehnt statt überschrieben (Codex F18). Konfiguration + Geheimnisse in EINER Transaktion.
-      const cfg = await store.put({ id: input.id, label: input.label, transport: 'http', http: spec, ...(input.profile ? { profile: input.profile } : {}) }, undefined, input.secretHeaders ?? {}, input.id ? (existing?.bindingHash ?? null) : undefined)
+      // Vorlage (n8n unter eigener Adresse): Der Renderer nennt nur die Katalog-ID; ob die Adresse dazu
+      // passt, entscheidet der Main. Beim Bearbeiten bleibt die Zuordnung, solange der Pfad passt.
+      // Nicht zusammen mit Business Central oder der Microsoft-Anmeldung: deren An- und Abmelden
+      // schreibt den Eintrag ohne Vorlage neu, die Zuordnung ginge still verloren (Prüfung F01).
+      const tplId = input.profile || spec.microsoft ? undefined : templateCatalogId(template ?? existing?.catalogId, spec.url)
+      const cfg = await store.put({ id: input.id, label: input.label, transport: 'http', http: spec, ...(input.profile ? { profile: input.profile } : {}), ...(tplId ? { catalogId: tplId, ...(catalogEntry(tplId)?.personalData ? { personalData: true } : {}) } : {}) }, undefined, input.secretHeaders ?? {}, input.id ? (existing?.bindingHash ?? null) : undefined)
       if (dropMsLogin) await getMcpMicrosoftLogin().logout(cfg.id).catch(() => undefined)
       // Eine gespeicherte OAuth-Anmeldung passt nach jeder Änderung nicht mehr (Bindung) — verwerfen.
       if (existing?.http?.oauth) await getMcpOAuthLogin().logout(cfg.id).catch(() => undefined)

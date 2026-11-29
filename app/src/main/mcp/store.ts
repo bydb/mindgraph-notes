@@ -160,6 +160,11 @@ export function normalizeHttpInput(input: HttpInput): McpHttpSpec {
   for (const name of secretHeaderNames) {
     if (!HEADER_NAME.test(name) || RESERVED_HEADERS.has(name.toLowerCase())) throw new Error(`Kopfzeile „${name}“ ist nicht erlaubt.`)
     if (name in headers) throw new Error(`Kopfzeile „${name}“ ist doppelt eingetragen.`)
+    // Auch der WERT wird geprüft (Prüfung F02): vorher nur der Name — ein Schlüssel mit
+    // Zeilenumbruch oder unsichtbarem Zeichen wurde gespeichert und scheiterte erst beim Verbinden
+    // mit einer rohen Node-Meldung. Leer heißt „nicht ändern“ und bleibt erlaubt.
+    const value = String(Object.entries(input.secretHeaders ?? {}).find(([k]) => k.trim() === name)?.[1] ?? '')
+    if (value && /[^\t\x20-\x7e]/.test(value)) throw new Error(`Kopfzeile „${name}“: Der geheime Wert enthält unzulässige Zeichen (Zeilenumbruch, unsichtbare oder Sonderzeichen). Bitte neu und in einem Stück kopieren.`)
   }
   let microsoft: McpHttpSpec['microsoft']
   if (input.microsoft) {

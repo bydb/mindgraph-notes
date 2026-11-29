@@ -10,6 +10,7 @@ import * as path from 'path'
 import {
   type McpServerConfig, type McpCallResultLike, MCP_CALL_TIMEOUT_MS, MCP_MAX_LIST_PAGES
 } from '../../shared/mcp'
+import { friendlyMcpConnectError } from '../../shared/mcpConnect'
 import { buildMcpSandboxProfile, verifyMcpSandbox, mcpSandboxedCommand, mcpSandboxAvailability, type McpSandboxSpec } from './sandbox'
 import { createMcpFetch } from './httpFetch'
 import { changedFiles, type McpStore } from './store'
@@ -153,7 +154,7 @@ export async function openMcpSession(cfg: McpServerConfig, store: McpStore, opts
     opts.signal?.removeEventListener('abort', abort)
     await client.close().catch(() => undefined)
     const detail = stderrTail.trim().split('\n').slice(-3).join(' · ')
-    throw new Error(`Verbindung zu „${cfg.label}“ fehlgeschlagen: ${e instanceof Error ? e.message : String(e)}${detail ? ` (Programm meldet: ${detail.slice(0, 300)})` : ''}`)
+    throw new Error(`Verbindung zu „${cfg.label}“ fehlgeschlagen: ${friendlyMcpConnectError(e instanceof Error ? e.message : String(e), { catalogId: cfg.catalogId, url: cfg.http?.url })}${detail ? ` (Programm meldet: ${detail.slice(0, 300)})` : ''}`)
   }
   client.setNotificationHandler(ToolListChangedNotificationSchema, async () => {
     invalidate('Der Server hat seine Werkzeuge geändert.')
@@ -172,7 +173,9 @@ export async function openMcpSession(cfg: McpServerConfig, store: McpStore, opts
     }
   } catch (e) {
     await client.close().catch(() => undefined)
-    throw e
+    // Auch hier kann fremder Text kommen (Anmeldung erst bei der ersten Abfrage abgelehnt): wie beim
+    // Verbinden übersetzen und begrenzen (Prüfung F06).
+    throw new Error(`Werkzeugliste von „${cfg.label}“ nicht lesbar: ${friendlyMcpConnectError(e instanceof Error ? e.message : String(e), { catalogId: cfg.catalogId, url: cfg.http?.url })}`)
   }
 
   return {

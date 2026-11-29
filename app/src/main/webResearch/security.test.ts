@@ -8,7 +8,7 @@
 import { describe, it, expect } from 'vitest'
 import http from 'node:http'
 import zlib from 'node:zlib'
-import { selectPublicAddress, isRedirectAllowed, createValidatingLookup, safeFetch, type ResolveAll } from './egress'
+import { selectPublicAddress, isRedirectAllowed, createValidatingLookup, isLoopbackAddress, safeFetch, type ResolveAll } from './egress'
 import { fetchAndExtract, buildTurndown } from './fetchExtract'
 
 function startLoopbackServer(handler: http.RequestListener): Promise<{ port: number; close: () => Promise<void> }> {
@@ -108,6 +108,47 @@ describe('createValidatingLookup (Pinning + Origin-Freigabe)', () => {
       fakeResolver([{ address: '192.168.1.9', family: 4 }])
     )
     expect((await doLookup(lookup, 'searx.lan')).err?.code).toBe('ESSRFBLOCKED')
+  })
+
+  // „localhost“ → ::1 und 127.0.0.1; ein Dienst lauscht oft nur auf einer (real 28.11.2026:
+  // „connect ECONNREFUSED ::1:5679“ gegen einen Container an 127.0.0.1).
+  const doLookupAll = (lookup: ReturnType<typeof createValidatingLookup>, host: string) =>
+    new Promise<{ err: NodeJS.ErrnoException | null; address?: unknown }>((resolve) => {
+      lookup(host, { all: true }, (err, address) => resolve({ err, address }))
+    })
+  const LOOP = [{ address: '::1', family: 6 }, { address: '127.0.0.1', family: 4 }]
+
+  it('freigegebenes localhost: der Socket bekommt BEIDE Loopback-Adressen, in der Reihenfolge der Auflösung', async () => {
+    const lookup = createValidatingLookup({ requestOrigin: 'http://localhost:5679', approvedPrivateOrigin: 'http://localhost:5679' }, fakeResolver(LOOP))
+    expect((await doLookupAll(lookup, 'localhost')).address).toEqual(LOOP)
+    // Wer nur eine Adresse verlangt, bekommt weiter genau die erste.
+    expect((await doLookup(lookup, 'localhost')).address).toBe('::1')
+  })
+
+  it('ohne Freigabe oder für ein anderes Origin bleibt localhost gesperrt', async () => {
+    expect((await doLookupAll(createValidatingLookup({ requestOrigin: 'http://localhost:5679' }, fakeResolver(LOOP)), 'localhost')).err?.code).toBe('ESSRFBLOCKED')
+    expect((await doLookupAll(createValidatingLookup({ requestOrigin: 'http://localhost:9999', approvedPrivateOrigin: 'http://localhost:5679' }, fakeResolver(LOOP)), 'localhost')).err?.code).toBe('ESSRFBLOCKED')
+  })
+
+  it('gemischte Auflösung (Loopback + anderes Netz) gibt weiter nur EINE gepinnte Adresse heraus', async () => {
+    const mixedPrivate = [{ address: '127.0.0.1', family: 4 }, { address: '192.168.1.9', family: 4 }]
+    const lookup = createValidatingLookup({ requestOrigin: 'http://dienst.lan:80', approvedPrivateOrigin: 'http://dienst.lan:80' }, fakeResolver(mixedPrivate))
+    expect((await doLookupAll(lookup, 'dienst.lan')).address).toEqual([mixedPrivate[0]])
+    // Öffentlich + Loopback: es bleibt bei der öffentlichen Adresse — kein Wechsel auf den eigenen Rechner.
+    const mixedPublic = [{ address: '127.0.0.1', family: 4 }, { address: '93.184.216.34', family: 4 }]
+    const pub = createValidatingLookup({ requestOrigin: 'http://x.example:80', approvedPrivateOrigin: 'http://x.example:80' }, fakeResolver(mixedPublic))
+    expect((await doLookupAll(pub, 'x.example')).address).toEqual([mixedPublic[1]])
+  })
+
+  it('zwei Adressen im eigenen Netz, keine davon Loopback: weiter nur die erste (Prüfung F04)', async () => {
+    const lan = [{ address: '192.168.1.9', family: 4 }, { address: '10.0.0.5', family: 4 }]
+    const lookup = createValidatingLookup({ requestOrigin: 'http://dienst.lan:80', approvedPrivateOrigin: 'http://dienst.lan:80' }, fakeResolver(lan))
+    expect((await doLookupAll(lookup, 'dienst.lan')).address).toEqual([lan[0]])
+  })
+
+  it('isLoopbackAddress: nur echte Loopback-Adressen, in jeder üblichen Schreibweise', () => {
+    for (const a of ['127.0.0.1', '127.255.255.254', '::1', '0:0:0:0:0:0:0:1', '::ffff:127.0.0.1', '::ffff:7f00:1', '::FFFF:7F00:1']) expect(isLoopbackAddress(a), a).toBe(true)
+    for (const a of ['127.999.0.1', '0.0.0.0', '::', '127.1', '::1%lo0', 'fe80::1%en0', '128.0.0.1', '10.0.0.1', '::ffff:10.0.0.1', '::ffff:8000:1', 'localhost', '']) expect(isLoopbackAddress(a), a).toBe(false)
   })
 })
 

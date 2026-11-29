@@ -7,7 +7,7 @@
 // Die Metadaten des Servers werden beim Verbinden nur VERGLICHEN, nicht übernommen.
 import type { McpOAuthEndpoints } from './mcpOAuth'
 
-export type McpCatalogId = 'plaud' | 'notion' | 'linear' | 'atlassian' | 'business-central'
+export type McpCatalogId = 'plaud' | 'notion' | 'linear' | 'atlassian' | 'business-central' | 'n8n'
 
 export interface McpCatalogEntry {
   id: McpCatalogId
@@ -16,9 +16,19 @@ export interface McpCatalogEntry {
   summary: { de: string; en: string }
   /** Kachelfarbe (keine Markenlogos, nur Anfangsbuchstabe auf Farbe). */
   color: string
-  /** 'oauth' = über diesen Katalog verbinden; 'business-central' = bestehendes Formular. */
-  kind: 'oauth' | 'business-central'
+  /**
+   * 'oauth' = über diesen Katalog verbinden; 'business-central' = bestehendes Formular;
+   * 'template' = Dienst unter EIGENER Adresse (n8n beim Kunden): keine feste Adresse, das Formular
+   * wird vorbelegt und fragt nur nach Adresse und Zugriffsschlüssel.
+   */
+  kind: 'oauth' | 'business-central' | 'template'
   url?: string
+  /** Nur 'template': Pfad, auf dem die Adresse enden muss, damit der Eintrag als dieser Dienst gilt. */
+  pathSuffix?: string
+  /** Nur 'template': Beispiel für das Adressfeld. */
+  urlPlaceholder?: string
+  /** Nur 'template': wo der Zugriffsschlüssel steht — und welcher nicht passt. */
+  keyHelp?: { de: string; en: string }
   oauth?: { endpoints: McpOAuthEndpoints; scopes: string[] }
   /** Werkzeuge, die die Oberfläche als „empfohlen“ markiert — freigegeben wird trotzdem einzeln. */
   suggestedTools: string[]
@@ -101,6 +111,26 @@ export const MCP_CATALOG: readonly McpCatalogEntry[] = [
     match: { hosts: ['mcp.atlassian.com'], packages: [] }
   },
   {
+    id: 'n8n',
+    name: 'n8n',
+    // Gemessen am 28.11.2026 gegen n8n 2.49.8 (Docker): Streamable HTTP unter /mcp-server/http,
+    // Zugriffsschlüssel als Bearer. Mit diesen vier Werkzeugen riet das Modell nicht mehr
+    // (get_workflow_details vor execute_workflow verlangt n8ns eigene Beschreibung).
+    summary: { de: 'Abläufe in Ihrem eigenen n8n suchen, starten und das Ergebnis abholen — vor jedem Start fragt MindGraph nach.', en: 'Search and start workflows in your own n8n and fetch the result — MindGraph asks before every start.' },
+    color: '#b8455e',
+    kind: 'template',
+    pathSuffix: '/mcp-server/http',
+    urlPlaceholder: 'https://ihr-n8n.example/mcp-server/http',
+    keyHelp: {
+      de: 'In n8n: Settings → Instance-level MCP einschalten, dort den Reiter „API key“ (Access Token) öffnen und den Schlüssel kopieren. Der Schlüssel aus „Settings → n8n API“ passt NICHT.',
+      en: 'In n8n: enable Settings → Instance-level MCP, open its “API key” (access token) tab and copy the key. The key from “Settings → n8n API” does NOT work.'
+    },
+    suggestedTools: ['search_workflows', 'get_workflow_details', 'execute_workflow', 'get_workflow_execution'],
+    personalData: true,
+    dataNote: { de: 'Abläufe und ihre Ergebnisse können Personendaten enthalten. Die Daten liegen dort, wo Ihr n8n läuft.', en: 'Workflows and their results can contain personal data. The data stays where your n8n runs.' },
+    match: { hosts: [], packages: [] }
+  },
+  {
     id: 'business-central',
     name: 'Business Central',
     // Nie gegen ein echtes Business Central gelaufen (kein Testzugang) — das steht sichtbar dabei.
@@ -117,6 +147,19 @@ export const MCP_CATALOG: readonly McpCatalogEntry[] = [
 
 export function catalogEntry(id: unknown): McpCatalogEntry | undefined {
   return typeof id === 'string' ? MCP_CATALOG.find(e => e.id === id) : undefined
+}
+
+/**
+ * Gilt eine von Hand eingetragene Adresse als Dienst einer Vorlage? Nur wenn die Vorlage existiert
+ * und der Pfad auf ihren festen Teil endet. Der Main entscheidet das, nie der Renderer; die Folge
+ * ist nur Anzeige (Name, empfohlene Werkzeuge, Hinweise), keine Berechtigung.
+ */
+export function templateCatalogId(templateId: unknown, rawUrl: string): McpCatalogId | undefined {
+  const entry = catalogEntry(templateId)
+  if (!entry || entry.kind !== 'template' || !entry.pathSuffix) return undefined
+  let path: string
+  try { path = new URL(rawUrl).pathname.replace(/\/+$/, '') } catch { return undefined }
+  return path.endsWith(entry.pathSuffix) ? entry.id : undefined
 }
 
 /**
