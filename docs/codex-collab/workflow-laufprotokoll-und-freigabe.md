@@ -259,6 +259,170 @@ Status: [OFFEN]
 
 Vorschlag: In `keyCache` das laufende `Promise<Buffer>` cachen (bei Fehler wieder entfernen); den Schlüssel atomar über eine eigene Zufalls-`.tmp`-Datei (`mode: 0o600, flag: 'wx'`) + `fs.link(tmp, file)` (mit Aufräumen von `tmp`) erzeugen, damit `file` nie mit 0 Bytes sichtbar ist; vor dem Lesen per `lstat(file)` echte Datei prüfen (und bei leerer 0-Byte-Datei nach Absturz kontrolliert neu erzeugen oder verständlich anleiten).
 
+#### Teil B, Runde 1 (Antigravity, 29.11.2026)
+
+### F09 — Zweiter Freigabe-Baustein im selben Ablauf verliert den Lauf dauerhaft
+Schwere: hoch
+Stelle: `app/src/main/workflows/ipc.ts:523-531`, `app/src/main/workflows/runner.ts:599-618`, `app/src/shared/workflow/validation.ts:98-163`
+Status: [OFFEN]
+
+`validateWorkflow` erlaubt mehrere `human.approve`-Bausteine in einem Ablauf (z. B. `Auslöser → Entwurf → Freigabe 1 → Nachbearbeitung → Freigabe 2 → Notiz anlegen`). Beim Fortsetzen nach Freigabe 1 löscht `workflow-resume` zuerst den bisherigen Zwischenstand (`ipc.ts:523`) und ruft dann `runWorkflow` (`:526-530`) **ohne `onPause`**, **ohne `approvalExpiresAt`** und **ohne anschließendes `savePendingRun`** auf.
+
+Konkretes Beispiel: Erreicht der fortgesetzte Lauf Freigabe 2, liefert `runWorkflow` (`runner.ts:614-617`) erneut `status: 'waiting'` mit `waiting.nodeId = 'approve_2'` (und verwirft nebenbei `approval` von Freigabe 1). `workflow-resume` schreibt `status: 'waiting'` und `approval.decision: 'pending'` ins Protokoll (`ipc.ts:531`) und zeigt in der Oberfläche `ApprovalBox` für Freigabe 2 an — in `.mindgraph/workflow-runs/wartend/` liegt aber keine Datei mehr. Klickt der Nutzer auf „Freigeben“ oder „Ablehnen“, scheitert `workflow-resume` an `:500-501` mit „Dieser Lauf wartet nicht (mehr) auf eine Freigabe …“. Der Lauf ist dauerhaft tot und verbleibt im Protokoll für immer auf `waiting`, weil `expireOverdue` nur `wartend/` prüft.
+
+Vorschlag: Entweder in `workflow-resume` bei `run.status === 'waiting'` denselben `onPause` + `approvalExpiresAt` + `savePendingRun`-Pfad ausführen (und mehrere Freigaben im Protokoll festhalten), oder höchstens einen `human.approve`-Baustein je Ablauf sowohl in `validateWorkflow` als auch im Runner/Handler erzwingen.
+
+### F10 — Fortsetzen nach `human.approve` verliert KI-Provenienz (`aiTrace`) und `step.model` im Protokoll
+Schwere: hoch
+Stelle: `app/src/main/workflows/runner.ts:483`, `runner.ts:508-533`, `app/src/main/workflows/pendingRuns.ts:29-44`, `app/src/main/workflows/ipc.ts:361-364`, `ipc.ts:442-447`, `ipc.ts:525-531`
+Status: [OFFEN]
+
+Im Kern-Anwendungsfall von Teil B („KI erzeugt Entwurf → `human.approve` → `notes.create`“, so auch `WF` in `approval.test.ts:39-52`) sichert `PendingRun` weder `aiTrace.lastModel` noch die Beobachtungen (`model`/`modelTried`) der Schritte vor der Freigabe. Beim Fortsetzen initialisiert `runWorkflow` (`runner.ts:483`) `opts.aiTrace = { lastModel: null, calls: 0 }` und überspringt den erledigten Modell-Schritt (`:518`).
+
+Konkrete Folgen:
+1. **Fehlender KI-Stempel auf der geschriebenen Notiz:** `notes.create` (`runner.ts:393`), `notes.append` (`:399`), `tasks.writeToNote` (`:413`) und `human.reviewText` (`:427`) lesen `aiModelOf(opts) === null` — `ipc.ts:363` legt die KI-erzeugte Notiz im Vault **ohne KI-Provenienz-Stempel** ab.
+2. **Verschwundene Modellangabe im Laufprotokoll:** `workflow-resume` startet mit `observations = []` (`ipc.ts:525`) und überschreibt an `:531` das bisherige Protokoll. Im endgültigen `RunRecord` fehlt `step.model` an allen Schritten vor der Freigabe und `summary.models` ist `[]`, sodass der Verlauf behauptet, kein Modell habe gearbeitet (das geht über die in „Bekannte Grenzen“ genannten Eingangs-Prüfsummen hinaus).
+
+Vorschlag: Im Zwischenstand (`PendingRun`) das bisherige `lastAiModel` (für `aiTrace`) sowie `model`/`modelTried` (und optional die bereits gehashten Eingangs-Digests) der erledigten Schritte mitführen und beim Fortsetzen wiederherstellen.
+
+### F11 — `human.approve` gibt beim Fortsetzen nur den Eingangs-Port weiter: `Entwurf → Freigabe → Notiz anlegen` schreibt eine leere Notiz
+Schwere: hoch
+Stelle: `app/src/shared/workflow/registry.ts:302-303`, `app/src/main/workflows/runner.ts:524`, `runner.ts:600-601`, `app/src/shared/workflow/simulation.ts:103-104`
+Status: [OFFEN]
+
+`human.approve` deklariert beide Eingänge (`text`, `draft`) und beide Ausgänge (`text`, `draft`) (`registry.ts:302-303`). `validateWorkflow` akzeptiert die Verbindung `ollama.generateReply (draft)` → `human.approve (draft)` → `notes.create (text)` ohne Fehler, und `simulateWorkflow` (`simulation.ts:104`) befüllt beide Ausgänge. Im echten Lauf merkt sich `runner.ts:600` jedoch nur den Eingangs-Port (`port = 'draft'`), und beim Fortsetzen schreibt `runner.ts:524` ausschließlich `out = { [resume.approval.port]: resume.approval.value }` — also `{ draft: value }` ohne `text`.
+
+Konkretes Beispiel 1 (Kernbeispiel aus dem Plan, Zeile 66 „Entwurf → Freigabe → ablegen“): `ollama.generateReply` → `human.approve` (Eingang `draft`, Ausgang `text`) → `notes.create` (Eingang `text`). Der Nutzer gibt den Entwurf frei; `notes.create` erhält `inputs.text === undefined` und schreibt eine **leere Notiz** in den Vault. Umgekehrt übergibt `ollama.summarize (text)` → `human.approve` → `human.reviewDraftReply (draft)` einen leeren Entwurf.
+
+Konkretes Beispiel 2: Sind beide Eingänge von `human.approve` verbunden und `inputs.text` ist leer (`""`), während `inputs.draft` Inhalt trägt, ergibt `inputs.draft != null && inputs.text == null` (`runner.ts:600`) `false` → der Lauf wählt `text` und bricht mit „Es liegt kein Text vor“ ab. Sind beide befüllt, wird `draft` still verworfen.
+
+Vorschlag: Beim Fortsetzen (`runner.ts:524`) den freigegebenen Text auf **beide** Ausgänge (`{ text: value, draft: value }`) legen; beim Anhalten (`:600`) nach nicht-leerem String wählen (`asText(inputs.text).trim()` vs. `asText(inputs.draft).trim()`) und in `validation.ts` mindestens einen verbundenen Eingang für `human.approve` fordern.
+
+### F12 — `ApprovalBox` verschluckt jede Fehlermeldung von `workflow-resume` und löscht ungespeicherte Textänderungen
+Schwere: mittel
+Stelle: `app/src/renderer/components/WorkflowCanvas/WorkflowRunPanel.tsx:46-48`, `WorkflowRunPanel.tsx:67`, `WorkflowRunPanel.tsx:113-122`, `app/src/renderer/stores/workflowStore.ts:572-586`, `workflowStore.ts:714`, `workflowStore.ts:794`, `workflowStore.ts:853`
+Status: [OFFEN]
+
+Klickt der Nutzer in `ApprovalBox` auf „Freigeben“, setzt `resolveApproval` (`workflowStore.ts:572`) sofort `running: true`. In `CurrentRun` (`WorkflowRunPanel.tsx:46-48`) rendert `if (running)` eine bloße „Läuft …“-Ansicht und **hängt `<ApprovalBox />` komplett aus (Unmount)**. Scheitert `workflow-resume` — z. B. weil der Ablauf seit dem Anhalten geändert wurde (`ipc.ts:516-517`), gelöscht wurde (`:515`) oder abgelaufen ist (`:501`) — setzt `resolveApproval` wieder `running: false` und liefert `res.error` an `decide` (`WorkflowRunPanel.tsx:120-121`). Das anschließende `setError(err)` trifft jedoch die bereits ausgehängte Komponenteninstanz und verpufft; `CurrentRun` mountet eine frische `<ApprovalBox />` mit `error = null`, `editing = false` und `text = original`.
+
+Konkretes Beispiel: Nutzer ändert den Entwurf in `ApprovalBox` und klickt „Geändert freigeben“, während der Ablauf auf Platte eine geänderte Prüfsumme hat. Das Panel flackert kurz „Läuft …“, die Erklärung „Der Ablauf wurde seit dem Anhalten geändert …“ wird **nie angezeigt**, und die getippten Änderungen sind verloren. Dasselbe passiert, wenn ein Hintergrund-Auslöser (`workflowStore.ts:714, 794, 853`) `running: true` setzt, während der Nutzer in `ApprovalBox` editiert.
+
+Vorschlag: `ApprovalBox` während des Fortsetzens gemountet lassen (eigener `resolving`-Zustand statt globalem `if (running)`-Unmount) und Fehler im Store halten; Hintergrundläufe dürfen einen im Panel geöffneten `waiting`-Lauf nicht still überschreiben.
+
+### F13 — Absturzverlust nach `deletePendingRun`, Wettlauf `expireOverdue` ↔ `workflow-resume` und Liegenbleiben in `wartend/`
+Schwere: mittel
+Stelle: `app/src/main/workflows/ipc.ts:500-536`, `ipc.ts:540-555`, `app/src/main/workflows/pendingRuns.ts:72-84`, `app/src/main/workflows/runLog.ts:194-206`
+Status: [OFFEN]
+
+1. **Verlust bei Absturz während des Fortsetzens (`ipc.ts:523-531`):** `deletePendingRun` löscht `wartend/<runId>.json` *vor* `runWorkflow`. Stürzt die App während eines langen Folgeschritts (z. B. Ollama) ab oder wird beendet, ist der Zwischenstand weg (weder wiederholbar noch ablehnbar), während das Laufprotokoll für immer auf `status: 'waiting', approval.decision: 'pending'` eingefroren bleibt — auch `expireOverdue` findet ihn ohne Datei in `wartend/` nicht mehr.
+2. **Wettlauf zwischen `expireOverdue` und `workflow-resume` (`ipc.ts:540-555`):** `expireOverdue` trägt `p.runId` nicht in `resuming` ein. Liest ein paralleles `workflow-pending-list` einen fälligen Lauf (`:543-544`) und hängt im `await`, während `workflow-resume` denselben Lauf in `resuming` aufnimmt (`:494`), `expireOverdue` überspringt (`:543`), den Lauf noch aus `wartend/` liest (`:500`), ihn erfolgreich ausführt und als `success`/`approved` protokolliert (`:531`), überschreibt der verzögerte `expireOverdue`-Aufruf an `:550` das Protokoll nachträglich mit `status: 'cancelled', approval: 'expired'`.
+3. **Verfall nur bei UI-Aufruf & `.tmp`-Reste in `wartend/` (`ipc.ts:540`, `runLog.ts:194-206`):** `expireOverdue` wird nie automatisch (z. B. beim App-Start oder bei `workflow-run`) aufgerufen; ohne Öffnen des Verlaufs bleiben abgelaufene Dateien mit Arbeitsinhalten über die 14-Tage-Frist hinaus in `wartend/` liegen. Und `pruneUnlocked` (`runLog.ts:194-206`) räumt `.tmp`-Reste nur in Monatsordnern (`MONTH_DIR`), nie in `wartend/` auf.
+
+Vorschlag: `expireOverdue` je `runId` über `resuming` serialisieren; statt vor `runWorkflow` endgültig zu löschen, den Zwischenstand atomar als „in Arbeit“ markieren (z. B. Umbenennen/Lock) und erst nach `recordRun` entfernen (bei Neustart verwaiste „in Arbeit“-Einträge ehrlich als abgebrochen protokollieren); `expireOverdue` zusätzlich beim Start/bei `workflow-run` anstoßen und stale `.tmp`-Dateien in `wartend/` mit aufräumen.
+
+### F14 — Parallele Äste um `human.approve`, Renderer-`features` bei `workflow-resume` und Anzeige-Ungenauigkeiten
+Schwere: mittel
+Stelle: `app/src/main/workflows/runner.ts:515-618`, `app/src/shared/workflow/validation.ts:71-96`, `app/src/main/workflows/ipc.ts:230-233`, `ipc.ts:440-451`, `ipc.ts:477`, `ipc.ts:524`, `app/src/renderer/components/WorkflowCanvas/WorkflowRunHistory.tsx:102`
+Status: [OFFEN]
+
+1. **Parallele Äste laufen je nach Knotenreihenfolge an der Freigabe vorbei (`runner.ts:515-618`, `validation.ts:71-96`):** `topoSort` arbeitet parallele Äste in der Array-Reihenfolge von `workflow.nodes` ab. Steht ein schreibender paralleler Ast (z. B. `Auslöser → notes.create`) in `workflow.nodes` vor `human.approve`, schreibt er bereits **vor** dem Anhalten in den Vault — auch wenn der Nutzer die Freigabe danach ablehnt; steht er dahinter, wartet er. Auf der Leinwand ist diese Reihenfolge unsichtbar.
+2. **Modulsperren bei `workflow-resume` aus Renderer-Payload (`ipc.ts:230-233, 524`):** Während Modell-Hard-Lock und Cloud-Lock im Main erzwungen werden, übernimmt `workflow-resume` `features` (Modulsperren) unverändert aus `req.features` des Renderers statt aus den Vault-Einstellungen im Main. Ein kompromittierter Renderer kann so aktivierte Module beim Fortsetzen beliebig vorgeben.
+3. **Ehrlichkeit bei Aufgabe, `recorded` und Statusanzeige (`runner.ts:612`, `ipc.ts:448-450`, `ipc.ts:477`, `WorkflowRunHistory.tsx:102`):** Bei einem Auslöser-Lauf legt `runner.ts:612` die Aufgabe `- [ ] Freigabe nötig: …` *vor* `savePendingRun` an; scheitert `savePendingRun` (`ipc.ts:448-450`), ist der Lauf `failed`, die verwaiste Aufgabe steht aber trotzdem in `Workflow-Aufgaben.md`. `workflow-pending-get` (`ipc.ts:477`) behauptet fest `recorded: true`, auch wenn `recordRun` beim Anhalten gescheitert war (`recorded: false`). In `WorkflowRunHistory.tsx:102` bekommen `waiting` und `cancelled` die Klasse `wf-run-step--success`, und bei `rejected`/`expired` behält der `human.approve`-Schritt in `pending.steps` den Schrittstatus `success` („erledigt“).
+
+Vorschlag: Parallele Schreib-Äste vor einer Freigabe in `validation.ts` warnen/sperren oder `human.approve` erst nach vorgelagerten Schritten und vor unabhängigen Schreibschritten einordnen; die Aufgabe „Freigabe nötig“ erst nach erfolgreichem `savePendingRun` anlegen; `features` im Main aus den Vault-Einstellungen laden; `recorded` in `workflow-pending-get` nicht blind auf `true` setzen und Status-/Schrittdarstellung für `waiting`/`cancelled` trennen.
+
+### F15 — Testlücken zu Teil B
+Schwere: niedrig
+Stelle: `app/src/main/workflows/approval.test.ts:1-199`
+Status: [OFFEN]
+
+`approval.test.ts` testet nur den geradlinigen Einzelfall im Runner und Basisfälle in `pendingRuns.ts`. Es fehlen Tests für:
+- zwei `human.approve`-Bausteine in einem Ablauf (F09),
+- KI-Provenienz (`aiModel` an `createNote`) und `step.model` im finalen `RunRecord` nach dem Fortsetzen (F10),
+- Port-Kombinationen an `human.approve` (`draft` → `text`, beide Ports verbunden, fehlender Eingang — F11),
+- den IPC-Pfad (`workflow-resume` mit `approve`/`edit`/`reject`, geänderte `definitionHash`, fehlender Workflow, `resuming`-Sperre, `expireOverdue`, `savePendingRun`-Fehler),
+- `workflowTriggerDispatch`/`workflowStore` für `status: 'waiting'` (Exactly-once) sowie Fehlerverhalten von `ApprovalBox` (F12).
+
+Vorschlag: Die genannten Fälle in `approval.test.ts`, `workflowTriggerDispatch.test.ts` und (über extrahierte, testbare Handler-Logik) für `workflow-resume`/`expireOverdue` ergänzen.
+
+#### Teil B, Runde 2 (Antigravity, 29.11.2026)
+
+- F09: teilweise — Beleg `app/src/main/workflows/ipc.ts:433-456`, `ipc.ts:607` und `app/src/main/workflows/runner.ts:514-515`, `runner.ts:540-541`, `runner.ts:624-630` legen den zweiten Zwischenstand ab und führen `approvals` mit; aber `app/src/renderer/components/WorkflowCanvas/WorkflowRunPanel.tsx:69` nutzt `key={run.id}`, sodass `ApprovalBox` bei der zweiten Freigabe desselben Laufs den alten Text/Zustand von Freigabe 1 behält (F16).
+- F10: trägt — Beleg `app/src/main/workflows/pendingRuns.ts:45-47`, `app/src/main/workflows/runner.ts:490`, `runner.ts:624`, `app/src/main/workflows/ipc.ts:422-426`, `ipc.ts:445-446`, `ipc.ts:459-461`, `ipc.ts:601`, `ipc.ts:607-608`, `app/src/main/workflows/approval.test.ts:86`, `approval.test.ts:100` (der KI-Stempel `aiLastModel` und `stepModels` bleiben im Code auch über zwei Freigaben hinweg erhalten; der Zwei-Freigaben-Test an `approval.test.ts:166-191` prüft `aiLastModel` allerdings nicht mit).
+- F11: trägt — Beleg `app/src/main/workflows/runner.ts:534`, `runner.ts:612-616`, `app/src/shared/workflow/validation.ts:180-182`, `app/src/main/workflows/approval.test.ts:126-164`, `approval.test.ts:193-195`.
+- F12: teilweise — Beleg `app/src/renderer/components/WorkflowCanvas/WorkflowRunPanel.tsx:48`, `WorkflowRunPanel.tsx:117`, `WorkflowRunPanel.tsx:138` und `app/src/renderer/stores/workflowStore.ts:575`, `workflowStore.ts:583-595`, `workflowStore.ts:803`, `workflowStore.ts:820`, `workflowStore.ts:862`, `workflowStore.ts:877` tragen für `resolveApproval`, `runTrigger` und `runScheduledIfDue`; aber `runForNewEmails` löscht an `workflowStore.ts:722` `run: null` trotzdem sofort, sodass `:759` toter Code bleibt (F16).
+- F13: teilweise — Beleg `app/src/main/workflows/pendingRuns.ts:144-199` und `app/src/main/workflows/ipc.ts:480`, `ipc.ts:573`, `ipc.ts:585`, `ipc.ts:609`, `ipc.ts:625-656` verhindern Doppelfortsetzen per atomarem `rename`, schützen laufende Läufe über `resuming` vor `housekeeping` und räumen `.tmp` in `wartend/` auf; aber bei Fehler/Absturz zwischen `recordRun`/`persistPause` und `releaseClaim` überschreibt `housekeeping` fertige Protokolle als „unterbrochen“ bzw. lässt einen zweiten Zwischenstand daneben stehen (F17).
+- F14: teilweise — Beleg `app/src/main/workflows/ipc.ts:452-454`, `ipc.ts:521-524`, `ipc.ts:532-536` und `app/src/shared/workflow/validation.ts:183-190` tragen für Aufgabe, `recorded`, Schrittstatus und Parallel-Warnung; aber `vaultFeatures` (`ipc.ts:464-474`) mischt `req.features` vom Renderer weiter als Fallback ein (F18).
+- F15: teilweise — Beleg `app/src/main/workflows/approval.test.ts:76-202`, `approval.test.ts:279-304` schließen die Runner-, Validierungs- und `pendingRuns`-Lücken; IPC-Handler-Tests bleiben wie vermerkt offen, und der Zwei-Freigaben-Test (`:166-191`) prüft `aiLastModel`/KI-Stempel nicht.
+
+### F16 — `ApprovalBox` behält bei zweiter Freigabe den alten Text (`key={run.id}`), und `runForNewEmails` setzt `run: null`
+Schwere: hoch
+Stelle: `app/src/renderer/components/WorkflowCanvas/WorkflowRunPanel.tsx:69`, `WorkflowRunPanel.tsx:114-116`, `app/src/renderer/stores/workflowStore.ts:722`, `workflowStore.ts:759`
+Status: [OFFEN]
+
+1. **Veralteter Text bei zweiter Freigabe im selben Lauf (`WorkflowRunPanel.tsx:69, 114-116`):** `CurrentRun` rendert `<ApprovalBox key={run.id} />`. Hält ein Ablauf mit zwei `human.approve`-Bausteinen (`Freigabe 1 → Nachbearbeitung → Freigabe 2`) nach Freigabe 1 an Freigabe 2 erneut an, liefert `workflow-resume` denselben Lauf (`run.id` unverändert) mit neuem `run.waiting.nodeId` und neuem Text (`Text B`). Weil `key={run.id}` gleich bleibt, mountet React `ApprovalBox` nicht neu — der lokale `useState`-Zustand (`text` und `editing`) bleibt auf Freigabe 1 stehen:
+   - Konkretes Beispiel A: Nutzer klickt bei Freigabe 1 auf „Ändern“, ändert auf `'Text A (geändert)'` und gibt frei. Bei Freigabe 2 bleibt `editing === true` und die Textarea zeigt weiterhin `'Text A (geändert)'` statt `'Text B'`; ein Klick auf „Freigeben“ schickt still den alten Text aus Freigabe 1 als freigegebenes Ergebnis von Freigabe 2 weiter.
+   - Konkretes Beispiel B: Nutzer gibt Freigabe 1 unverändert frei (`editing === false`). Bei Freigabe 2 zeigt `<pre>` zwar `'Text B'`, aber ein Klick auf „Ändern“ öffnet die Textarea mit dem alten `'Text A'` aus Freigabe 1.
+2. **Toter Schutz in `runForNewEmails` (`workflowStore.ts:722, 759`):** `runForNewEmails` ruft an `:722` vor dem Lauf weiterhin `set({ running: true, run: null })` auf. Geht während der Arbeit in `ApprovalBox` eine neue Mail ein, wird `run` sofort `null`, `WorkflowRunPanel.tsx:48` hängt `ApprovalBox` aus (ungespeicherte Änderungen weg), und der neue Schutz `get().run?.status === 'waiting'` an `:759` greift danach nie mehr.
+
+Vorschlag: An `WorkflowRunPanel.tsx:69` `key={`${run.id}:${run.waiting.nodeId}`}` setzen; an `workflowStore.ts:722` `run` bei offenem `waiting`-Lauf nicht auf `null` setzen (`set(s => ({ running: true, ...(s.run?.status === 'waiting' ? {} : { run: null }) }))`).
+
+### F17 — `housekeeping` überschreibt fertige Protokolle bei Claim-Resten und erzeugt Konflikt nach zweiter Pause
+Schwere: mittel
+Stelle: `app/src/main/workflows/ipc.ts:548-555`, `ipc.ts:584-585`, `ipc.ts:607-616`, `ipc.ts:631-637`, `ipc.ts:650-651`, `app/src/main/workflows/pendingRuns.ts:172-199`
+Status: [OFFEN]
+
+1. **Fertiges Protokoll wird nachträglich als „unterbrochen“ überschrieben (`ipc.ts:584-585, 608-609, 631-637, 650-651`):** In allen drei Pfaden (`approve`, `reject`, `expire`) läuft `recordRun` vor `releaseClaim`. Stürzt die App zwischen `recordRun` und `releaseClaim` ab oder wirft `releaseClaim`, bleibt `<runId>.json.in-arbeit` liegen. Beim nächsten `housekeeping` nimmt `takeOrphanClaims` die Datei und `ipc.ts:632` schreibt ungeprüft `status: 'failed'` („Fortsetzen nach der Freigabe wurde unterbrochen …“) über das bereits abgeschlossene `success`- oder `cancelled`-Protokoll.
+2. **Zwei Freigaben + Absturz zwischen `:607` und `:609`:** `persistPause` (`:607`) legt die neue `<runId>.json` für Freigabe 2 an, bevor `releaseClaim` (`:609`) die alte `<runId>.json.in-arbeit` von Freigabe 1 löscht. Bei Absturz dazwischen liegen beide Dateien auf Platte: `housekeeping` protokolliert den Lauf als `failed` („unterbrochen“) und löscht nur `.in-arbeit`, während die neue `<runId>.json` für Freigabe 2 in `wartend/` liegen bleibt und weiter freigebbar ist.
+3. **Fehler nach `claimPendingRun` in `workflow-resume` (`ipc.ts:548, 553, 611-616`):** Wirft `workflow-resume` nach `:573`, bleibt `<runId>.json.in-arbeit` liegen, `resuming.delete(runId)` läuft im `finally`, und `ApprovalBox` bleibt offen. Beim erneuten Klick auf „Freigeben“ trägt `:548` `runId` *vor* `await housekeeping(vaultPath)` (`:553`) wieder in `resuming` ein — `takeOrphanClaims` überspringt die eigene Waise, `:554` meldet „vielleicht schon entschieden oder verfallen“, und `.in-arbeit` bleibt bis zum Aufruf eines anderen Handlers auf Platte.
+
+Vorschlag: In `housekeeping` (`:631-637`) vor dem Schreiben prüfen, ob im Protokoll bereits ein abgeschlossener Stand (`readRunRecord` mit `status !== 'waiting'`) oder eine neuere `<runId>.json` in `wartend/` existiert (dann nur `.in-arbeit` löschen, Protokoll nicht überschreiben); bei einem Fehler nach `claimPendingRun` im `catch` von `workflow-resume` selbst entscheiden (vor Schritt-Ausführung zurückbenennen oder direkt als `failed` protokollieren und Claim freigeben).
+
+### F18 — `vaultFeatures` übernimmt Renderer-`features` bei fehlender Datei und fehlenden Schlüsseln
+Schwere: mittel
+Stelle: `app/src/main/workflows/ipc.ts:464-474`, `ipc.ts:483`, `ipc.ts:591`, `app/src/renderer/stores/vaultSettingsStore.ts:4-10`, `vaultSettingsStore.ts:44-47`
+Status: [OFFEN]
+
+`vaultFeatures` (`ipc.ts:464-474`) soll Modul-Freigaben beim Fortsetzen aus `.mindgraph/vault-settings.json` statt vom Renderer beziehen (F14), fällt aber in zwei Normalfällen auf `req.features` des Renderers zurück:
+1. **Neue Vaults ohne `.mindgraph/vault-settings.json`:** Laut `vaultSettingsStore.ts:4-10, 44-47` gelten ohne diese Datei alle Module als deaktiviert (`false`). `vaultFeatures` gibt im `catch` (`ipc.ts:473`) aber `fallback` (= `req.features`) zurück — ein kompromittierter Renderer kann so jedes Modul (`{ email: true, edoobox: true }`) aktivieren.
+2. **Fehlende Schlüssel in älterer `vault-settings.json`:** Zeile 468 initialisiert `out` mit `{ ...(fallback ?? {}) }` und überschreibt nur in `raw.features` vorhandene Schlüssel. Für jedes dort nicht eingetragene Modul (Standard `false`) gewinnt weiterhin das `true` aus `req.features`. Zudem liest `:466` über `validatePath` statt `assertSafePath`, und `workflow-run` (`:483`) nutzt `vaultFeatures` gar nicht.
+
+Vorschlag: In `vaultFeatures` immer mit leerem Objekt `{}` starten (fehlende Datei oder fehlende Schlüssel bedeuten `false`, nie `fallback` vom Renderer einmischen), über `assertSafePath` lesen und `vaultFeatures` auch in `workflow-run` (`:483`) verwenden.
+
+## Stand Teil B (gebaut 29.11.2026, nicht committet) — Anker für die Prüfung
+
+- Baustein `human.approve` (`app/src/shared/workflow/registry.ts`): Eingänge `text` / `draft`, gleiche
+  Ausgänge; nicht terminal.
+- Runner (`app/src/main/workflows/runner.ts`): hält am Baustein an (`status: 'waiting'`, `run.waiting`
+  mit Text, Port, Frist), gibt die Ausgänge der erledigten Schritte über `onPause` heraus; bei Auslöser
+  eine Aufgabe „Freigabe nötig: …“. Fortsetzen über `opts.resume`: erledigte Schritte laufen nicht
+  erneut, der Freigabe-Schritt wird durch die Entscheidung ersetzt, Sperren gelten für die restlichen
+  Schritte neu.
+- Zwischenstand: `app/src/main/workflows/pendingRuns.ts` unter `.mindgraph/workflow-runs/wartend/`
+  (Arbeitsinhalte! Rechte 600, echte Ordner, gültige Kennungen; vom Sync ausgenommen über den
+  Präfix `workflow-runs`).
+- Handler (`app/src/main/workflows/ipc.ts`): `workflow-run` legt beim Anhalten den Zwischenstand ab
+  (scheitert das, wird der Lauf als fehlgeschlagen geführt); neu `workflow-pending-list`,
+  `workflow-pending-get`, `workflow-resume` (Definition aus `workflows.json`, nicht vom Renderer;
+  Prüfsumme muss der beim Anhalten entsprechen; Zwischenstand wird vor dem Fortsetzen gelöscht;
+  `resuming`-Sperre gegen Doppelklick), `expireOverdue` (14 Tage, dann „verfallen“ protokolliert).
+  Dienste für Start und Fortsetzen aus `buildServices`.
+- Protokoll: `approval` mit `pending` / Entscheidung, ohne Text (`app/src/shared/workflow/runRecord.ts`).
+- Oberfläche: `ApprovalBox` im Lauf-Panel (Freigeben, Ändern, Ablehnen), wartende Läufe im Verlauf,
+  Reiter im Store (`panelTab`); Auslöser zählen `waiting` als ausgelöst (`workflowStore.ts`,
+  `workflowTriggerDispatch.ts`).
+- Tests: `app/src/main/workflows/approval.test.ts`.
+
+Bekannte Grenzen: Nach dem Fortsetzen fehlen im Protokoll die Eingangs-Prüfsummen der Schritte VOR
+der Freigabe (das wartende Protokoll hatte sie, das endgültige ersetzt es). Die Handler sind nicht
+durch Tests abgedeckt; der Live-Test in der Dev-App steht noch aus.
+
+Fragen an den Prüfer: Kann ein Lauf an der Freigabe vorbei weiterlaufen, doppelt fortgesetzt werden
+oder mit einer anderen Definition / einem anderen Text als dem vorgelegten? Kann der Renderer über
+`workflow-resume` etwas erzwingen (fremde Kennung, anderer Vault, geänderte Modelle/Module)? Gelangt
+der Zwischenstand irgendwohin außer `wartend/` (Protokoll, Sync, Renderer-Listen)? Verfall,
+Wettläufe, Absturz zwischen Löschen des Zwischenstands und Ende des Laufs.
+
 ## Claude-Antwort
 
 Runde 1 (29.11.2026). Alle sechs am Code nachgelesen, sie treffen zu. Umsetzung nach Freigabe des
@@ -321,3 +485,66 @@ Umgesetzt ohne weitere Rückfrage, weil sie F02 vervollständigen. Keine dritte 
 - 29.11.2026: Entwurf 1, wartet auf Entscheidung des Nutzers.
 - 29.11.2026: Entscheidungen N1–N4 wie empfohlen. Teil A gebaut, zur Prüfung.
 - 29.11.2026: Teil A nach zwei Prüfrunden (F01–F08) fertig, zum Commit.
+
+Teil B, Runde 1 (29.11.2026). F09–F15 am Code nachgelesen, sie treffen zu; Umsetzung nach Freigabe des
+Nutzers. Nicht committet.
+
+- **F09 [ADRESSIERT]** — Mehrere Freigaben: `persistPause` (`ipc.ts`) legt auch nach einer Freigabe
+  erneut ab; der Runner führt `approvals` (alle Entscheidungen) und `priorApprovals` beim Fortsetzen;
+  das Protokoll speichert `approvals`.
+- **F10 [ADRESSIERT]** — Zwischenstand mit `aiLastModel` und `stepModels`; der Runner startet beim
+  Fortsetzen mit dieser Modell-Spur (KI-Stempel bleibt), das endgültige Protokoll bekommt die Modelle
+  der Schritte vor dem Halt. Eingangs-Prüfsummen dieser Schritte fehlen weiter (bekannte Grenze).
+- **F11 [ADRESSIERT]** — Der freigegebene Text liegt auf `text` UND `draft`; beim Anhalten zählt der
+  Eingang, der wirklich Text trägt; die Ablaufprüfung verlangt einen verbundenen Eingang.
+- **F12 [ADRESSIERT]** — `ApprovalBox` bleibt während des Fortsetzens stehen, Fehler im Store
+  (`approvalError`); Hintergrundläufe überschreiben einen offenen wartenden Lauf nicht.
+- **F13 [ADRESSIERT]** — Fortsetzen nimmt den Zwischenstand per Umbenennen (`claimPendingRun`, nur ein
+  Aufruf gewinnt) und entfernt ihn erst nach dem Protokoll (`releaseClaim`); verwaiste „in Arbeit“-
+  Einträge protokolliert `housekeeping` als „unterbrochen“ (fehlgeschlagen, mit Hinweis, dass offen
+  ist, was danach geschrieben wurde). Verfall läuft auch bei jedem Lauf, gesperrt über `resuming`;
+  alte Zwischendateien in `wartend/` werden entfernt.
+- **F14 [ADRESSIERT]** — Aufgabe „Freigabe nötig“ erst nach dem Ablegen (im Main); Modul-Freigaben
+  beim Fortsetzen aus `vault-settings.json` (sonst Angabe des Aufrufs); `workflow-pending-get` behauptet
+  kein `recorded`; Ablaufprüfung warnt vor Schreib-Bausteinen, die nicht an der Freigabe hängen;
+  abgelehnte und verfallene Freigaben zeigen den Freigabe-Schritt als übersprungen; Listenfarben für
+  „wartet“ und „abgebrochen“ getrennt. Nicht geändert: Die Reihenfolge paralleler Zweige selbst — nur
+  die Warnung.
+- **F15 [DISKUSSION]** — Tests für zwei Freigaben, KI-Stempel nach dem Fortsetzen, Port-Kombinationen,
+  Ablaufprüfung, Nehmen und verwaiste Einträge ergänzt (`approval.test.ts`). **[OFFEN]**: Handler-Tests
+  mit nachgestelltem Electron; Live-Test in der Dev-App folgt nach dieser Runde.
+
+Beleg: `npm run typecheck` und `npm run build` sauber, `npm run test` 4616 bestanden, 2
+Zeitüberschreitungen in `shellExecution.test.ts` (unberührt).
+
+Teil B, Runde 2 (29.11.2026). F10 und F11 tragen laut Prüfer; F16–F18 am Code nachgelesen, sie treffen
+zu; umgesetzt ohne weitere Rückfrage, weil sie die Korrekturen aus Runde 1 vervollständigen. Keine
+dritte Runde.
+
+- **F16 [ADRESSIERT]** — `ApprovalBox` je Freigabe-Baustein neu (`key` mit `waiting.nodeId`);
+  `runForNewEmails` leert einen offenen wartenden Lauf nicht mehr.
+- **F17 [ADRESSIERT]** — `housekeeping` überschreibt kein schon abgeschlossenes Protokoll und lässt
+  einen neueren Halt in Ruhe; ein Fehler nach dem Nehmen, aber vor dem ersten Schritt gibt den Lauf
+  zurück (`unclaimPendingRun`), danach bleibt er für das Protokoll „unterbrochen“ liegen.
+- **F18 [ADRESSIERT]** — Modul-Freigaben für Start UND Fortsetzen nur aus `vault-settings.json` (über
+  `assertSafePath`), fehlende Datei oder Schlüssel = aus; Angaben des Renderers werden nicht mehr
+  verwendet.
+
+Live-Test (29.11.2026, Dev-App mit Testprofil, Test-Vault `~/dev/mindgraph-test/vault`, über die
+echten Handler, Ablauf „Zeitplan → Freigabe → Notiz anlegen“ ohne Modell):
+1. Start → `waiting`, Frist gesetzt, Protokoll geschrieben, ein wartender Eintrag in der Liste.
+2. Geändert freigegeben → `success`, Entscheidung „edited“, Notiz enthält genau den geänderten Text und
+   `workflow-lauf: <id>`, Protokoll mit `written` + offener Prüfsumme; kein wartender Eintrag mehr.
+3. Zweites Fortsetzen desselben Laufs → abgelehnt („wartet nicht mehr“).
+4. Ablehnen → `cancelled`, „rejected“, Freigabe-Schritt „übersprungen“.
+5. Ablauf nach dem Anhalten geändert → Fortsetzen abgelehnt mit Erklärung, Lauf wartet weiter;
+   Ablehnen geht.
+6. Keines der drei Protokolle enthält den vorgelegten oder freigegebenen Text.
+Testablauf, Notiz und Protokolle danach aus dem Test-Vault entfernt, Testprofil zurückgestellt.
+Nicht gesehen: die Oberfläche (Computer Use war nicht verfügbar), ein Auslöser-Lauf mit Aufgabe,
+Verfall nach 14 Tagen, Absturz mitten im Fortsetzen (nur in Tests).
+
+Beleg: `npm run typecheck` und `npm run build` sauber, `npm run test` 4617 bestanden, 2
+Zeitüberschreitungen in `shellExecution.test.ts` (unberührt).
+- 29.11.2026: Teil B nach zwei Prüfrunden (F09–F18) und Live-Test fertig, zum Commit.
+
