@@ -44,7 +44,7 @@ paths:
 - Das Windows-Setup (NSIS) aktualisiert sich wie macOS über electron-updater (`main/update/ipc.ts`, Weiche `shared/updateMode.ts`). Die portable `.exe` (erkannt an `PORTABLE_EXECUTABLE_DIR`) und Linux bleiben beim Hinweis auf die Release-Seite.
 - **`nsis.artifactName` und `portable.artifactName` sind fest mit Bindestrichen gesetzt — nicht entfernen.** Ohne sie heißt die Datei `MindGraph Notes Setup X.exe`; GitHub macht beim Hochladen über softprops Punkte daraus (`MindGraph.Notes.Setup.X.exe`), `latest.yml` nennt aber `MindGraph-Notes-Setup-X.exe` → der Download findet die Datei nicht, das Update hängt still.
 - `perMachine: true` bleibt (Nutzerentscheidung): jede Installation fragt nach Administratorrechten. Deshalb `autoInstallOnAppQuit` unter Windows aus — installiert wird nur auf Klick „Neu starten“, die Rückfrage kommt dann erwartet. `packElevateHelper: true` schreibt `isAdminRightsRequired` in `latest.yml`, der Updater startet den Installer direkt über `elevate.exe`.
-- Wirkt erst ab der ersten Version, die das enthält; bis 1.4.15 muss einmal von Hand installiert werden. Prüfen geht nur mit zwei echten Releases (A installieren, B veröffentlichen).
+- Wirkt erst ab der ersten Version, die das enthält; bis 1.4.15 muss einmal von Hand installiert werden. Prüfen geht nur mit zwei echten Releases (A installieren, B veröffentlichen). **Am 01.12.2026 vom Nutzer auf einem echten Windows-Rechner bestätigt** (1.4.16 → 1.4.17).
 
 ## macOS Auto-Update auf Intel (seit 01.12.2026)
 
