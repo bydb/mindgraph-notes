@@ -9,6 +9,7 @@ import {
   isHumanFavorite,
   isMlxModel,
   modelMarkers,
+  verdictDisplayReasons,
   type ModuleId,
   type Verdict
 } from '../../../shared/modelCompatibility'
@@ -181,9 +182,9 @@ function ModuleRow({
         </div>
       )}
 
-      {verdict.reasons.length > 0 && (
+      {verdictDisplayReasons(verdict).length > 0 && (
         <ul style={{ margin: 0, paddingLeft: '20px', fontSize: '12px', color: 'var(--text-secondary)' }}>
-          {verdict.reasons.map((reason, i) => (
+          {verdictDisplayReasons(verdict).map((reason, i) => (
             <li key={i}>{reason}</li>
           ))}
         </ul>
@@ -196,7 +197,7 @@ function ModuleRow({
   )
 }
 
-function DetailDrawer({ model, moduleId, t }: { model: string; moduleId: ModuleId; t: (k: TranslationKey) => string }) {
+function DetailDrawer({ model, moduleId, t }: { model: string; moduleId: ModuleId; t: (k: TranslationKey, params?: Record<string, string>) => string }) {
   if (!model) return null
   const v = getModelVerdict(model, moduleId)
   if (v.verdict === 'untested') {
@@ -230,6 +231,13 @@ function DetailDrawer({ model, moduleId, t }: { model: string; moduleId: ModuleI
         <ModelMarkers model={model} />
         <span>{model}</span>
       </div>
+      {v.transferredFrom && (
+        // Werte der Quellfassung (z. B. ~18 GB der 16-Bit-Mac-Fassung) nicht als Werte dieses
+        // Modells ausgeben (agy F03) — die Warnung zum Speicher daneben rechnet mit diesem Modell.
+        <div style={{ marginBottom: '6px', color: 'var(--text-secondary)', fontSize: '11px' }}>
+          {t('settings.integrations.compatibility.transferredDrawer', { tag: v.transferredFrom.tag })}
+        </div>
+      )}
       {isMlxModel(model) && (
         <div style={{ marginBottom: '6px', color: 'var(--text-secondary)', fontSize: '11px' }}>
           {t('settings.integrations.ollama.mlxHint')}
@@ -330,7 +338,7 @@ export function ActiveModelStatusBadge({ model }: { model: string }) {
         return (
           <span
             key={moduleId}
-            title={v.reasons.join(' · ') || t(`settings.integrations.compatibility.verdict.${v.verdict}` as TranslationKey)}
+            title={verdictDisplayReasons(v).join(' · ') || t(`settings.integrations.compatibility.verdict.${v.verdict}` as TranslationKey)}
             style={{
               display: 'inline-flex',
               alignItems: 'center',
@@ -338,11 +346,12 @@ export function ActiveModelStatusBadge({ model }: { model: string }) {
               padding: '2px 8px',
               borderRadius: '10px',
               background: 'var(--bg-secondary, rgba(0,0,0,0.04))',
-              border: `1px solid ${VERDICT_COLOR[v.verdict]}`,
+              // Übertragen statt gemessen: gestrichelter Rand und Zusatz am Chip, nicht nur im Tooltip (agy F03).
+              border: `1px ${v.transferredFrom ? 'dashed' : 'solid'} ${VERDICT_COLOR[v.verdict]}`,
               color: VERDICT_COLOR[v.verdict]
             }}
           >
-            {VERDICT_ICON[v.verdict]} {label}
+            {VERDICT_ICON[v.verdict]} {label}{v.transferredFrom && <span style={{ opacity: 0.75 }}> · {t('settings.integrations.compatibility.transferred')}</span>}
           </span>
         )
       })}

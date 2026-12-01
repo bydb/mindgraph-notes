@@ -5,7 +5,7 @@
 //   - isCloudModel: Privacy-Hard-Lock im Workflow-Runner (keine personenbez.
 //     Daten in die Cloud) — hängt am Tag-Suffix, nicht am Endpunkt.
 // getModelVendor ist bereits in modelVendor.test.ts abgedeckt → hier ausgespart.
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import {
   getModelVerdict,
   greenModelsForModule,
@@ -19,7 +19,9 @@ import {
   canonicalModelKey,
   supportsNativeToolCalls,
   MODULES,
-  MODEL_COMPATIBILITY
+  MODEL_COMPATIBILITY,
+  transferNote,
+  verdictDisplayReasons
 } from './modelCompatibility'
 
 describe('getModelVerdict', () => {
@@ -364,5 +366,66 @@ describe('checkModelMixRamFit', () => {
 
   it('ohne bekannten Gesamtspeicher keine Warnung', () => {
     expect(checkModelMixRamFit(['qwen3.8:27b-mlx', 'qwen3.6:27b-mlx'], null).fits).toBe(true)
+  })
+})
+
+// Windows/Linux laden GGUF-Fassungen; gemessen ist meist die MLX-Fassung am Mac.
+// Nutzerentscheidung 01.12.2026: übertragen, aber sichtbar markiert.
+describe('Übertragung der Mac-Messung auf GGUF-Fassungen', () => {
+  it('GGUF-Tag erbt das Verdict der MLX-Fassung gleicher Größe, markiert als übertragen', () => {
+    const v = getModelVerdict('qwen3.8:27b', 'mail-summary')
+    expect(v.verdict).toBe(MODEL_COMPATIBILITY.modules['mail-summary']['qwen3.8:27b-mlx'].verdict)
+    expect(v.transferredFrom).toEqual({ tag: 'qwen3.8:27b-mlx', sixteenBit: false })
+    expect(getModelVerdict('qwen3.8:27b-q4_K_M', 'mail-summary').transferredFrom?.tag).toBe('qwen3.8:27b-mlx')
+  })
+
+  it('der fachliche Grund bleibt vorn, der Übertragungshinweis kommt zuletzt (agy F03)', () => {
+    const v = getModelVerdict('qwen3.5:9b', 'task-extraction')
+    const source = MODEL_COMPATIBILITY.modules['task-extraction']['qwen3.5:9b-mlx-bf16']
+    expect(v.reasons).toEqual(source.reasons)
+    const shown = verdictDisplayReasons(v)
+    expect(shown.slice(0, -1)).toEqual(source.reasons)
+    expect(shown[shown.length - 1]).toBe(transferNote(v))
+    expect(transferNote(v)).toMatch(/16 Bit/)
+  })
+
+  it('fehlendes MoE-Kennzeichen und nvfp4-Quelle: übertragen und markiert (agy F02)', () => {
+    expect(getModelVerdict('inkling-2-mini:26b', 'brain').verdict).toBe('red')
+    for (const tag of ['inkling-2-mini:26b', 'inkling-2-mini:26b-a5b', 'qwen3.6:35b', 'qwen3.6:35b-a3b']) {
+      expect(getModelVerdict(tag, 'mail-summary').transferredFrom, tag).toBeDefined()
+    }
+  })
+
+  it('keine Übertragung bei anderer Architektur, anderer Genauigkeit oder Mac-Anfrage (agy F01)', () => {
+    // MoE-Kennzeichen darf fehlen, nicht abweichen — und nicht zu einem dichten Modell führen.
+    expect(getModelVerdict('qwen3.6:35b-a8b', 'mail-summary').verdict).toBe('untested')
+    expect(getModelVerdict('qwen3.8:27b-a3b', 'mail-summary').verdict).toBe('untested')
+    // GGUF-Quelle ist keine Mac-Messung; die Anfrage nennt eine Genauigkeit, die keiner gemessen hat.
+    expect(getModelVerdict('qwen3.5:4b-fp16', 'task-extraction').verdict).toBe('untested')
+    // 4-Bit-MLX erbt nicht von der 16-Bit-MLX-Messung.
+    expect(getModelVerdict('qwen3.5:9b-mlx', 'task-extraction').verdict).toBe('untested')
+  })
+
+  it('ein übertragenes red sperrt ein schadensrelevantes Modul (agy F04)', async () => {
+    // Die echte Matrix hat dort kein rotes Mac-Ergebnis; deshalb ein frisches Modul mit
+    // eingespieltem Eintrag, bevor irgendein Index gebaut ist.
+    vi.resetModules()
+    const fresh = await import('./modelCompatibility')
+    fresh.MODEL_COMPATIBILITY.modules['task-extraction']['testfam:7b-mlx'] = { verdict: 'red', reasons: ['Testeintrag'] }
+    expect(fresh.getModelVerdict('testfam:7b', 'task-extraction').transferredFrom?.tag).toBe('testfam:7b-mlx')
+    expect(fresh.isHardLocked('testfam:7b', 'task-extraction')).toBe(true)
+    expect(fresh.isHardLocked('testfam:7b', 'mail-summary')).toBe(false)
+  })
+
+  it('eigene Einträge gewinnen, ohne Übertragung', () => {
+    expect(getModelVerdict('qwen3.5:4b', 'task-extraction').transferredFrom).toBeUndefined()
+    expect(getModelVerdict('qwen3.8:27b-mlx', 'task-extraction').transferredFrom).toBeUndefined()
+    expect(getModelVerdict('mlx-community/Qwen3.8-27B-4bit', 'task-extraction').transferredFrom).toBeUndefined()
+  })
+
+  it('andere Größe, latest und Fine-Tunes bleiben untested', () => {
+    expect(getModelVerdict('qwen3.8:8b', 'brain').verdict).toBe('untested')
+    expect(getModelVerdict('qwen3.8:latest', 'brain').verdict).toBe('untested')
+    expect(getModelVerdict('qwen3.8:27b-abliterated', 'brain').verdict).toBe('untested')
   })
 })

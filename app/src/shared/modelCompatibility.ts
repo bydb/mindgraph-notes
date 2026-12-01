@@ -222,6 +222,13 @@ export interface ModelVerdict {
   reasons: string[]
   metrics?: ModelMetrics
   notes?: string
+  /**
+   * Nur gesetzt, wenn das Verdict nicht für diesen Tag gemessen, sondern von der Mac-Messung
+   * derselben Gewichte übernommen ist (`macMeasurementTransfer`, stille nvfp4-Kanonisierung).
+   * Eigenes Feld statt erstem Grund: Oberflächen, die nur `reasons[0]` zeigen, verloren sonst den
+   * eigentlichen Warngrund (agy F03, 01.12.2026). Anzeige über `verdictDisplayReasons`.
+   */
+  transferredFrom?: { tag: string; sixteenBit: boolean }
 }
 
 export interface ModuleDescriptor {
@@ -757,7 +764,8 @@ export const RECOMMENDED_DEFAULTS: Partial<Record<ModuleId, string>> = {
 //   - Miss mit mlx-Variante → Zweitversuch ohne mlx: gleiche Gewichte, anderes
 //     Runtime-Format. So erbt ein MLX-llama3.1 den red-Hard-Lock, und die auf
 //     Apple Silicon üblichen MLX-Downloads matchen die GGUF-Benchmarks. Die
-//     Gegenrichtung (mlx-Matrix-Eintrag für Nicht-mlx-Anfrage) bleibt strikt.
+//     Gegenrichtung (mlx-Matrix-Eintrag für Nicht-mlx-Anfrage) läuft seit 01.12.2026
+//     über macMeasurementTransfer() — sichtbar markiert (`transferredFrom`), nicht still.
 //   - `latest` ↔ Größe: `ministral-3:latest` und `ministral-3:8b` sind auf einem
 //     Rechner dieselbe Datei, kanonisch aber `ministral3:latest` vs `ministral3:8b`.
 //     Ohne Brücke zeigte ein installiertes `ministral-3:latest` in JEDEM Modul
@@ -877,10 +885,10 @@ function latestSizeFallback(parts: CanonicalModelParts, moduleId: ModuleId): Mod
 
 // Kanonischer Index pro Modul (lazy) — die Matrix-Keys selbst werden mit derselben
 // Funktion kanonisiert, damit beide Seiten identisch transformiert sind.
-const canonicalIndexCache = new Map<ModuleId, Map<string, ModelVerdict>>()
+const canonicalIndexCache = new Map<ModuleId, Map<string, { tag: string; verdict: ModelVerdict }>>()
 
 // Zweiter Index, nach Familie gruppiert — Grundlage für latestSizeFallback().
-interface FamilyEntry { parts: CanonicalModelParts; verdict: ModelVerdict }
+interface FamilyEntry { tag: string; parts: CanonicalModelParts; verdict: ModelVerdict }
 const familyIndexCache = new Map<ModuleId, Map<string, FamilyEntry[]>>()
 function familyIndexFor(moduleId: ModuleId): Map<string, FamilyEntry[]> {
   let index = familyIndexCache.get(moduleId)
@@ -890,21 +898,21 @@ function familyIndexFor(moduleId: ModuleId): Map<string, FamilyEntry[]> {
       const parts = canonicalModelParts(tag)
       if (!parts) continue
       const list = index.get(parts.family) ?? []
-      list.push({ parts, verdict: MODEL_COMPATIBILITY.modules[moduleId][tag] })
+      list.push({ tag, parts, verdict: MODEL_COMPATIBILITY.modules[moduleId][tag] })
       index.set(parts.family, list)
     }
     familyIndexCache.set(moduleId, index)
   }
   return index
 }
-function canonicalIndexFor(moduleId: ModuleId): Map<string, ModelVerdict> {
+function canonicalIndexFor(moduleId: ModuleId): Map<string, { tag: string; verdict: ModelVerdict }> {
   let index = canonicalIndexCache.get(moduleId)
   if (!index) {
     index = new Map()
     const moduleMap = MODEL_COMPATIBILITY.modules[moduleId] || {}
     for (const [tag, verdict] of Object.entries(moduleMap)) {
       const key = canonicalModelKey(tag)
-      if (key && !index.has(key)) index.set(key, verdict)
+      if (key && !index.has(key)) index.set(key, { tag, verdict })
     }
     canonicalIndexCache.set(moduleId, index)
   }
@@ -922,14 +930,67 @@ export function getModelVerdict(model: string, moduleId: ModuleId): ModelVerdict
   const index = canonicalIndexFor(moduleId)
   for (const key of canonicalLookupKeys(model)) {
     const hit = index.get(key)
-    if (hit) return hit
+    // `nvfp4` ist Rauschen der Kanonisierung: `qwen3.6:35b-a3b` (GGUF) trifft hier den
+    // nvfp4-Eintrag — das ist genauso eine Übernahme der Mac-Messung und wird markiert (agy F02).
+    if (hit) return isMacMeasuredTag(hit.tag) && !isMacMeasuredTag(model) ? markTransferred(hit.verdict, hit.tag) : hit.verdict
   }
   const parts = canonicalModelParts(model)
   if (parts) {
     const bridged = latestSizeFallback(parts, moduleId)
     if (bridged) return bridged
+    const transferred = macMeasurementTransfer(model, parts, moduleId)
+    if (transferred) return transferred
   }
   return { verdict: 'untested', reasons: [] }
+}
+
+// Übertragung der Mac-Messung auf andere Fassungen derselben Gewichte (seit 01.12.2026,
+// Nutzerentscheidung): Gemessen wird auf dem Mac meist die MLX-Fassung (`qwen3.8:27b-mlx`,
+// `gemma4:12b-mlx`, `qwen3.5:9b-mlx-bf16`, Inkling als `-a5b-nvfp4`). Unter Windows und
+// Linux lädt Ollama dieselben Modelle als GGUF (`qwen3.8:27b`) — dort war deshalb fast
+// jede Funktion grau. Greift NUR, wenn kein eigener Eintrag passt, und nur in EINE Richtung
+// (Prüfung agy F01): Quelle ist ein Mac-Eintrag (mlx/nvfp4), die Anfrage selbst ist keiner —
+// `qwen3.5:9b-mlx` (4 Bit) erbt also nicht von `-mlx-bf16`, und `qwen3.5:4b-fp16` wird nicht
+// als „Mac-Fassung“ ausgegeben. Familie und Größe gleich, genau EIN Kandidat. Das MoE-Kennzeichen
+// (a3b) darf nur fehlen, nie abweichen: `qwen3.6:35b` erbt von `-a3b-nvfp4`, `-a8b` nicht,
+// `qwen3.8:27b-a3b` nicht vom dichten `27b-mlx`. Andere Größen und Fine-Tune-Suffixe bleiben
+// untested. Die Übernahme steht als `transferredFrom` am Verdict, die Oberfläche sagt
+// „übertragen“ — eine andere Quantisierung KANN anders abschneiden (qwen3.6 nvfp4, 08/2026).
+const PRECISION_VARIANT = /^(?:mlx|bf16|fp16|f16)$/
+const MOE_VARIANT = /^a\d+b$/
+function isMacMeasuredTag(tag: string): boolean {
+  return /(?:^|[-_:/.])(?:mlx|nvfp4)(?:$|[-_:/.])/i.test(tag) || /^mlx-community\//i.test(tag)
+}
+function markTransferred(v: ModelVerdict, tag: string): ModelVerdict {
+  return { ...v, transferredFrom: { tag, sixteenBit: /(?:^|[-_:/.])(?:bf16|fp16|f16)(?:$|[-_:/.])/i.test(tag) } }
+}
+function macMeasurementTransfer(model: string, parts: CanonicalModelParts, moduleId: ModuleId): ModelVerdict | null {
+  if (!parts.size || isMacMeasuredTag(model)) return null
+  if (parts.variants.some(v => v === 'cloud' || v === 'latest' || PRECISION_VARIANT.test(v))) return null
+  const wanted = parts.variants.join('-')
+  const askedMoe = parts.variants.some(v => MOE_VARIANT.test(v))
+  const candidates = (familyIndexFor(moduleId).get(parts.family) ?? []).filter(e => {
+    if (e.parts.size !== parts.size || e.parts.variants.includes('cloud') || !isMacMeasuredTag(e.tag)) return false
+    const core = e.parts.variants.filter(v => !PRECISION_VARIANT.test(v) && (askedMoe || !MOE_VARIANT.test(v)))
+    return core.join('-') === wanted
+  })
+  if (candidates.length !== 1) return null
+  return markTransferred(candidates[0].verdict, candidates[0].tag)
+}
+
+/** Hinweistext zur Übernahme, oder null. Deutsch wie die übrigen Gründe der Matrix. */
+export function transferNote(v: ModelVerdict): string | null {
+  if (!v.transferredFrom) return null
+  const { tag, sixteenBit } = v.transferredFrom
+  return sixteenBit
+    ? `Übertragen von der Mac-Messung an ${tag} (16 Bit) — diese Fassung ist meist stärker verkleinert; Qualität, Tempo und Speicherbedarf können abweichen`
+    : `Übertragen von der Mac-Messung an ${tag} — gleiche Gewichte in anderem Format; Qualität, Tempo und Speicherbedarf können auf diesem Rechner abweichen`
+}
+
+/** Gründe zum Anzeigen: fachliche Gründe zuerst, der Übertragungshinweis zuletzt. */
+export function verdictDisplayReasons(v: ModelVerdict): string[] {
+  const note = transferNote(v)
+  return note ? [...v.reasons, note] : v.reasons
 }
 
 // Liefert alle Modelle, die für ein Modul "green" sind. Reihenfolge: in Matrix-Reihenfolge.

@@ -5,7 +5,7 @@
 
 import { useMemo } from 'react'
 import { useShallow } from 'zustand/react/shallow'
-import { getModelVerdict, isHumanFavorite, isMlxModel, type ModuleId } from '../../../shared/modelCompatibility'
+import { getModelVerdict, isHumanFavorite, isMlxModel, verdictDisplayReasons, type ModuleId } from '../../../shared/modelCompatibility'
 import { useUIStore } from '../../stores/uiStore'
 import { VERDICT_COLOR } from '../Settings/ModelCompatibilitySection'
 import { ModelLogo } from './ModelLogo'
@@ -70,7 +70,7 @@ export function ActiveModelBadge({ moduleId, tabOverride, tabOverrideLabel }: Pr
     `Quelle: ${sourceLabel}`,
     mlx ? '🍎 Apple-Silicon-optimiert (MLX)' : null,
     favorite ? '⭐ Entwickler-Favorit (Real-Use-Erfahrung)' : null,
-    verdict.reasons.length ? `Hinweise: ${verdict.reasons.join(' · ')}` : null,
+    verdictDisplayReasons(verdict).length ? `Hinweise: ${verdictDisplayReasons(verdict).join(' · ')}` : null,
     speed.outputTps !== null
       ? `Gemessen: ${formatTps(speed.outputTps)} Tok/s${speed.promptTps !== null ? `, Prompt ${formatTps(speed.promptTps)} Tok/s` : ''} (Median aus ${speed.runs - speed.coldRuns} warmen Läufen)`
       : null,

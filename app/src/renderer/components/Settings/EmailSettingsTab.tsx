@@ -6,7 +6,7 @@ import React, { useEffect, useState } from 'react'
 import { useUIStore } from '../../stores/uiStore'
 import { useNotesStore } from '../../stores/notesStore'
 import { setModuleEnabled, useIsModuleEnabled } from '../../utils/modules'
-import { getModelVerdict } from '../../../shared/modelCompatibility'
+import { getModelVerdict, verdictDisplayReasons } from '../../../shared/modelCompatibility'
 import { isCloudProviderReady, cloudProviderForSentinel, CLOUD_PROVIDER_META, type CloudProviderId } from '../../../shared/llmBackend'
 import type { TranslationKey } from '../../utils/translations'
 import { ModelPicker } from '../Shared/ModelPicker'
@@ -220,7 +220,7 @@ export const EmailSettingsTab: React.FC<{ t: TabTFn; ollamaModels: Array<{ name:
                 renderMeta={name => {
                   if (cloudProviderForSentinel(name)) return null
                   const v = getModelVerdict(name, 'task-extraction')
-                  return <span title={v.reasons.join(' · ') || t(`settings.integrations.compatibility.verdict.${v.verdict}` as TranslationKey)} className="sui-dot-inline" style={{ background: VERDICT_COLOR[v.verdict] }} />
+                  return <span title={verdictDisplayReasons(v).join(' · ') || t(`settings.integrations.compatibility.verdict.${v.verdict}` as TranslationKey)} className="sui-dot-inline" style={{ background: VERDICT_COLOR[v.verdict] }} />
                 }}
                 onChange={val => {
                   // `analysisModel` ist die EINZIGE autoritative Routing-Quelle (siehe emailStore).
@@ -246,7 +246,7 @@ export const EmailSettingsTab: React.FC<{ t: TabTFn; ollamaModels: Array<{ name:
                 ) : analysisVerdict && (
                   <StatusChip
                     tone={analysisVerdict.verdict === 'green' ? 'ok' : analysisVerdict.verdict === 'red' ? 'off' : 'warn'}
-                    label={<>{t(`settings.integrations.compatibility.verdict.${analysisVerdict.verdict}` as TranslationKey)}{analysisVerdict.reasons.length > 0 && ` — ${analysisVerdict.reasons[0]}`}</>}
+                    label={<>{t(`settings.integrations.compatibility.verdict.${analysisVerdict.verdict}` as TranslationKey)}{analysisVerdict.transferredFrom && ` (${t('settings.integrations.compatibility.transferred')})`}{analysisVerdict.reasons.length > 0 && ` — ${analysisVerdict.reasons[0]}`}</>}
                   />
                 )}
                 {!cloudProvider && <ModelRamWarning model={email.analysisModel || ollama.selectedModel} />}
