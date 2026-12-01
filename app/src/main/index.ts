@@ -32,7 +32,6 @@ import { passwordStoreOverride } from '../shared/linuxPasswordStore'
 import { focusExistingWindow } from './singleInstance'
 import { isOpenableExternalUrl } from '../shared/externalUrl'
 import { attachNavigationGuard } from './navigationGuard'
-import { isUpdateCheckDisabledByEnv } from '../shared/updateCheckPolicy'
 import { pathToFileURL } from 'url'
 import { sealUiSecrets, openUiSecrets, hasPlaintextSecrets, uiSecretStatus, clearUiSecret, isSealedKeyGroup, type SecretCipher } from './uiSettingsSecrets'
 
@@ -99,70 +98,6 @@ async function getSyncEngineClass(): Promise<typeof import('./sync/syncEngine').
   return _SyncEngineClass
 }
 
-// electron-updater: Modul lazy + Listener/Config nur einmal aufsetzen.
-let _autoUpdaterConfigured = false
-async function ensureAutoUpdater(): Promise<import('electron-updater').AppUpdater> {
-  // electron-updater ist CommonJS und exportiert `autoUpdater` als Laufzeit-Getter
-  // (Object.defineProperty). Beim lazy `await import(...)` erkennt die CJS→ESM-Interop
-  // diesen Getter NICHT als Named Export — er liegt dann nur auf `.default`. Ohne dieses
-  // Fallback ist `autoUpdater` undefined → "Cannot set properties of undefined" → jeder
-  // Update-Check scheitert still (Regression seit Umstellung auf lazy Import).
-  const updaterModule = await import('electron-updater')
-  const autoUpdater = updaterModule.autoUpdater
-    ?? (updaterModule as unknown as { default?: typeof updaterModule }).default?.autoUpdater
-  if (!autoUpdater) {
-    throw new Error('[AutoUpdate] electron-updater: autoUpdater export nicht auflösbar (CJS/ESM-Interop)')
-  }
-  if (!_autoUpdaterConfigured) {
-    _autoUpdaterConfigured = true
-    autoUpdater.autoDownload = true
-    autoUpdater.autoInstallOnAppQuit = true
-    // Channel hart auf `latest` zwingen: Ohne Override leitet electron-updater aus einem
-    // evtl. "-beta"-Suffix der INSTALLIERTEN Version den Channel `beta` ab und fragt
-    // `beta-mac.yml` ab → 404 → Update-Check scheitert still. Wir veröffentlichen nur noch
-    // stabile Releases (prerelease=false) mit `latest-mac.yml`.
-    autoUpdater.channel = 'latest'
-    // WICHTIG: allowPrerelease MUSS false sein. In electron-updater 6.8.3 ist die Kombination
-    // `channel='latest'` + `allowPrerelease=true` für stabile Releases kaputt: Die Prerelease-
-    // Schleife in GitHubProvider.getLatestVersion setzt `tag` nur für Releases, deren Channel
-    // 'alpha'/'beta' ist oder exakt dem currentChannel entspricht. Bei currentChannel='latest'
-    // und stabilen Ziel-Releases (hrefChannel=null) greift keine Bedingung → tag bleibt null →
-    // "No published versions on GitHub" (ERR_UPDATER_NO_PUBLISHED_VERSIONS). Mit false nimmt der
-    // Provider den `/releases/latest`-Pfad (getLatestTagName) und findet die neueste stabile Version.
-    autoUpdater.allowPrerelease = false
-    autoUpdater.logger = {
-      info: (msg: unknown) => console.log('[AutoUpdate]', msg),
-      warn: (msg: unknown) => console.warn('[AutoUpdate]', msg),
-      error: (msg: unknown) => console.error('[AutoUpdate]', msg),
-      debug: (msg: unknown) => console.log('[AutoUpdate:debug]', msg)
-    }
-    autoUpdater.on('update-available', (info) => {
-      console.log('[AutoUpdate] Update available:', info.version)
-      mainWindow?.webContents.send('auto-update-available', {
-        version: info.version,
-        releaseNotes: info.releaseNotes
-      })
-    })
-    autoUpdater.on('download-progress', (progress) => {
-      mainWindow?.webContents.send('auto-update-progress', {
-        percent: Math.round(progress.percent),
-        bytesPerSecond: progress.bytesPerSecond,
-        transferred: progress.transferred,
-        total: progress.total
-      })
-    })
-    autoUpdater.on('update-downloaded', (info) => {
-      console.log('[AutoUpdate] Update downloaded:', info.version)
-      mainWindow?.webContents.send('auto-update-downloaded', {
-        version: info.version
-      })
-    })
-    autoUpdater.on('error', (error) => {
-      console.error('[AutoUpdate] Error:', error.message)
-    })
-  }
-  return autoUpdater
-}
 import { consolidateDay } from './brain/dailyConsolidation'
 import type { BrainConsolidateInput } from './brain/types'
 import { crystallizeProject } from './projectStatus/crystallizer'
@@ -190,6 +125,7 @@ import { starterVaultSources } from './starterVaultSources'
 import { listCloudModels, chat as llmChat, chatWithTools, streamCloudChat, catalogContextLength, catalogImageInput, type ChatOptions as LlmChatOptions, type CloudChatBackend, type ChatMessage } from './llm/chatClient'
 import { resolveContextWindow } from '../shared/contextBudget'
 import { registerEmailIpc } from './email/ipc'
+import { registerUpdateIpc } from './update/ipc'
 import { registerNoteAgentIpc, classifyAgentRoute } from './noteAgent/ipc'
 import { recordLlmRun, getLlmRuns, setTelemetryVault, collectRunTotals } from './llm/telemetry'
 import { buildPetrolChatSystemPrompt, sanitizeWebTopics, webTopicsBlock } from './llm/petrolChatPrompt'
@@ -9810,95 +9746,7 @@ ipcMain.handle('remove-custom-logo', async () => {
   return true
 })
 
-// Auto-Update: Listener/Config werden lazy in ensureAutoUpdater() aufgesetzt
-// (electron-updater nicht mehr eager beim Start importiert — Startup-Optimierung).
-
-// GitHub Releases auf neue Version prüfen (Fallback für Windows/Linux)
-ipcMain.handle('check-for-updates', async () => {
-  // Von der IT abgeschaltet: keine Verbindung zu GitHub (shared/updateCheckPolicy.ts).
-  if (isUpdateCheckDisabledByEnv(process.env)) return { available: false }
-  // macOS: Use electron-updater
-  if (process.platform === 'darwin' && process.env.NODE_ENV !== 'development') {
-    try {
-      const autoUpdater = await ensureAutoUpdater()
-      const result = await autoUpdater.checkForUpdates()
-      if (result?.updateInfo) {
-        const latestVersion = result.updateInfo.version
-        const currentVersion = app.getVersion()
-        if (latestVersion !== currentVersion && compareVersions(latestVersion, currentVersion) > 0) {
-          return {
-            available: true,
-            version: latestVersion,
-            autoUpdate: true
-          }
-        }
-      }
-      return { available: false }
-    } catch (error) {
-      console.error('[AutoUpdate] Check failed:', error)
-      return { available: false, error: true }
-    }
-  }
-
-  // Windows/Linux: Manual check via GitHub API
-  try {
-    const response = await fetch(
-      'https://api.github.com/repos/bydb/mindgraph-notes/releases/latest',
-      {
-        headers: {
-          'Accept': 'application/vnd.github.v3+json',
-          'User-Agent': 'MindGraph-Notes'
-        }
-      }
-    )
-
-    if (!response.ok) {
-      console.error('[Update] GitHub API error:', response.status)
-      return { available: false, error: true }
-    }
-
-    const release = await response.json()
-    const latestVersion = release.tag_name.replace(/^v/, '')
-    const currentVersion = app.getVersion()
-
-    if (latestVersion !== currentVersion && compareVersions(latestVersion, currentVersion) > 0) {
-      return {
-        available: true,
-        version: latestVersion,
-        releaseUrl: release.html_url,
-        body: release.body,
-        autoUpdate: false
-      }
-    }
-
-    return { available: false }
-  } catch (error) {
-    console.error('[Update] Check failed:', error)
-    return { available: false, error: true }
-  }
-})
-
-// Install downloaded update and restart (macOS only)
-ipcMain.handle('install-update', async () => {
-  if (process.platform === 'darwin') {
-    const autoUpdater = await ensureAutoUpdater()
-    autoUpdater.quitAndInstall(false, true)
-    return true
-  }
-  return false
-})
-
-ipcMain.handle('download-update', async () => {
-  if (isUpdateCheckDisabledByEnv(process.env)) return false
-  try {
-    const autoUpdater = await ensureAutoUpdater()
-    await autoUpdater.downloadUpdate()
-    return true
-  } catch (error) {
-    console.error('[AutoUpdate] Download failed:', error)
-    return false
-  }
-})
+registerUpdateIpc({ getMainWindow: () => mainWindow })
 
 ipcMain.handle('open-external', async (event, url: unknown) => {
   // Nur eigene App-Fenster, nur deren Hauptrahmen (wie die übrigen Webrecherche-Handler, Codex F21) —
@@ -9911,21 +9759,6 @@ ipcMain.handle('open-external', async (event, url: unknown) => {
   return true
 })
 
-// Semver-Vergleich: Gibt 1 zurück wenn a > b, -1 wenn a < b, 0 wenn gleich
-function compareVersions(a: string, b: string): number {
-  const partsA = a.split('.').map(n => parseInt(n, 10))
-  const partsB = b.split('.').map(n => parseInt(n, 10))
-
-  for (let i = 0; i < Math.max(partsA.length, partsB.length); i++) {
-    const numA = partsA[i] || 0
-    const numB = partsB[i] || 0
-
-    if (numA > numB) return 1
-    if (numA < numB) return -1
-  }
-
-  return 0
-}
 
 // CHANGELOG-Inhalt für eine bestimmte Version holen
 ipcMain.handle('get-whats-new-content', async (_event, version: string) => {
