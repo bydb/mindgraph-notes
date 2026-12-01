@@ -145,8 +145,9 @@ jobs:
         if: always()
         run: rm -f "$HOME/private_keys/AuthKey_"*.p8
 
-      # yml (latest-mac.yml) ist identisch zwischen x64/arm64 → nur von arm64 uploaden
-      # um doppelte Uploads im release-Step (GitHub API 404 bei Duplikaten) zu vermeiden
+      # Jeder Build schreibt eine latest-mac.yml NUR mit seinen eigenen Dateien. Beide werden
+      # hochgeladen und im release-Job zu einer zusammengeführt (.github/scripts/merge-latest-mac.mjs).
+      # Bis 1.4.17 kam nur die arm64-Fassung ins Release → Intel-Macs fanden nie ein Update.
       - name: Upload macOS artifacts (arm64 incl. yml)
         if: matrix.arch == 'arm64'
         uses: actions/upload-artifact@v7
@@ -159,7 +160,7 @@ jobs:
             app/dist/*.blockmap
           if-no-files-found: error
 
-      - name: Upload macOS artifacts (x64 without yml)
+      - name: Upload macOS artifacts (x64 incl. yml)
         if: matrix.arch == 'x64'
         uses: actions/upload-artifact@v7
         with:
@@ -167,6 +168,7 @@ jobs:
           path: |
             app/dist/*.dmg
             app/dist/*.zip
+            app/dist/latest-mac.yml
             app/dist/*.blockmap
           if-no-files-found: error
 
@@ -415,6 +417,23 @@ jobs:
 
       - name: List artifacts
         run: find artifacts -type f -name "*" | head -20
+
+      - name: Checkout merge script
+        uses: actions/checkout@v7
+        with:
+          sparse-checkout: .github/scripts
+          path: repo
+
+      # Beide Mac-Listen in EINE latest-mac.yml (sonst kein Auto-Update auf Intel-Macs).
+      # Die x64-Datei wird danach gelöscht, damit sie nicht als Duplikat hochgeladen wird.
+      - name: Merge latest-mac.yml (arm64 + x64)
+        run: |
+          node repo/.github/scripts/merge-latest-mac.mjs \
+            artifacts/macos-arm64/latest-mac.yml \
+            artifacts/macos-x64/latest-mac.yml \
+            artifacts/macos-arm64/latest-mac.yml
+          rm artifacts/macos-x64/latest-mac.yml
+          cat artifacts/macos-arm64/latest-mac.yml
 
       - name: Create Release
         uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4

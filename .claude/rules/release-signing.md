@@ -46,6 +46,12 @@ paths:
 - `perMachine: true` bleibt (Nutzerentscheidung): jede Installation fragt nach Administratorrechten. Deshalb `autoInstallOnAppQuit` unter Windows aus — installiert wird nur auf Klick „Neu starten“, die Rückfrage kommt dann erwartet. `packElevateHelper: true` schreibt `isAdminRightsRequired` in `latest.yml`, der Updater startet den Installer direkt über `elevate.exe`.
 - Wirkt erst ab der ersten Version, die das enthält; bis 1.4.15 muss einmal von Hand installiert werden. Prüfen geht nur mit zwei echten Releases (A installieren, B veröffentlichen).
 
+## macOS Auto-Update auf Intel (seit 01.12.2026)
+
+- Jeder Mac-Build (arm64, x64) schreibt eine `latest-mac.yml` NUR mit seinen eigenen Dateien. Bis 1.4.17 kam nur die arm64-Fassung ins Release; electron-updater wirft auf Intel-Macs alle arm64-Dateien raus → leere Liste, Intel bekam nie ein Update.
+- Jetzt laden beide Builds ihre yml hoch, der Release-Job führt sie mit `.github/scripts/merge-latest-mac.mjs` zusammen und löscht die x64-Kopie. Das Skript bricht ab, wenn die Versionen abweichen oder die Listen vertauscht sind — dann fällt das Release, statt still kaputt zu gehen.
+- Gegenprobe nach jedem Release: `gh release download vX -p latest-mac.yml -O -` muss arm64- UND x64-Einträge zeigen.
+
 ## Snap Store
 
 - **Snap Name**: `mindgraph-notes` (registriert auf snapcraft.io)
