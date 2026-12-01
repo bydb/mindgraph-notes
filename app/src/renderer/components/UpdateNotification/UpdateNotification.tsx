@@ -9,7 +9,7 @@ export const UpdateNotification: React.FC = () => {
   const [updateReady, setUpdateReady] = useState(false)
 
   useEffect(() => {
-    // Listen for auto-update events (macOS)
+    // Listen for auto-update events (macOS + Windows-Setup)
     if (window.electronAPI.onAutoUpdateProgress) {
       window.electronAPI.onAutoUpdateProgress((progress) => {
         setDownloadProgress(progress.percent)
@@ -28,13 +28,13 @@ export const UpdateNotification: React.FC = () => {
 
   const handleAction = () => {
     if (updateReady && updateAvailable.autoUpdate) {
-      // macOS: Install and restart
+      // macOS/Windows-Setup: Install and restart
       window.electronAPI.installUpdate()
     } else if (updateAvailable.autoUpdate) {
-      // macOS: Auto-download in progress or not started yet — trigger download
+      // macOS/Windows-Setup: Auto-download in progress or not started yet — trigger download
       window.electronAPI.downloadUpdate?.()
     } else if (updateAvailable.releaseUrl) {
-      // Windows/Linux: Open download page in external browser
+      // Portable Windows-Fassung/Linux: Open download page in external browser
       window.electronAPI.openExternal?.(updateAvailable.releaseUrl)
     }
   }

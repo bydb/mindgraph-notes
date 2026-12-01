@@ -109,7 +109,12 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "MindGraph Notes"
+      "shortcutName": "MindGraph Notes",
+      "artifactName": "MindGraph-Notes-Setup-${version}.${ext}",
+      "packElevateHelper": true
+    },
+    "portable": {
+      "artifactName": "MindGraph-Notes-Portable-${version}.${ext}"
     },
     "linux": {
       "icon": "resources/icons/linux",

@@ -39,6 +39,13 @@ paths:
 - **SmartScreen bleibt trotzdem**: ein frisch signiertes Zertifikat hat null Reputation, der Hinweis „Windows hat den PC geschützt" verschwindet erst mit Download-Volumen — auch bei EV. Nicht als Signierfehler deuten.
 - **Erneuerung**: Certum stellt seit 27.02.2026 maximal 459 Tage aus. Neues Zertifikat = neuer Thumbprint → `CERTUM_KEY_ID` tauschen; der CN muss identisch bleiben (siehe oben).
 
+## Windows Auto-Update (seit 01.12.2026)
+
+- Das Windows-Setup (NSIS) aktualisiert sich wie macOS über electron-updater (`main/update/ipc.ts`, Weiche `shared/updateMode.ts`). Die portable `.exe` (erkannt an `PORTABLE_EXECUTABLE_DIR`) und Linux bleiben beim Hinweis auf die Release-Seite.
+- **`nsis.artifactName` und `portable.artifactName` sind fest mit Bindestrichen gesetzt — nicht entfernen.** Ohne sie heißt die Datei `MindGraph Notes Setup X.exe`; GitHub macht beim Hochladen über softprops Punkte daraus (`MindGraph.Notes.Setup.X.exe`), `latest.yml` nennt aber `MindGraph-Notes-Setup-X.exe` → der Download findet die Datei nicht, das Update hängt still.
+- `perMachine: true` bleibt (Nutzerentscheidung): jede Installation fragt nach Administratorrechten. Deshalb `autoInstallOnAppQuit` unter Windows aus — installiert wird nur auf Klick „Neu starten“, die Rückfrage kommt dann erwartet. `packElevateHelper: true` schreibt `isAdminRightsRequired` in `latest.yml`, der Updater startet den Installer direkt über `elevate.exe`.
+- Wirkt erst ab der ersten Version, die das enthält; bis 1.4.15 muss einmal von Hand installiert werden. Prüfen geht nur mit zwei echten Releases (A installieren, B veröffentlichen).
+
 ## Snap Store
 
 - **Snap Name**: `mindgraph-notes` (registriert auf snapcraft.io)

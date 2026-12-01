@@ -6,6 +6,7 @@
 // und lässt sich von hier aus nicht importieren.
 import { app, BrowserWindow, ipcMain } from 'electron'
 import { isUpdateCheckDisabledByEnv } from '../../shared/updateCheckPolicy'
+import { updateModeFor } from '../../shared/updateMode'
 
 export interface UpdateIpcDeps {
   getMainWindow: () => BrowserWindow | null
@@ -31,7 +32,11 @@ async function ensureAutoUpdater(): Promise<import('electron-updater').AppUpdate
   if (!_autoUpdaterConfigured) {
     _autoUpdaterConfigured = true
     autoUpdater.autoDownload = true
-    autoUpdater.autoInstallOnAppQuit = true
+    // Windows: nur auf Klick installieren, nicht still beim Beenden. Das Setup liegt unter
+    // „Programme“ für alle Benutzer (nsis.perMachine) — jede Installation fragt nach
+    // Administratorrechten. Diese Rückfrage soll direkt auf den Klick „Neu starten“ folgen,
+    // nicht unerwartet nach jedem Schließen der App auftauchen.
+    autoUpdater.autoInstallOnAppQuit = process.platform !== 'win32'
     // Channel hart auf `latest` zwingen: Ohne Override leitet electron-updater aus einem
     // evtl. "-beta"-Suffix der INSTALLIERTEN Version den Channel `beta` ab und fragt
     // `beta-mac.yml` ab → 404 → Update-Check scheitert still. Wir veröffentlichen nur noch
@@ -101,12 +106,13 @@ export function registerUpdateIpc(d: UpdateIpcDeps): void {
   // Auto-Update: Listener/Config werden lazy in ensureAutoUpdater() aufgesetzt
   // (electron-updater nicht mehr eager beim Start importiert — Startup-Optimierung).
 
-  // GitHub Releases auf neue Version prüfen (Fallback für Windows/Linux)
+  // macOS und Windows-Setup: electron-updater. Portable Windows-Fassung und Linux:
+  // GitHub Releases auf neue Version prüfen und die Release-Seite anbieten (shared/updateMode.ts).
   ipcMain.handle('check-for-updates', async () => {
     // Von der IT abgeschaltet: keine Verbindung zu GitHub (shared/updateCheckPolicy.ts).
     if (isUpdateCheckDisabledByEnv(process.env)) return { available: false }
-    // macOS: Use electron-updater
-    if (process.platform === 'darwin' && process.env.NODE_ENV !== 'development') {
+    // macOS + Windows-Setup: electron-updater
+    if (updateModeFor(process.platform, process.env) === 'auto' && process.env.NODE_ENV !== 'development') {
       try {
         const autoUpdater = await ensureAutoUpdater()
         const result = await autoUpdater.checkForUpdates()
@@ -128,7 +134,7 @@ export function registerUpdateIpc(d: UpdateIpcDeps): void {
       }
     }
 
-    // Windows/Linux: Manual check via GitHub API
+    // Portable Windows-Fassung / Linux: Manual check via GitHub API
     try {
       const response = await fetch(
         'https://api.github.com/repos/bydb/mindgraph-notes/releases/latest',
@@ -166,11 +172,13 @@ export function registerUpdateIpc(d: UpdateIpcDeps): void {
     }
   })
 
-  // Install downloaded update and restart (macOS only)
+  // Install downloaded update and restart (macOS + Windows-Setup)
   ipcMain.handle('install-update', async () => {
-    if (process.platform === 'darwin') {
+    if (updateModeFor(process.platform, process.env) === 'auto') {
       const autoUpdater = await ensureAutoUpdater()
-      autoUpdater.quitAndInstall(false, true)
+      // isSilent=true: unter Windows ohne Installer-Assistent (nur die Rückfrage nach
+      // Administratorrechten); macOS ignoriert den Wert.
+      autoUpdater.quitAndInstall(true, true)
       return true
     }
     return false
