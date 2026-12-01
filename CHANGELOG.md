@@ -2,6 +2,17 @@
 
 Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert.
 
+## [1.4.16] - 2026-12-01
+
+**Unter Windows aktualisiert sich MindGraph jetzt selbst, wie auf dem Mac.** Ist eine neue Version erschienen, lädt die App sie im Hintergrund herunter und meldet sich, sobald sie bereit ist. Ein Klick auf „Neu starten“ installiert sie; Windows fragt dabei einmal nach Administratorrechten.
+
+### Hintergrund
+
+- **Auslöser:** Unter Windows zeigte die App bisher nur einen Hinweis und öffnete die Download-Seite. Die neue Datei musste man selbst herunterladen und installieren.
+- **Ab wann:** Das automatische Update wirkt ab dieser Version. Wer eine ältere Version nutzt, installiert diese hier noch einmal selbst; danach geht es von allein.
+- **Administratorrechte:** Das Setup installiert für alle Benutzer des Rechners. Darum fragt Windows bei jedem Update nach Administratorrechten. Die Rückfrage kommt nur nach dem Klick auf „Neu starten“, nie unerwartet beim Schließen der App. Ohne diese Rechte bleibt es bei der Version, die installiert ist.
+- **Grenzen:** Die portable Fassung (ohne Installation, etwa für USB-Sticks) kann sich nicht selbst ersetzen und verweist weiter auf die Download-Seite. Unter Linux bleibt es ebenfalls beim Hinweis. Die Windows-Dateien heißen ab jetzt „MindGraph-Notes-Setup-…“ und „MindGraph-Notes-Portable-…“, damit man sie leichter unterscheidet.
+
 ## [1.4.15] - 2026-12-01
 
 **Unter Windows und Linux zeigt MindGraph jetzt, wie gut sich Ihre lokalen Modelle eignen und ob sie in den Grafikspeicher passen.** Die Eignung je Funktion war dort bisher grau, weil nur die Mac-Fassungen gemessen sind; jetzt gelten diese Messungen auch für dieselben Modelle unter Windows und Linux, deutlich als „übertragen“ gekennzeichnet. Unter Einstellungen → KI → Agent-Fähigkeiten zeigt ein Speicherbild mit NVIDIA-Grafikkarte, ob Modell und Kontextfenster in den Grafikspeicher passen und wie viel Ollama gerade auf dem Prozessor rechnet, der häufigste Grund für langsame Antworten.
