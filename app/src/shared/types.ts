@@ -988,7 +988,13 @@ export interface ElectronAPI {
     projectionContext?: number | null;
     reopenable?: string[];
     sizesPartial?: boolean;
-    /** Bei `supported: false`: 'platform' = dieser Rechner hat gar kein Speicherbild (nicht macOS auf Apple Silicon). */
+    /** Welcher Speicher das Modell trägt: gemeinsamer (Apple Silicon), Grafikspeicher (NVIDIA) oder Arbeitsspeicher. */
+    kind?: import('./memoryPicture').MemoryKind;
+    /** Geladen und teils auf dem Prozessor gerechnet: so viel liegt nicht im Grafikspeicher. */
+    offloadedBytes?: number | null;
+    /** Zahl der NVIDIA-Karten, deren Speicher der Balken zusammenzählt. */
+    gpuCount?: number | null;
+    /** Bei `supported: false`: 'platform' = dieser Rechner hat gar kein Speicherbild (Intel-Mac). */
     reason?: 'platform';
     error?: string;
   }>;

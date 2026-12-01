@@ -11,8 +11,36 @@
 // - Die Kosten je Token stammen aus Ollamas eigener Vorausrechnung im Log („full_context_bytes“).
 //   Am gefüllten Fenster nachgemessen ist das nicht — die Oberfläche sagt deshalb „rund“ und nennt
 //   die Quelle. Ohne diese Zeile gibt es keine Token-Zahl, nie eine geratene.
-// - Nur für gemeinsamen Speicher (Apple Silicon). Mit eigener Grafikkarte liegt das Modell im
-//   Grafikspeicher, dann stimmt das Bild nicht.
+// - Drei Arten (01.12.2026): gemeinsamer Speicher (Apple Silicon, das ursprüngliche Bild),
+//   Grafikspeicher einer NVIDIA-Karte (Windows/Linux, gemessen über `nvidia-smi`) und
+//   Arbeitsspeicher ohne erkannte Grafikkarte. Unter Windows fehlte die Karte vorher ganz — gerade
+//   dort, wo ein 27B-Modell nicht in 8–12 GB Grafikspeicher passt und Ollama den Rest still auf
+//   dem Prozessor rechnet.
+
+/** Welcher Speicher das Modell trägt. */
+export type MemoryKind = 'unified' | 'gpu' | 'ram'
+
+/**
+ * Grafikspeicher aus `nvidia-smi --query-gpu=memory.total,memory.used --format=csv,noheader,nounits`
+ * (je Karte eine Zeile „12288, 3456“ in MiB). Mehrere Karten werden zusammengezählt — Ollama
+ * verteilt ein Modell über alle. null = keine Karte oder Format unbekannt.
+ */
+export function nvidiaSmiMemory(text: string): { totalBytes: number; usedBytes: number; gpus: number } | null {
+  let total = 0
+  let used = 0
+  let gpus = 0
+  for (const line of text.split(/\r?\n/)) {
+    const m = /^\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*$/.exec(line)
+    if (!m) continue
+    const t = Number(m[1])
+    const u = Number(m[2])
+    if (!(t > 0) || !(u >= 0) || u > t) continue
+    total += t
+    used += u
+    gpus++
+  }
+  return gpus > 0 ? { totalBytes: Math.round(total * 1024 ** 2), usedBytes: Math.round(used * 1024 ** 2), gpus } : null
+}
 
 export interface OllamaContextProjection {
   /** Fenster, für das Ollama gerechnet hat (`num_ctx` des Ladevorgangs). */
@@ -280,6 +308,14 @@ export interface MemoryPictureInput {
   measured?: MeasuredModelMemory | null
   /** So viel darf die Grafikeinheit laut Ollama höchstens belegen; null = unbekannt. */
   gpuLimitBytes?: number | null
+  /** Mindestanteil für System und andere Programme; Vorgabe `MIN_OTHER_BYTES` (Arbeitsspeicher). */
+  minOtherBytes?: number
+  /**
+   * Fenster, mit dem Ollama ein GGUF-Modell geladen hat (`/api/ps` `context_length`). GGUF belegt
+   * dieses Fenster beim Laden ganz; ein anderes Fenster lädt neu. Nur dort setzen — MLX meldet
+   * hier das zuerst geladene Fenster und wächst mit dem Füllstand (siehe Regeldatei).
+   */
+  loadedContextTokens?: number | null
 }
 
 /** Woher die Kosten je Token stammen. */
@@ -314,21 +350,33 @@ export interface MemoryPicture {
   gpuLimitBytes: number | null
   /** Grundlage der eigenen Messung, wenn sie gilt. */
   measured: { samples: number; maxTokens: number } | null
+  /** Mindestanteil für System und andere Programme — darunter gilt ein Fenster als unmöglich. */
+  minOtherBytes: number
+  /** GGUF geladen mit bekanntem Fenster: Balken und Plan rechnen dann „fester Anteil + Zielfenster“. */
+  loadedContextTokens: number | null
 }
 
 /** Mindestens so viel gilt als „System“, auch wenn die Abzüge mehr ergäben (Messungenauigkeit). */
-const MIN_OTHER_BYTES = 2 * 1024 ** 3
+export const MIN_OTHER_BYTES = 2 * 1024 ** 3
 
 export function memoryPicture(input: MemoryPictureInput): MemoryPicture {
   const measured = input.measured ?? null
+  const minOtherBytes = input.minOtherBytes ?? MIN_OTHER_BYTES
   const loaded = input.loadedBytes != null && input.loadedBytes > 0
   const otherBytes = loaded
-    ? Math.max(MIN_OTHER_BYTES, input.usedBytes - (input.loadedBytes as number))
+    ? Math.max(minOtherBytes, input.usedBytes - (input.loadedBytes as number))
     : input.usedBytes
   const bufferBytes = loaded || measured ? 0 : input.projection?.workspaceBytes ?? 0
   const unloadedBytes = measured ? measured.baseBytes : input.modelBytes
   const modelBytes = loaded ? input.usedBytes - otherBytes : unloadedBytes
-  const baseModelBytes = unloadedBytes == null ? null : unloadedBytes + (measured || loaded ? 0 : input.projection?.workspaceBytes ?? 0)
+  const architectureCost = input.architectureBytesPerToken && input.architectureBytesPerToken > 0 ? input.architectureBytesPerToken : null
+  // GGUF geladen mit bekanntem Fenster: der feste Anteil ist die geladene Größe ohne das Fenster —
+  // darin stecken auch die Rechenpuffer, die die Gewichte allein nicht zeigen (agy F09).
+  const loadedContextTokens = loaded && !measured && !input.projection && architectureCost && input.loadedContextTokens && input.loadedContextTokens > 0
+    ? input.loadedContextTokens : null
+  const fixedLoadedBytes = loadedContextTokens != null
+    ? Math.max(0, (input.loadedBytes as number) - loadedContextTokens * (architectureCost as number)) : null
+  const baseModelBytes = fixedLoadedBytes ?? (unloadedBytes == null ? null : unloadedBytes + (measured || loaded ? 0 : input.projection?.workspaceBytes ?? 0))
   const freeBytes = modelBytes == null ? null : input.totalBytes - otherBytes - modelBytes - bufferBytes
   const architecture = input.architectureBytesPerToken && input.architectureBytesPerToken > 0 ? input.architectureBytesPerToken : null
   const bytesPerToken = measured
@@ -339,7 +387,8 @@ export function memoryPicture(input: MemoryPictureInput): MemoryPicture {
   const gpuLimitBytes = input.gpuLimitBytes && input.gpuLimitBytes > 0 ? input.gpuLimitBytes : null
   return {
     totalBytes: input.totalBytes, otherBytes, modelBytes, bufferBytes, loaded, baseModelBytes, freeBytes, bytesPerToken, tokenSource, tokensFit,
-    gpuLimitBytes, measured: measured ? { samples: measured.samples, maxTokens: measured.maxTokens } : null
+    gpuLimitBytes, measured: measured ? { samples: measured.samples, maxTokens: measured.maxTokens } : null, minOtherBytes,
+    loadedContextTokens: fixedLoadedBytes != null ? loadedContextTokens : null
   }
 }
 
@@ -391,7 +440,7 @@ export function reliefPlan(picture: MemoryPicture, apps: ProcessGroup[], targetT
   const firm = picture.tokenSource !== 'projection'
   const impossible = !firm ? null
     : picture.gpuLimitBytes != null && needBytes > picture.gpuLimitBytes ? 'gpu'
-    : allowedOtherBytes < MIN_OTHER_BYTES ? 'memory' : null
+    : allowedOtherBytes < (picture.minOtherBytes ?? MIN_OTHER_BYTES) ? 'memory' : null
   const picks: ProcessGroup[] = []
   let pickedBytes = 0
   if (!impossible) {
@@ -433,11 +482,16 @@ export interface MemoryBar {
  * bis zum vollen Fenster dazukommt. Eine Quelle für Karte und Modell-Menü.
  */
 export function memoryBar(picture: MemoryPicture, targetTokens: number): MemoryBar {
-  const modelBytes = picture.modelBytes ?? 0
   const full = picture.modelBytes == null ? null : contextBytes(picture, targetTokens)
+  // GGUF mit bekanntem geladenem Fenster: Ollama lädt für ein anderes Fenster neu — dann zählt der
+  // feste Anteil plus das Zielfenster, nicht die Größe des gerade geladenen (agy F09: ein vorher mit
+  // 128k geladenes Modell ließ 32k überfüllt aussehen).
+  const regguf = picture.loadedContextTokens != null && picture.baseModelBytes != null && full != null
+  const modelBytes = regguf ? picture.baseModelBytes as number : picture.modelBytes ?? 0
   const context = full == null ? 0
-    : picture.loaded && picture.baseModelBytes != null ? Math.max(0, picture.baseModelBytes + full - modelBytes)
-      : full
+    : regguf ? full
+      : picture.loaded && picture.baseModelBytes != null ? Math.max(0, picture.baseModelBytes + full - modelBytes)
+        : full
   const needed = picture.otherBytes + modelBytes + picture.bufferBytes + context
   return {
     otherBytes: picture.otherBytes,

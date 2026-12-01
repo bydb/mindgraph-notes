@@ -51,6 +51,10 @@ export function ContextWindowRow({ model, disabled }: { model: string; disabled?
   const pct = (bytes: number): string => `${bar ? (bytes / bar.scaleBytes) * 100 : 0}%`
   // Die Karte in den Einstellungen zeigt dann dieses Modell mit demselben Messwert.
   const openMemoryPicture = (): void => openMemoryPictureFor(model, memory, effective)
+  // Windows/Linux mit NVIDIA-Karte: der Balken zeigt den Grafikspeicher. Programme beenden kann die
+  // App nur auf dem Mac — dort heißt der Link „Platz schaffen“, sonst führt er nur zur Karte.
+  const onGpu = memory?.kind === 'gpu'
+  const g = (key: string): string => (onGpu ? `${key}Gpu` : key)
   // Das Menü hängt die ganze Zeit im Baum (nur ausgeblendet): beim Hineinfahren neu messen, wenn der
   // Stand älter als ein paar Sekunden ist — sonst zeigt es die Belegung von vor einer halben Stunde.
   // Eine verspätete Antwort für ein anderes Modell oder nach dem Aushängen überschreibt nichts.
@@ -59,7 +63,9 @@ export function ContextWindowRow({ model, disabled }: { model: string; disabled?
   const mounted = useRef(true)
   useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
   const refreshIfStale = (): void => {
-    if (!model || memoryPictureAge(model) < 10_000) return
+    // Unter Windows/Linux startet jede Messung `nvidia-smi` und weckt auf Laptops die schlafende
+    // Grafikkarte — dort höchstens einmal je Minute (agy F10).
+    if (!model || memoryPictureAge(model) < (memory && memory.kind !== 'unified' ? 60_000 : 10_000)) return
     const asked = model
     // Auch ein Fehlschlag wird übernommen: der Balken von vorhin gilt dann nicht mehr (agy F21).
     void loadMemoryPicture(asked, true).then(data => { if (mounted.current && shownModel.current === asked) setMemory(data) })
@@ -96,27 +102,28 @@ export function ContextWindowRow({ model, disabled }: { model: string; disabled?
         </span>
         {bar && plan && memory && (
           <>
-            <div className="sui-membar agent-card-membar" role="img" aria-label={t('agentCard.contextBarLabel')}>
-              {bar.otherBytes > 0 && <div className="sui-membar-seg is-other" style={{ width: pct(Math.min(bar.otherBytes, memory.picture.totalBytes)) }} title={`${t('settings.memoryPicture.other')}: ${gb(bar.otherBytes)} GB`} />}
+            <div className="sui-membar agent-card-membar" role="img" aria-label={t(g('agentCard.contextBarLabel') as 'agentCard.contextBarLabel')}>
+              {bar.otherBytes > 0 && <div className="sui-membar-seg is-other" style={{ width: pct(Math.min(bar.otherBytes, memory.picture.totalBytes)) }} title={`${t(g('settings.memoryPicture.other') as 'settings.memoryPicture.other')}: ${gb(bar.otherBytes)} GB`} />}
               {bar.modelBytes + bar.bufferBytes > 0 && <div className="sui-membar-seg is-model" style={{ width: pct(Math.max(0, Math.min(bar.modelBytes + bar.bufferBytes, memory.picture.totalBytes - bar.otherBytes))) }} title={`${t('settings.memoryPicture.model')}: ${gb(bar.modelBytes + bar.bufferBytes)} GB`} />}
               {bar.contextBytes > 0 && <div className="sui-membar-seg is-context" style={{ width: pct(Math.max(0, bar.contextBytes - bar.overBytes)) }} title={`${t('settings.memoryPicture.context', { n: fmt(effective) })}: ${gb(bar.contextBytes)} GB`} />}
               {bar.freeBytes > 0 && <div className="sui-membar-seg is-free" style={{ width: pct(bar.freeBytes) }} />}
-              {bar.overBytes > 0 && <div className="sui-membar-seg is-over" style={{ width: pct(bar.overBytes) }} title={`${t('settings.memoryPicture.over')}: ${gb(bar.overBytes)} GB`} />}
+              {bar.overBytes > 0 && <div className="sui-membar-seg is-over" style={{ width: pct(bar.overBytes) }} title={`${t(g('settings.memoryPicture.over') as 'settings.memoryPicture.over')}: ${gb(bar.overBytes)} GB`} />}
             </div>
             {plan.impossible ? (
               <span className="agent-card-help agent-card-warn-text">
                 {plan.impossible === 'gpu'
                   ? t('agentCard.contextImpossibleGpu', { need: gb(plan.needBytes), gpu: gb(memory.picture.gpuLimitBytes ?? 0) })
-                  : t('agentCard.contextImpossibleMemory', { need: gb(plan.needBytes), total: gb(memory.picture.totalBytes) })}
+                  : t(g('agentCard.contextImpossibleMemory') as 'agentCard.contextImpossibleMemory', { need: gb(plan.needBytes), total: gb(memory.picture.totalBytes) })}
               </span>
             ) : plan.deficitBytes > 0 ? (
               <span className="agent-card-help agent-card-warn-text">
-                {t('agentCard.contextOver', { need: gb(plan.needBytes), total: gb(memory.picture.totalBytes), gb: gb(plan.deficitBytes) })}{' '}
-                <button type="button" className="agent-card-link-btn is-strong" onClick={openMemoryPicture}>{t('agentCard.contextMakeRoom')}</button>
+                {t(g('agentCard.contextOver') as 'agentCard.contextOver', { need: gb(plan.needBytes), total: gb(memory.picture.totalBytes), gb: gb(plan.deficitBytes) })}{' '}
+                <button type="button" className="agent-card-link-btn is-strong" onClick={openMemoryPicture}>{t(memory.kind === 'unified' ? 'agentCard.contextMakeRoom' : 'agentCard.contextDetails')}</button>
               </span>
             ) : (
               <span className={plan.tight ? 'agent-card-help agent-card-warn-text' : 'agent-card-help'}>
-                {t(plan.tight ? 'agentCard.contextTight' : 'agentCard.contextFits', { need: gb(plan.needBytes), free: gb(plan.freeBytes) })}
+                {t(g(plan.tight ? 'agentCard.contextTight' : 'agentCard.contextFits') as 'agentCard.contextFits', { need: gb(plan.needBytes), free: gb(plan.freeBytes) })}
+                {memory.kind === 'ram' && <> {t('agentCard.contextRamCaveat')}</>}
               </span>
             )}
           </>

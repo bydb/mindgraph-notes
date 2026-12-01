@@ -16,7 +16,9 @@ const GB = 1024 ** 3
 // Speicherbild (shared/memoryPicture.ts): was Programme und Modell gerade belegen und ob ein volles
 // Kontextfenster daneben noch in den Arbeitsspeicher passt. Belegung ist gemessen; woher die Kosten
 // je Token stammen (eigene Messung, Ollamas Vorausrechnung, Modellaufbau), steht auf der Karte.
-// Nur für lokale Modelle auf Rechnern mit gemeinsamem Speicher.
+// Nur für lokale Ollama-Modelle. Mac mit Apple Silicon: gemeinsamer Speicher. Windows/Linux mit
+// NVIDIA-Karte: Grafikspeicher (dort fehlte die Karte bis 01.12.2026 ganz), sonst Arbeitsspeicher.
+// „Platz schaffen“ gibt es nur auf dem Mac.
 export function MemoryPictureCard() {
   const { t, language } = useTranslation()
   // Welches Modell? Vorgabe ist das Standardmodell und folgt dessen Wechsel — wer oben ein anderes
@@ -94,11 +96,12 @@ export function MemoryPictureCard() {
     // andere Modelle gibt.
     // Ohne Speicherbild auf diesem Rechner oder mit LM Studio gibt es die Karte nicht — auch nicht
     // mit Modellauswahl (agy F20: sie stand sonst unter Windows und Linux dauerhaft leer da).
-    if (isLmStudio || window.electronAPI.platform !== 'darwin' || memoryPictureUnsupported()) return null
+    if (isLmStudio || memoryPictureUnsupported()) return null
     if (data.state === 'hidden' && !picker) return null
     return (
       <Card>
-        <Row label={t('settings.memoryPicture.label', { model })} hint={t('settings.memoryPicture.hint')} stacked>
+        {/* Ob Arbeits- oder Grafikspeicher, steht erst nach der Messung fest — bis dahin neutral (agy F12). */}
+        <Row label={t('settings.memoryPicture.label', { model })} hint={t('settings.memoryPicture.hintLoading')} stacked>
           <div className="sui-membar-wrap">{picker}</div>
         </Row>
         {data.state === 'loading'
@@ -107,7 +110,10 @@ export function MemoryPictureCard() {
       </Card>
     )
   }
-  const { picture, swapUsedBytes, apps, reopenable, sizesPartial } = data
+  const { picture, swapUsedBytes, apps, reopenable, sizesPartial, kind, offloadedBytes, gpuCount } = data
+  const onGpu = kind === 'gpu'
+  // Unter Windows/Linux kann die App keine Programme beenden — die Liste ist dort immer leer.
+  const canRelieve = kind === 'unified'
   const locale = language === 'en' ? 'en-US' : 'de-DE'
   const gb = (bytes: number): string => (bytes / GB).toLocaleString(locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 })
   const fmt = (n: number): string => n.toLocaleString(locale)
@@ -134,7 +140,7 @@ export function MemoryPictureCard() {
   const tokens = picture.tokensFit == null ? null : roundTokens(picture.tokensFit)
 
   let headline: string
-  let tone: 'ok' | 'warn' | 'danger' = 'ok'
+  let tone: 'ok' | 'warn' | 'danger' | 'muted' = 'ok'
   if (picture.modelBytes == null) {
     headline = t('settings.memoryPicture.unknownModel')
     tone = 'warn'
@@ -143,29 +149,33 @@ export function MemoryPictureCard() {
     headline = t('settings.memoryPicture.impossibleGpu', { n: fmt(target), need: gb(plan.needBytes), gpu: gb(picture.gpuLimitBytes ?? 0) })
     tone = 'danger'
   } else if (plan?.impossible === 'memory') {
-    headline = t('settings.memoryPicture.impossibleMemory', { n: fmt(target), need: gb(plan.needBytes), total: gb(picture.totalBytes) })
+    headline = t(onGpu ? 'settings.memoryPicture.impossibleMemoryGpu' : 'settings.memoryPicture.impossibleMemory', { n: fmt(target), need: gb(plan.needBytes), total: gb(picture.totalBytes) })
     tone = 'danger'
   } else if (overModel > 0) {
-    headline = t('settings.memoryPicture.modelOver', { gb: gb(overModel) })
+    headline = t(onGpu ? 'settings.memoryPicture.modelOverGpu' : 'settings.memoryPicture.modelOver', { gb: gb(overModel) })
     tone = 'danger'
   } else if (over > 0) {
     headline = t('settings.memoryPicture.bufferOver', { buffer: gb(bufferBytes), gb: gb(over) })
     tone = 'warn'
   } else if (tokens == null) {
-    headline = t('settings.memoryPicture.noTokens', { gb: gb(Math.max(0, picture.freeBytes ?? 0)) })
+    // Unter Windows/Linux liest die App keine Vorausrechnung von Ollama — der Mac-Text versprach sie (agy F12).
+    headline = t(kind === 'unified' ? 'settings.memoryPicture.noTokens' : 'settings.memoryPicture.noTokensArch', { gb: gb(Math.max(0, picture.freeBytes ?? 0)) })
   } else {
     const arch = picture.tokenSource === 'architecture'
     const exact = picture.tokenSource === 'measured'
     headline = t(
       picture.loaded
         ? (arch ? 'settings.memoryPicture.fitsLoadedArch' : exact ? 'settings.memoryPicture.fitsLoadedMeasured' : 'settings.memoryPicture.fitsLoaded')
-        : (arch ? 'settings.memoryPicture.fitsArch' : exact ? 'settings.memoryPicture.fitsMeasured' : 'settings.memoryPicture.fits'),
+        : (arch ? (onGpu ? 'settings.memoryPicture.fitsArchGpu' : 'settings.memoryPicture.fitsArch') : exact ? 'settings.memoryPicture.fitsMeasured' : 'settings.memoryPicture.fits'),
       { n: fmt(tokens) }
     )
     // Die Farbe hängt am Plan, nicht an der abgerundeten Token-Zahl — sonst warnte die Kopfzeile
     // über einem grünen „passt“ (agy F09).
     if (plan && (plan.deficitBytes > 0 || plan.tight)) tone = 'warn'
   }
+  // Ohne erkannte Grafikkarte ist „passt“ keine Zusage: eine Karte ohne NVIDIA-Treiber sieht die
+  // App nicht, bis Ollama sie belegt (agy F08). Dann neutral statt grün.
+  if (kind === 'ram' && tone === 'ok') tone = 'muted'
 
   const closable = apps.filter(a => a.path)
   const selected = chosen ?? new Set((plan?.picks ?? []).map(p => p.path as string))
@@ -224,43 +234,54 @@ export function MemoryPictureCard() {
   const modelLabel = t(picture.loaded ? 'settings.memoryPicture.modelLoaded' : 'settings.memoryPicture.model')
   const contextLabel = t('settings.memoryPicture.context', { n: fmt(target) })
   const freeLabel = t(contextSeg > 0 ? 'settings.memoryPicture.freeRest' : 'settings.memoryPicture.free')
+  const otherLabel = t(onGpu ? 'settings.memoryPicture.otherGpu' : 'settings.memoryPicture.other')
+  const overLabel = t(onGpu ? 'settings.memoryPicture.overGpu' : 'settings.memoryPicture.over')
+  const label = t(onGpu ? 'settings.memoryPicture.labelGpu' : 'settings.memoryPicture.label', { model })
+  const hint = t(onGpu ? 'settings.memoryPicture.hintGpu' : kind === 'ram' ? 'settings.memoryPicture.hintRam' : 'settings.memoryPicture.hint')
   const inRam = (bytes: number, start: number): number => Math.max(0, Math.min(bytes, picture.totalBytes - start))
 
   return (
     <Card>
-      <Row label={t('settings.memoryPicture.label', { model })} hint={t('settings.memoryPicture.hint')} stacked>
+      <Row label={label} hint={hint} stacked>
         <div className="sui-membar-wrap">
           {picker}
           <div className="sui-membar" role="img" aria-label={headline}>
-            {segment(inRam(picture.otherBytes, 0), 'other', t('settings.memoryPicture.other'))}
+            {segment(inRam(picture.otherBytes, 0), 'other', otherLabel)}
             {segment(inRam(modelBytes, picture.otherBytes), 'model', modelLabel)}
             {segment(inRam(bufferBytes, picture.otherBytes + modelBytes), 'buffer', t('settings.memoryPicture.buffer'))}
             {segment(inRam(contextSeg, needed), 'context', contextLabel)}
             {segment(free, 'free', freeLabel)}
-            {segment(overAll, 'over', t('settings.memoryPicture.over'))}
+            {segment(overAll, 'over', overLabel)}
           </div>
           <div className="sui-membar-legend">
-            {legend('other', t('settings.memoryPicture.other'), picture.otherBytes)}
+            {legend('other', otherLabel, picture.otherBytes)}
             {picture.modelBytes != null && legend('model', modelLabel, modelBytes)}
             {bufferBytes > 0 && legend('buffer', t('settings.memoryPicture.buffer'), bufferBytes)}
             {contextSeg > 0 && legend('context', contextLabel, contextSeg)}
-            {overAll > 0 ? legend('over', t('settings.memoryPicture.over'), overAll) : legend('free', freeLabel, free)}
-            <span className="sui-membar-total">{t('settings.memoryPicture.total', { gb: gb(picture.totalBytes) })}</span>
+            {overAll > 0 ? legend('over', overLabel, overAll) : legend('free', freeLabel, free)}
+            <span className="sui-membar-total">{t(onGpu ? 'settings.memoryPicture.totalGpu' : 'settings.memoryPicture.total', { gb: gb(picture.totalBytes) })}</span>
           </div>
         </div>
       </Row>
       <Note tone={tone} action={t('settings.memoryPicture.refresh')} onAction={() => { void load(true) }} actionDisabled={busy}>
         {headline}
       </Note>
+      {onGpu && picture.loaded && offloadedBytes != null && picture.modelBytes != null && picture.modelBytes > 0 && (
+        offloadedBytes >= 0.05 * GB
+          ? <Note tone="warn">{t('settings.memoryPicture.offloadGpu', { pct: String(Math.min(100, Math.max(1, Math.round((offloadedBytes / picture.modelBytes) * 100)))), gb: gb(offloadedBytes) })}</Note>
+          : <Note tone="ok">{t('settings.memoryPicture.onGpu')}</Note>
+      )}
       {plan && !plan.impossible && plan.deficitBytes === 0 && (
-        <Note tone={plan.tight ? 'warn' : 'ok'}>
-          {t(plan.tight ? 'settings.memoryPicture.reliefTight' : 'settings.memoryPicture.reliefFits', { n: fmt(target), need: gb(plan.needBytes), other: gb(picture.otherBytes), free: gb(plan.freeBytes) })}
+        <Note tone={plan.tight ? 'warn' : kind === 'ram' ? 'muted' : 'ok'}>
+          {t(plan.tight
+            ? (onGpu ? 'settings.memoryPicture.reliefTightGpu' : 'settings.memoryPicture.reliefTight')
+            : (onGpu ? 'settings.memoryPicture.reliefFitsGpu' : 'settings.memoryPicture.reliefFits'), { n: fmt(target), need: gb(plan.needBytes), other: gb(picture.otherBytes), free: gb(plan.freeBytes) })}
         </Note>
       )}
       {plan && !plan.impossible && plan.deficitBytes > 0 && (
         <Note tone="warn">
-          {t('settings.memoryPicture.reliefNeed', { n: fmt(target), need: gb(plan.needBytes), other: gb(picture.otherBytes), allowed: gb(plan.allowedOtherBytes), gb: gb(plan.deficitBytes) })}
-          {closable.length > 0 && (
+          {t(onGpu ? 'settings.memoryPicture.reliefNeedGpu' : 'settings.memoryPicture.reliefNeed', { n: fmt(target), need: gb(plan.needBytes), other: gb(picture.otherBytes), allowed: gb(plan.allowedOtherBytes), gb: gb(plan.deficitBytes) })}
+          {canRelieve && closable.length > 0 && (
             <div className="sui-relief">
               <span className="sui-relief-title">{t('settings.memoryPicture.reliefPick')}</span>
               {closable.map(a => (
@@ -281,7 +302,8 @@ export function MemoryPictureCard() {
               </div>
             </div>
           )}
-          {closable.length === 0 && <> {t('settings.memoryPicture.reliefNothing')}</>}
+          {canRelieve && closable.length === 0 && <> {t('settings.memoryPicture.reliefNothing')}</>}
+          {kind === 'ram' && <> {t('settings.memoryPicture.reliefNothingOther')}</>}
         </Note>
       )}
       {outcome && (outcome.closed.length > 0 || outcome.failed.length > 0) && (
@@ -295,6 +317,12 @@ export function MemoryPictureCard() {
         <Note tone="muted" action={t('settings.memoryPicture.reliefReopen')} onAction={() => { void reopen() }} actionDisabled={working}>
           {t('settings.memoryPicture.reliefReopenHint', { list: reopenable.join(', ') })}
         </Note>
+      )}
+      {onGpu && gpuCount != null && gpuCount > 1 && (
+        <Note tone="muted">{t('settings.memoryPicture.multiGpu', { n: String(gpuCount) })}</Note>
+      )}
+      {kind !== 'unified' && !picture.loaded && picture.tokenSource === 'architecture' && (
+        <Note tone="muted">{t('settings.memoryPicture.bufferNotCounted')}</Note>
       )}
       {swapUsedBytes != null && swapUsedBytes >= GB && (
         <Note tone="muted">{t('settings.memoryPicture.swap', { gb: gb(swapUsedBytes) })}</Note>

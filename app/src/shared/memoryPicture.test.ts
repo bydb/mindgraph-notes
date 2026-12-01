@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  nvidiaSmiMemory,
   addMemorySample, contextBytes, footprintsFromTop, gpuLimitFromLog, memoryBar, fitModelMemory, groupProcesses, kvBytesPerTokenFromShow, latestContextProjection, memoryPicture, reliefPlan, roundTokens, swapUsedBytes, usedBytesFromVmStat
 } from './memoryPicture'
 
@@ -261,7 +262,7 @@ describe('eigene Messung', () => {
 })
 
 describe('reliefPlan', () => {
-  const base = { totalBytes: 32 * GB, bufferBytes: 0, loaded: false, tokenSource: 'measured' as const, tokensFit: 0, gpuLimitBytes: null, measured: null }
+  const base = { totalBytes: 32 * GB, bufferBytes: 0, loaded: false, tokenSource: 'measured' as const, tokensFit: 0, gpuLimitBytes: null, measured: null, minOtherBytes: 2 * GB, loadedContextTokens: null }
   const apps = [
     { name: 'Browser', bytes: 3 * GB, path: '/Applications/Browser.app' },
     { name: 'claude', bytes: 2 * GB },
@@ -330,7 +331,7 @@ describe('reliefPlan', () => {
 
 describe('memoryBar', () => {
   const picture = { totalBytes: 32 * GB, otherBytes: 9 * GB, modelBytes: 17 * GB, bufferBytes: 0, loaded: false, baseModelBytes: 17 * GB,
-    freeBytes: 6 * GB, bytesPerToken: GB / 16384, tokenSource: 'measured' as const, tokensFit: 98304, gpuLimitBytes: null, measured: null }
+    freeBytes: 6 * GB, bytesPerToken: GB / 16384, tokenSource: 'measured' as const, tokensFit: 98304, gpuLimitBytes: null, measured: null, minOtherBytes: 2 * GB, loadedContextTokens: null }
 
   it('der Kontext-Abschnitt wächst mit dem Fenster; was nicht passt, ragt hinaus', () => {
     expect(memoryBar(picture, 32768)).toMatchObject({ contextBytes: 2 * GB, freeBytes: 4 * GB, overBytes: 0, scaleBytes: 32 * GB })
@@ -346,5 +347,72 @@ describe('memoryBar', () => {
   it('ohne Kosten je Token oder Modellgröße kein Kontext-Abschnitt', () => {
     expect(memoryBar({ ...picture, bytesPerToken: null }, 32768).contextBytes).toBe(0)
     expect(memoryBar({ ...picture, modelBytes: null }, 32768)).toMatchObject({ contextBytes: 0, modelBytes: 0 })
+  })
+})
+
+describe('Grafikspeicher (Windows/Linux mit NVIDIA)', () => {
+  it('liest nvidia-smi, zählt mehrere Karten zusammen, ignoriert Fremdzeilen', () => {
+    expect(nvidiaSmiMemory('12288, 1024\r\n')).toEqual({ totalBytes: 12 * GB, usedBytes: GB, gpus: 1 })
+    expect(nvidiaSmiMemory('8192, 512\n8192, 512\n')).toEqual({ totalBytes: 16 * GB, usedBytes: GB, gpus: 2 })
+    expect(nvidiaSmiMemory('')).toBeNull()
+    expect(nvidiaSmiMemory('NVIDIA-SMI has failed because it couldn\'t communicate with the NVIDIA driver.')).toBeNull()
+    expect(nvidiaSmiMemory('[N/A], [N/A]')).toBeNull()
+  })
+
+  it('27B-Modell auf einer 12-GB-Karte: der Prozessoranteil ragt über den Grafikspeicher', () => {
+    // nvidia-smi: 11,5 GB belegt (davon 10,5 GB Modell); Ollama: 17 GB groß, 10,5 GB im Grafikspeicher.
+    const offloaded = 6.5 * GB
+    const p = memoryPicture({
+      totalBytes: 12 * GB, usedBytes: 11.5 * GB + offloaded, modelBytes: 16 * GB, loadedBytes: 17 * GB,
+      projection: null, architectureBytesPerToken: 64 * 1024, minOtherBytes: 0
+    })
+    expect(p.otherBytes).toBeCloseTo(1 * GB)
+    expect(p.modelBytes).toBeCloseTo(17 * GB)
+    expect(p.freeBytes).toBeCloseTo(-6 * GB)
+    const plan = reliefPlan(p, [], 32768)
+    expect(plan?.impossible).toBe('memory')
+    expect(plan?.picks).toEqual([])
+  })
+
+  it('Karte ohne fremde Belegung: das Modell schrumpft nicht, kein Anteil über 100 % (agy F05)', () => {
+    // Laptop mit zwei Grafikchips: Desktop auf dem Hauptchip, NVIDIA-Karte leer; Modell ganz auf dem Prozessor.
+    const p = memoryPicture({
+      totalBytes: 8 * GB, usedBytes: 0 + 17 * GB, modelBytes: 16 * GB, loadedBytes: 17 * GB,
+      projection: null, architectureBytesPerToken: 64 * 1024, minOtherBytes: 0
+    })
+    expect(p.otherBytes).toBe(0)
+    expect(p.modelBytes).toBeCloseTo(17 * GB)
+  })
+
+  it('knapp, aber passend: kein „passt nicht“ neben „liegt ganz im Grafikspeicher“ (agy F06)', () => {
+    // 12 GB Karte, 0,1 GB fremd, Modell 11,6 GB ganz im Grafikspeicher, geladen mit dem Zielfenster.
+    const p = memoryPicture({
+      totalBytes: 12 * GB, usedBytes: 11.7 * GB, modelBytes: 8 * GB, loadedBytes: 11.6 * GB,
+      projection: null, architectureBytesPerToken: GB / 32768 * 3, minOtherBytes: 0, loadedContextTokens: 32768
+    })
+    const plan = reliefPlan(p, [], 32768)
+    expect(plan?.impossible).toBeNull()
+    expect(plan?.deficitBytes).toBe(0)
+    expect(plan?.tight).toBe(true)
+  })
+
+  it('GGUF mit 128k geladen, Ziel 32k: gerechnet wird fester Anteil + 32k, nicht die geladene Größe (agy F09)', () => {
+    const perToken = 32 * 1024
+    const fixed = 6 * GB
+    const p = memoryPicture({
+      totalBytes: 12 * GB, usedBytes: 0.5 * GB + fixed + 131072 * perToken, modelBytes: 5.5 * GB, loadedBytes: fixed + 131072 * perToken,
+      projection: null, architectureBytesPerToken: perToken, minOtherBytes: 0, loadedContextTokens: 131072
+    })
+    expect(p.baseModelBytes).toBeCloseTo(fixed)
+    const bar = memoryBar(p, 32768)
+    expect(bar.modelBytes).toBeCloseTo(fixed)
+    expect(bar.contextBytes).toBeCloseTo(32768 * perToken)
+    expect(bar.overBytes).toBe(0)
+    expect(reliefPlan(p, [], 32768)?.deficitBytes).toBe(0)
+  })
+
+  it('ohne bekanntes geladenes Fenster bleibt die alte Rechnung (MLX, Mac)', () => {
+    const p = memoryPicture({ totalBytes: 32 * GB, usedBytes: 26 * GB, modelBytes: 17 * GB, loadedBytes: 18 * GB, projection: null, architectureBytesPerToken: 32768 })
+    expect(p.loadedContextTokens).toBeNull()
   })
 })

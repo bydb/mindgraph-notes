@@ -2,8 +2,12 @@
 // Vorausrechnung vom Rechner (Rechnung und Grenzen: shared/memoryPicture.ts).
 //
 // Nur Zahlen, keine Inhalte: `vm_stat`, `sysctl vm.swapusage`, `ps` (Größe und Programmname) und
-// aus dem Ollama-Log allein die Zeile mit der Speicher-Vorausrechnung. Nur macOS auf Apple Silicon —
-// mit eigener Grafikkarte liegt das Modell im Grafikspeicher, das Bild wäre dort falsch.
+// aus dem Ollama-Log allein die Zeile mit der Speicher-Vorausrechnung.
+//
+// Windows und Linux (01.12.2026): mit NVIDIA-Karte zählt der Grafikspeicher (`nvidia-smi`), denn
+// dort liegt das Modell — was nicht hineinpasst, rechnet Ollama auf dem Prozessor (`/api/ps`:
+// `size` gegen `size_vram`). Ohne erkannte Karte der Arbeitsspeicher. „Platz schaffen“ gibt es dort
+// nicht: das Beenden von Programmen ist nur für macOS-Bündel gebaut und geprüft.
 
 import os from 'os'
 import path from 'path'
@@ -11,12 +15,12 @@ import { promises as fs } from 'fs'
 import { execFile } from 'child_process'
 import { app } from 'electron'
 import { OLLAMA_LOCAL_URL } from '../rag/localModel'
-import { ollamaLoadedModel } from './localContext'
+import { loadedModelFromPs, ollamaLoadedModel } from './localContext'
 import { measuredModelMemory } from '../llm/modelMemory'
 import { offerAppsForRelief, ownBundlePath, reopenableApps } from './memoryRelief'
 import {
-  footprintsFromTop, gpuLimitFromLog, groupProcesses, kvBytesPerTokenFromShow, latestContextProjection, memoryPicture, swapUsedBytes, usedBytesFromVmStat,
-  type MemoryPicture, type OllamaContextProjection, type ProcessGroup
+  footprintsFromTop, gpuLimitFromLog, groupProcesses, kvBytesPerTokenFromShow, latestContextProjection, memoryPicture, nvidiaSmiMemory, swapUsedBytes, usedBytesFromVmStat,
+  type MemoryKind, type MemoryPicture, type OllamaContextProjection, type ProcessGroup
 } from '../../shared/memoryPicture'
 
 const LOG_TAIL_BYTES = 2 * 1024 * 1024
@@ -25,7 +29,8 @@ const MIN_APP_BYTES = 100 * 1024 * 1024
 
 function run(file: string, args: string[], timeout = 4000): Promise<string> {
   return new Promise(resolve => {
-    execFile(file, args, { timeout, maxBuffer: 4 * 1024 * 1024 }, (err, stdout) => resolve(err ? '' : stdout))
+    // windowsHide: sonst blitzt unter Windows bei jeder Messung ein Konsolenfenster auf (agy F10).
+    execFile(file, args, { timeout, maxBuffer: 4 * 1024 * 1024, windowsHide: true }, (err, stdout) => resolve(err ? '' : stdout))
   })
 }
 
@@ -126,9 +131,111 @@ export type MemoryPictureResult =
       reopenable: string[]
       /** `top` hat nicht geantwortet: die Programmgrößen zählen dann nur, was im Arbeitsspeicher liegt. */
       sizesPartial: boolean
+      /** Welcher Speicher das Modell trägt. */
+      kind: MemoryKind
+      /** Geladen und teils auf dem Prozessor: dieser Anteil (Bytes) liegt nicht im Grafikspeicher. */
+      offloadedBytes: number | null
+      /** Zahl der NVIDIA-Karten, deren Speicher der Balken zusammenzählt (nur `kind: 'gpu'`). */
+      gpuCount: number | null
     }
 
+const SMI_ARGS = ['--query-gpu=memory.total,memory.used', '--format=csv,noheader,nounits']
+let smiFound: string | null = null
+
+/**
+ * `nvidia-smi` über den Suchpfad, sonst an den Orten, an denen die Treiber es ablegen — ältere
+ * Windows-Treiber legen es nicht in den Suchpfad, WSL2 unter `/usr/lib/wsl/lib` (agy F10).
+ * Der zuletzt funktionierende Ort wird gemerkt.
+ */
+async function readNvidiaSmi(): Promise<ReturnType<typeof nvidiaSmiMemory>> {
+  const candidates = process.platform === 'win32'
+    ? ['nvidia-smi.exe',
+       path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'nvidia-smi.exe'),
+       path.join(process.env.ProgramFiles || 'C:\\Program Files', 'NVIDIA Corporation', 'NVSMI', 'nvidia-smi.exe')]
+    : ['nvidia-smi', '/usr/bin/nvidia-smi', '/usr/lib/wsl/lib/nvidia-smi']
+  const order = smiFound ? [smiFound, ...candidates.filter(c => c !== smiFound)] : candidates
+  for (const file of order) {
+    const parsed = nvidiaSmiMemory(await run(file, SMI_ARGS, 5000))
+    if (parsed) { smiFound = file; return parsed }
+  }
+  return null
+}
+
+/** `/api/ps` einmal lesen: das angefragte Modell und ob irgendein geladenes Modell Grafikspeicher belegt. */
+async function ollamaPs(model: string): Promise<{ loaded: ReturnType<typeof loadedModelFromPs>; anyVram: boolean }> {
+  try {
+    const res = await fetch(`${OLLAMA_LOCAL_URL}/api/ps`, { signal: AbortSignal.timeout(3000) })
+    if (!res.ok) return { loaded: null, anyVram: false }
+    const json = await res.json() as { models?: Array<{ size_vram?: unknown }> }
+    const anyVram = (json.models ?? []).some(m => typeof m.size_vram === 'number' && m.size_vram > 0)
+    return { loaded: loadedModelFromPs(json, model), anyVram }
+  } catch {
+    return { loaded: null, anyVram: false }
+  }
+}
+
+/**
+ * Windows und Linux. Mit NVIDIA-Karte: Balken = Grafikspeicher. Was Ollama vom geladenen Modell
+ * auf den Prozessor gelegt hat, zählt als „ragt über den Grafikspeicher hinaus“ — so zeigt der
+ * Balken genau das, was die Antworten langsam macht. Ohne erkannte Karte: Arbeitsspeicher; meldet
+ * Ollama dann trotzdem einen Grafikanteil (AMD, Intel), gibt es kein Bild statt eines falschen.
+ */
+async function readDiscreteMemoryPicture(model: string): Promise<MemoryPictureResult> {
+  const [gpu, ps, weights, architecture] = await Promise.all([
+    readNvidiaSmi(),
+    ollamaPs(model),
+    modelWeightsBytes(model),
+    architectureBytesPerToken(model)
+  ])
+  const loaded = ps.loaded
+  const base = { swapUsedBytes: null, apps: [], projectionContext: null, reopenable: [], sizesPartial: false }
+  // GGUF belegt das Fenster beim Laden: mit dem geladenen Fenster lässt sich der feste Anteil
+  // (Gewichte + Puffer) herausrechnen — ein anderes Fenster lädt Ollama neu (agy F09).
+  const loadedContextTokens = loaded?.contextLength ?? null
+  if (gpu) {
+    const offloaded = loaded ? Math.max(0, loaded.sizeBytes - loaded.vramBytes) : 0
+    // `nvidia-smi` und `/api/ps` messen nicht im selben Augenblick: belegt sein, was das Modell laut
+    // Ollama im Grafikspeicher hat, muss mindestens drin sein — sonst schrumpfte das Modell.
+    const vramUsed = Math.max(gpu.usedBytes, loaded ? loaded.vramBytes : 0)
+    return {
+      supported: true,
+      ...base,
+      kind: 'gpu',
+      gpuCount: gpu.gpus,
+      offloadedBytes: loaded ? offloaded : null,
+      // Der Prozessoranteil kommt zur Belegung dazu, damit „andere Programme“ stimmt und der Rest
+      // als Überhang erscheint. Kein Mindestanteil für andere Programme: auf Laptops mit zwei
+      // Grafikchips belegt der Desktop die NVIDIA-Karte gar nicht, ein fester Sockel zog dem
+      // Modell Speicher ab („103 % auf dem Prozessor“, agy F05/F06).
+      picture: memoryPicture({
+        totalBytes: gpu.totalBytes, usedBytes: vramUsed + offloaded, modelBytes: weights,
+        loadedBytes: loaded ? loaded.sizeBytes : null, projection: null,
+        architectureBytesPerToken: architecture, measured: null, gpuLimitBytes: null, minOtherBytes: 0,
+        loadedContextTokens
+      })
+    }
+  }
+  // Ohne NVIDIA-Karte, aber Ollama belegt Grafikspeicher (AMD, Intel, oder `nvidia-smi` fehlt):
+  // ein Bild vom Arbeitsspeicher wäre falsch — auch für ein noch nicht geladenes Modell (agy F08).
+  if (ps.anyVram) return { supported: false }
+  const totalBytes = os.totalmem()
+  return {
+    supported: true,
+    ...base,
+    kind: 'ram',
+    gpuCount: null,
+    offloadedBytes: null,
+    picture: memoryPicture({
+      totalBytes, usedBytes: Math.max(0, totalBytes - os.freemem()), modelBytes: weights,
+      loadedBytes: loaded ? loaded.sizeBytes : null, projection: null,
+      architectureBytesPerToken: architecture, measured: null, gpuLimitBytes: null,
+      loadedContextTokens
+    })
+  }
+}
+
 export async function readMemoryPicture(model: string): Promise<MemoryPictureResult> {
+  if (process.platform === 'win32' || process.platform === 'linux') return readDiscreteMemoryPicture(model)
   if (process.platform !== 'darwin' || process.arch !== 'arm64') return { supported: false, reason: 'platform' }
   const [vm, swap, ps, top, projection, weights, loaded, architecture, measured] = await Promise.all([
     run('/usr/bin/vm_stat', []),
@@ -163,6 +270,9 @@ export async function readMemoryPicture(model: string): Promise<MemoryPictureRes
     apps: offered,
     projectionContext: projection?.contextLength ?? null,
     reopenable: reopenableApps(),
-    sizesPartial: footprints.size === 0
+    sizesPartial: footprints.size === 0,
+    kind: 'unified',
+    offloadedBytes: null,
+    gpuCount: null
   }
 }

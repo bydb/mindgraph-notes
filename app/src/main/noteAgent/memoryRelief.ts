@@ -176,6 +176,8 @@ export interface ReopenResult {
  */
 export async function reopenAppsAfterRelief(window: BrowserWindow | null, en: boolean): Promise<ReopenResult> {
   if (process.env.VITEST && run === realRun) throw new Error('reopenAppsAfterRelief: im Testlauf nur mit gesetztem Prozessstarter')
+  // Beenden und Wiederöffnen gibt es nur auf dem Mac; sonst nicht einmal `ps` starten (agy F13).
+  if (process.platform !== 'darwin') return { reopened: [], skipped: [], failed: [] }
   const reopened: string[] = []
   const skipped: string[] = []
   const failed: string[] = []

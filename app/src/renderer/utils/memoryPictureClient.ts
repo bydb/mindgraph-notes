@@ -6,7 +6,7 @@
 // anderen Modell (Nutzerbefund 25.11.2026). Deshalb: ein kurzlebiger Zwischenstand je Modell und
 // eine Übergabe, welches Modell und welches Fenster die Karte zeigen soll.
 
-import type { MemoryPicture, ProcessGroup } from '../../shared/memoryPicture'
+import type { MemoryKind, MemoryPicture, ProcessGroup } from '../../shared/memoryPicture'
 
 export interface MemoryPictureData {
   picture: MemoryPicture
@@ -15,6 +15,12 @@ export interface MemoryPictureData {
   reopenable: string[]
   /** Die Programmgrößen sind unvollständig gemessen (`top` hat nicht geantwortet). */
   sizesPartial: boolean
+  /** Gemeinsamer Speicher (Mac), Grafikspeicher (NVIDIA) oder Arbeitsspeicher. */
+  kind: MemoryKind
+  /** Geladen und teils auf dem Prozessor: so viel liegt nicht im Grafikspeicher. */
+  offloadedBytes: number | null
+  /** Zahl der NVIDIA-Karten im Balken (nur Grafikspeicher). */
+  gpuCount: number | null
 }
 
 export interface MemoryPictureRequest { model: string; targetTokens: number | null }
@@ -27,7 +33,7 @@ const inFlight = new Map<string, Promise<MemoryPictureData | null>>()
 let request: MemoryPictureRequest | null = null
 let platformUnsupported = false
 
-/** Dieser Rechner hat gar kein Speicherbild (nicht macOS auf Apple Silicon) — bekannt nach der ersten Abfrage. */
+/** Dieser Rechner hat gar kein Speicherbild (Intel-Mac) — bekannt nach der ersten Abfrage. */
 export function memoryPictureUnsupported(): boolean {
   return platformUnsupported
 }
@@ -54,7 +60,8 @@ export function loadMemoryPicture(model: string, fresh = false): Promise<MemoryP
       if (!res.success || !res.supported || !res.picture) return null
       const data: MemoryPictureData = {
         picture: res.picture, swapUsedBytes: res.swapUsedBytes ?? null, apps: res.apps ?? [],
-        reopenable: res.reopenable ?? [], sizesPartial: res.sizesPartial === true
+        reopenable: res.reopenable ?? [], sizesPartial: res.sizesPartial === true,
+        kind: res.kind ?? 'unified', offloadedBytes: res.offloadedBytes ?? null, gpuCount: res.gpuCount ?? null
       }
       const known = cache.get(model)
       if (!known || known.started <= startedAt) cache.set(model, { at: Date.now(), started: startedAt, data })
