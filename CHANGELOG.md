@@ -2,6 +2,17 @@
 
 Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert.
 
+## [1.4.17] - 2026-12-01
+
+**Dieses Update schließt unter Windows eine Sicherheitslücke beim Start externer Werkzeuge.** Wer den Agenten mit externen Werkzeugen verbindet, sollte es zügig installieren. Auf dem Mac und unter Linux ändert sich nichts Sichtbares.
+
+### Hintergrund
+
+- **Auslöser:** Für eine mitgelieferte Programmbibliothek wurde eine kritische Lücke bekannt. Unter Windows konnte ein präpariertes Argument beim Start eines Werkzeugs über eine Skriptdatei (zum Beispiel `npx.cmd`) aus seinen Anführungszeichen ausbrechen und eigene Befehle ausführen.
+- **Wen es betrifft:** In der App nutzt die Anbindung externer Werkzeuge (MCP) diesen Weg. Ohne eingerichtete externe Werkzeuge war die Lücke nicht erreichbar.
+- **Änderung:** Die Bibliothek ist auf die korrigierte Fassung angehoben. Sonst ändert sich am Verhalten der App nichts.
+- **Automatisches Update unter Windows:** Wer 1.4.16 mit dem Setup installiert hat, bekommt diese Version bereits automatisch angeboten.
+
 ## [1.4.16] - 2026-12-01
 
 **Unter Windows aktualisiert sich MindGraph jetzt selbst, wie auf dem Mac.** Ist eine neue Version erschienen, lädt die App sie im Hintergrund herunter und meldet sich, sobald sie bereit ist. Ein Klick auf „Neu starten“ installiert sie; Windows fragt dabei einmal nach Administratorrechten.
