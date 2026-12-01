@@ -2,6 +2,17 @@
 
 Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert.
 
+## [1.4.15] - 2026-12-01
+
+**Unter Windows und Linux zeigt MindGraph jetzt, wie gut sich Ihre lokalen Modelle eignen und ob sie in den Grafikspeicher passen.** Die Eignung je Funktion war dort bisher grau, weil nur die Mac-Fassungen gemessen sind; jetzt gelten diese Messungen auch für dieselben Modelle unter Windows und Linux, deutlich als „übertragen“ gekennzeichnet. Unter Einstellungen → KI → Agent-Fähigkeiten zeigt ein Speicherbild mit NVIDIA-Grafikkarte, ob Modell und Kontextfenster in den Grafikspeicher passen und wie viel Ollama gerade auf dem Prozessor rechnet, der häufigste Grund für langsame Antworten.
+
+### Hintergrund
+
+- **Auslöser:** Ein Test unter Windows zeigte fast alle Bewertungen grau, und das Speicherbild fehlte ganz. Gleichzeitig liefen große Modelle dort spürbar langsamer als auf dem Mac.
+- **Übertragene Bewertungen:** Hat ein Modell keine eigene Messung, übernimmt es die Bewertung der Mac-Messung desselben Modells in gleicher Größe. Neben den Funktionen steht dann „übertragen“, die Begründung der Messung bleibt sichtbar. Eine andere Fassung derselben Gewichte kann bei Qualität, Tempo und Speicherbedarf abweichen. Abgewandelte Modelle, andere Größen und Fassungen mit eigener Architekturangabe bleiben „ungetestet“. Die Sperre für ungeeignete Modelle gilt auch für übertragene Bewertungen.
+- **Speicherbild unter Windows und Linux:** Mit NVIDIA-Karte zeigt der Balken den Grafikspeicher. Was vom geladenen Modell nicht hineinpasst, rechnet Ollama auf dem Prozessor, und die Karte nennt diesen Anteil. Ohne erkannte NVIDIA-Karte zeigt sie den Arbeitsspeicher ohne Zusage; belegt Ollama eine andere Grafikkarte, erscheint kein Bild.
+- **Grenzen:** Vor dem ersten Laden sind die Rechenpuffer von Ollama nicht eingerechnet, die Karte sagt das dazu. Programme für einen Auftrag beenden kann die App weiterhin nur auf dem Mac. Bei mehreren Grafikkarten zeigt der Balken die Summe.
+
 ## [1.4.14] - 2026-11-29
 
 **Die Einstellungen sagen jetzt, wie gut sich das lokale Modell Inkling 2 Mini für jede Funktion eignet, und zeigen, welche Funktion welches Modell lädt.** Für Mail-Zusammenfassung und Dashboard ist Inkling gut geeignet, für das Tagesresümee nicht. Warnt die App, dass mehrere Modelle zusammen nicht in den Arbeitsspeicher passen, steht neben jedem Modell, welche Funktion es nutzt. So finden Sie sofort die Einstellung, die Sie ändern müssen.
