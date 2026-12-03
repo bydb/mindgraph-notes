@@ -2,6 +2,17 @@
 
 Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert.
 
+## [1.4.19] - 2026-12-03
+
+**Antworten Sie mit dem KI-Assistenten, bleibt der Verlauf jetzt erhalten, und Sie können die Antwort an alle Empfänger schicken.** Die ursprüngliche Mail steht zitiert unter dem Entwurf, wie bei einer gewöhnlichen Antwort. Neben „Als Antwort verwenden“ gibt es „An alle verwenden“, und im Schreibfenster schalten Sie mit „Antwort an: Absender | Alle“ jederzeit um. Unter jeder KI-Antwort steht der Name Ihres Absenderkontos.
+
+### Hintergrund
+
+- **Auslöser:** Übernahm man einen Entwurf aus dem KI-Assistenten, fehlte die zitierte Originalmail, und die Antwort ging nur an den Absender. Personen in An oder CC fielen heraus, „Allen antworten“ gab es auf diesem Weg nicht.
+- **Umschalter im Schreibfenster:** „Alle“ ergänzt die Empfänger der Originalmail (An bleibt An, CC bleibt CC, die eigene Adresse fällt weg). Zurück auf „Absender“ entfernt nur, was der Umschalter selbst eingefügt hat; von Hand eingetragene Adressen bleiben stehen. Wurde der Absender versehentlich gelöscht, trägt „Absender“ ihn wieder ein, bei Formularmails die Antwortadresse (Reply-To).
+- **Name unter der KI-Antwort:** Endet der Entwurf ohne Grußformel, ergänzt die App den Namen des Absenderkontos. Steht dort der Name einer Person aus der beantworteten Mail, wird er ersetzt. Enthält die Signatur den Namen bereits, kommt er nicht doppelt. Wechselt man im Feld „Von“ das Konto, wandert der Name mit. Für selbst geschriebene Mails ist die Signatur der Ort für den eigenen Namen.
+- **Grenzen:** Zweitadressen (Aliase) eines Kontos kennt die App nicht; bei „Allen antworten“ werden sie mit angeschrieben, wenn die Mail an sie ging. Ist die Originalmail aus der Liste verschwunden, zeigt ein gespeicherter Antwortentwurf den Umschalter nicht mehr; die Empfänger bleiben richtig.
+
 ## [1.4.18] - 2026-12-03
 
 **Unter Windows mit NVIDIA-Grafikkarte können Sie jetzt PolyStrata als weitere lokale KI-Laufzeit nutzen, geführt eingerichtet aus den Einstellungen.** PolyStrata hält bei Mixture-of-Experts-Modellen die meistgenutzten Teile auf der Grafikkarte; so laufen Modelle wie Inkling 2 Mini auch auf Karten mit 16 GB Grafikspeicher. Unter Agent-Fähigkeiten zeigt die App dazu, mit welchem Kontextfenster PolyStrata arbeitet und wie voll Grafik- und Arbeitsspeicher sind.
