@@ -127,6 +127,19 @@ describe.skipIf(process.platform !== 'darwin')('Sandbox erzwingt die Grenzen (ma
     expect(r.out.trim()).toBe('EPERM')
   })
 
+  // Security-Audit 03.12.2026: über `open` ging eine URL samt Daten an den Browser (trotz Netzsperre),
+  // Safari/Terminal ließen sich starten, die Zwischenablage war erreichbar. Nur nebenwirkungsfreie
+  // Proben: würde eine Sperre fehlen, darf der Test nichts öffnen oder überschreiben.
+  it('sperrt Vermittlerdienste: open, osascript, Zwischenablage, LaunchServices', async () => {
+    expect((await run('/usr/bin/open -h; echo rc=$?')).out).toMatch(/not permitted[\s\S]*rc=126/)
+    expect((await run(`/usr/bin/osascript -e 'return 1'; echo rc=$?`)).out).toMatch(/not permitted[\s\S]*rc=126/)
+    expect((await run('pbpaste >/dev/null 2>&1; echo rc=$?')).out.trim()).not.toBe('rc=0')
+    // Eine Kopie von `open` umgeht die Startsperre — LaunchServices selbst muss dann sperren.
+    const copy = path.join(work, 'myopen')
+    const r = await run(`cp /usr/bin/open ${q(copy)} && ${q(copy)} -h >/dev/null 2>&1; echo rc=$?`)
+    expect(r.out.trim().endsWith('rc=0')).toBe(false)
+  })
+
   it('lässt sich von innen nicht aufweichen', async () => {
     expect((await run(`${SANDBOX_EXEC} -p '(version 1)(allow default)' cat ${q(secret)}`)).out).toMatch(/not permitted/)
   })

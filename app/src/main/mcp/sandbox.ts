@@ -12,7 +12,7 @@ import * as net from 'net'
 import { homedir, tmpdir } from 'os'
 import { spawn } from 'child_process'
 import { randomBytes } from 'crypto'
-import { SANDBOX_EXEC, sandboxAvailability } from '../noteAgent/shellSandbox'
+import { SANDBOX_EXEC, sandboxAvailability, BROKER_DENY_RULES } from '../noteAgent/shellSandbox'
 
 export { sandboxAvailability as mcpSandboxAvailability }
 
@@ -106,6 +106,8 @@ export function buildMcpSandboxProfile(spec: McpSandboxSpec): string {
     '(version 1)',
     '(allow default)',
     spec.network ? '' : '(deny network*)',
+    // LaunchServices, Zwischenablage, Apple-Events — siehe BROKER_DENY_RULES (Security-Audit 03.12.2026).
+    ...BROKER_DENY_RULES,
     '(deny file-write*)',
     `(allow file-write* ${subpaths([spec.workDir])} ${literal('/dev/null')})`,
     `(deny file-read* ${subpaths(denyRead)})`,
@@ -189,7 +191,9 @@ export async function verifyMcpSandbox(profilePath: string, spec: McpSandboxSpec
         `p=denied; echo x > ${q(path.join(spec.programDir, `.mcp-selftest-${tag}`))} 2>/dev/null && p=ALLOWED`,
         `w=failed; echo ok > ${q(path.join(spec.workDir, '.mcp-selftest'))} 2>/dev/null && w=ok`,
         spec.network ? 'n=skipped' : `n=denied; (exec 3<>/dev/tcp/127.0.0.1/${port}) 2>/dev/null && n=ALLOWED`,
-        'echo "read=$r home=$h mindgraph=$m vault=$v program=$p write=$w net=$n"'
+        'c=denied; pbpaste >/dev/null 2>&1 && c=ALLOWED',
+        'l=denied; /usr/bin/open -h >/dev/null 2>&1 && l=ALLOWED',
+        'echo "read=$r home=$h mindgraph=$m vault=$v program=$p write=$w net=$n clipboard=$c launch=$l"'
       ].join('\n')
       const { command, args } = mcpSandboxedCommand(profilePath, '/bin/bash', ['--noprofile', '--norc', '-c', script])
       const out = await new Promise<string>((resolve, reject) => {
@@ -202,7 +206,7 @@ export async function verifyMcpSandbox(profilePath: string, spec: McpSandboxSpec
         child.on('error', e => { clearTimeout(timer); reject(e) })
         child.on('close', code => { clearTimeout(timer); code === 0 ? resolve(stdout) : reject(new Error(`Selbsttest der Sandbox endete mit Exit ${code}: ${stderr.trim()}`)) })
       })
-      const expected = `read=denied home=denied mindgraph=denied vault=denied program=denied write=ok net=${spec.network ? 'skipped' : 'denied'}`
+      const expected = `read=denied home=denied mindgraph=denied vault=denied program=denied write=ok net=${spec.network ? 'skipped' : 'denied'} clipboard=denied launch=denied`
       const line = out.trim()
       if (line !== expected) throw new Error(`Selbsttest der Sandbox fehlgeschlagen (${line || 'keine Ausgabe'})`)
       if (!spec.network && connections() > 0) throw new Error('Selbsttest der Sandbox fehlgeschlagen (Netzverbindung kam an)')

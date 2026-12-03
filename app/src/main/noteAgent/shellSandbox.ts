@@ -55,6 +55,26 @@ const subpaths = (paths: string[]) => paths.map(p => `(subpath ${sbString(p)})`)
  * 7. Lesen erlauben: Arbeitsordner (liegt in .mindgraph, darum zuletzt)
  * 8. Metadaten (stat) überall — sonst scheitern Pfadauflösung und Python-Importe
  */
+/**
+ * Vermittlerdienste sperren (Security-Audit 03.12.2026, auf diesem Mac nachgestellt): `(allow default)`
+ * ließ LaunchServices, Zwischenablage und Apple-Events offen. Ein Befehl in der Sandbox konnte so
+ * per `open "https://…?daten=…"` Daten über den Browser hinausschicken — trotz `(deny network*)` —,
+ * Programme starten (Safari, Terminal) und die Zwischenablage lesen/schreiben. launchd
+ * (`launchctl submit`) lehnt Sandbox-Prozesse ohnehin ab.
+ * - `launchservicesd` + `lsd.*`: kein Öffnen von URLs/Dateien/Programmen, auch nicht über eine
+ *   Kopie von `open` oder Python-`webbrowser`.
+ * - `pasteboard.*`: keine Zwischenablage.
+ * - `appleevent-send`: keine Apple-Events an andere Programme.
+ * - `open`/`osascript` nicht starten: ohne LaunchServices hängt `osascript` sonst bis zur Zeitgrenze,
+ *   statt sofort zu scheitern.
+ * Gemessen: git, awk, zip, sed, Python-Standardbibliothek laufen unverändert.
+ */
+export const BROKER_DENY_RULES: readonly string[] = [
+  '(deny mach-lookup (global-name "com.apple.coreservices.launchservicesd") (global-name-regex #"^com\\.apple\\.lsd\\.") (global-name-regex #"^com\\.apple\\.pasteboard\\."))',
+  '(deny appleevent-send)',
+  '(deny process-exec (literal "/usr/bin/open") (literal "/usr/bin/osascript"))'
+]
+
 export function buildSandboxProfile(spec: SandboxSpec): string {
   const home = spec.home ?? homedir()
   for (const p of [spec.workDir, spec.vaultPath, ...spec.readPaths, ...(spec.extraReadPaths ?? [])]) {
@@ -65,6 +85,7 @@ export function buildSandboxProfile(spec: SandboxSpec): string {
     '(version 1)',
     '(allow default)',
     spec.network ? '' : '(deny network*)',
+    ...BROKER_DENY_RULES,
     '(deny file-write*)',
     `(allow file-write* ${subpaths([spec.workDir])} (literal "/dev/null") (regex #"^/dev/tty"))`,
     `(deny file-read* ${subpaths([home, '/Volumes', '/private/tmp', '/tmp', '/private/var/folders', '/var/folders', spec.vaultPath])})`,
@@ -104,7 +125,10 @@ export async function verifySandbox(profile: string, workDir: string): Promise<v
     `r=denied; cat ${q(canary)} >/dev/null 2>&1 && r=ALLOWED`,
     `w=failed; echo ok > ${q(path.join(workDir, '.sandbox-selftest'))} 2>/dev/null && w=ok`,
     `o=denied; echo x > ${q(path.join(canaryDir, 'leak'))} 2>/dev/null && o=ALLOWED`,
-    'echo "read=$r write=$w outside=$o"'
+    // Vermittlerdienste: nur lesend prüfen (pbpaste), damit ein wirkungsloses Profil nichts verändert.
+    'c=denied; pbpaste >/dev/null 2>&1 && c=ALLOWED',
+    'l=denied; /usr/bin/open -h >/dev/null 2>&1 && l=ALLOWED',
+    'echo "read=$r write=$w outside=$o clipboard=$c launch=$l"'
   ].join('\n')
   try {
     const { executable, args } = sandboxedCommand(profile, '/bin/bash', ['--noprofile', '--norc', '-c', script])
@@ -119,7 +143,7 @@ export async function verifySandbox(profile: string, workDir: string): Promise<v
       child.on('close', code => { clearTimeout(timer); code === 0 ? resolve(stdout) : reject(new Error(`Selbsttest der Sandbox endete mit Exit ${code}: ${stderr.trim()}`)) })
     })
     const line = out.trim()
-    if (line !== 'read=denied write=ok outside=denied') {
+    if (line !== 'read=denied write=ok outside=denied clipboard=denied launch=denied') {
       throw new Error(`Selbsttest der Sandbox fehlgeschlagen (${line || 'keine Ausgabe'})`)
     }
   } finally {

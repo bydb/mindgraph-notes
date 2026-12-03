@@ -95,7 +95,7 @@ describe.skipIf(!sandboxed)('Umgebungsprobe', () => {
     expect(env.length).toBeLessThan(2000)
     // Vollständige Probe trägt keinen Unvollständig-Marker.
     expect(env).not.toContain(PROBE_INCOMPLETE_MARK)
-  })
+  }, 20_000) // echte Interpreter-Starts in der Sandbox: unter Last deutlich über 5 s
   it.skipIf(process.platform === 'win32')('meldet je Python nur Bibliotheken, die sich wirklich laden lassen', async () => {
     await allow()
     const env = await probeShellEnvironment(run)
@@ -104,7 +104,7 @@ describe.skipIf(!sandboxed)('Umgebungsprobe', () => {
     for (const line of env.split(' · ').filter(l => l.startsWith('python3='))) {
       expect(line).toMatch(/^python3=\S+ \d+\.\d+(\.\d+)? libs: (keine|[\w., ]+)$/)
     }
-  })
+  }, 20_000) // echte Interpreter-Starts in der Sandbox: unter Last deutlich über 5 s
   it('kennzeichnet eine abgebrochene oder gekürzte Probe als unvollständig', () => {
     const base = { stdout: 'node=/usr/bin/node\npython3=/usr/bin/python3 3.12.1 libs: keine\n', stderr: '', exitCode: null, signal: 'SIGKILL', truncated: false }
     expect(summarizeProbe({ ...base, timedOut: false, exitCode: 0, signal: null })).toBe('node=/usr/bin/node · python3=/usr/bin/python3 3.12.1 libs: keine')
