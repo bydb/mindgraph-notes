@@ -7416,7 +7416,8 @@ ipcMain.on('unwatch-directory', () => {
 registerTerminalIpc({
   getMainWindow: () => mainWindow,
   isQuitting: () => isQuitting,
-  getPty
+  getPty,
+  isTrustedSender
 })
 
 // Check if a command exists in PATH

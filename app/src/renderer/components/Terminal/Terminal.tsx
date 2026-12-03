@@ -4,6 +4,7 @@ import { FitAddon } from '@xterm/addon-fit'
 import '@xterm/xterm/css/xterm.css'
 import { useNotesStore } from '../../stores/notesStore'
 import { useTranslation } from '../../utils/translations'
+import { TERMINAL_DECLINED } from '../../../shared/terminal'
 
 interface TerminalProps {
   visible: boolean
@@ -27,6 +28,10 @@ export const Terminal: React.FC<TerminalProps> = ({ visible, onToggle }) => {
   const wasVisibleRef = useRef(false)
   const ptyStartedRef = useRef(false)
   const errorShownRef = useRef(false)
+  // Sichtbarkeit für den einmaligen Init-Effekt: die Shell startet erst, wenn das Panel offen ist
+  // (vorher legte schon der App-Start eine Shell an, auch ohne dass jemand das Terminal öffnete).
+  const visibleRef = useRef(visible)
+  visibleRef.current = visible
 
   // Keep tRef updated with latest t function
   useEffect(() => {
@@ -198,6 +203,12 @@ export const Terminal: React.FC<TerminalProps> = ({ visible, onToggle }) => {
       isConnectedRef.current = false
       ptyStartedRef.current = false
 
+      // Nutzer hat den Start im Freigabedialog abgelehnt: jedes Mal anzeigen, ↻ fragt erneut
+      if (error === TERMINAL_DECLINED) {
+        term.writeln(`\r\n\x1b[33m[${tRef.current('terminal.declined')}]\x1b[0m`)
+        return
+      }
+
       // Fehler nur einmal anzeigen
       if (errorShownRef.current) return
       errorShownRef.current = true
@@ -222,9 +233,12 @@ export const Terminal: React.FC<TerminalProps> = ({ visible, onToggle }) => {
       window.electronAPI.terminalWrite(data)
     })
 
-    // JETZT PTY starten (nachdem alle Listener bereit sind)
-    console.log('[Terminal] Listeners ready, starting PTY...')
-    startPty()
+    // PTY erst starten, wenn das Panel sichtbar ist (Listener sind jetzt bereit). Ist es beim
+    // Mount verborgen, startet der Wiedereröffnen-Effekt die Shell beim ersten Öffnen.
+    if (visibleRef.current) {
+      console.log('[Terminal] Listeners ready, starting PTY...')
+      startPty()
+    }
 
     // Focus setzen nach kurzer Verzögerung
     setTimeout(() => {

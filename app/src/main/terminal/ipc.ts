@@ -1,17 +1,61 @@
-import { ipcMain, type BrowserWindow } from 'electron'
+import { ipcMain, dialog, BrowserWindow, type IpcMainEvent } from 'electron'
 import * as path from 'path'
 import { existsSync } from 'fs'
+import { TERMINAL_DECLINED } from '../../shared/terminal'
 
 // Integriertes Terminal (PTY). Aus main/index.ts ausgelagert (index.ts wird bereichsweise
 // zerlegt, siehe CLAUDE.md). Handler werden NUR in registerTerminalIpc angemeldet, nie beim Import.
+//
+// Schutz (Security-Audit 03.12.2026): Das Terminal ist eine Shell OHNE Sandbox mit vollen
+// Benutzerrechten. Vorher reichten zwei IPC-Aufrufe aus dem Renderer (terminalCreate +
+// terminalWrite), um Befehle auszuführen — ohne Absenderprüfung, ohne Rückfrage. Damit war jeder
+// andere Renderer-Schutz (approvedVaultRoots, Shell-Freigabedialog des Agenten, Sandbox)
+// überbrückbar, sobald fremdes JavaScript im Hauptfenster läuft. Jetzt:
+//  1. nur eigene App-Fenster, nur Haupt-Frame (isTrustedSender),
+//  2. nativer Bestätigungsdialog vor der ersten Shell pro App-Sitzung — den kann ein
+//     kompromittierter Renderer nicht selbst bestätigen (das ist der eigentliche Schutz),
+//  3. write/resize/destroy nur vom webContents, das die Shell angelegt hat.
 
 export interface TerminalIpcDeps {
   getMainWindow: () => BrowserWindow | null
   isQuitting: () => boolean
   getPty: () => Promise<typeof import('node-pty')>
+  isTrustedSender: (event: IpcMainEvent) => boolean
+  /** Nur für Tests ersetzbar; Standard ist der native Dialog. */
+  confirmTerminalStart?: (owner: BrowserWindow | null, shell: string, workingDir: string) => Promise<boolean>
 }
 
 let ptyProcess: import('node-pty').IPty | null = null
+/** webContents-ID, die die laufende Shell angelegt hat; nur sie darf schreiben. */
+let ptyOwnerId: number | null = null
+/** Freigabe gilt bis zum Beenden der App (bewusst nicht gespeichert). */
+let approvedThisSession = false
+let approvalPending = false
+
+async function confirmWithDialog(owner: BrowserWindow | null, shell: string, workingDir: string): Promise<boolean> {
+  const options: Electron.MessageBoxOptions = {
+    type: 'warning',
+    title: 'Integriertes Terminal',
+    message: 'Terminal öffnen?',
+    detail: `MindGraph möchte eine Shell (${shell}) in ${workingDir} starten. Befehle darin laufen mit deinen vollen Benutzerrechten und ohne Sandbox.\n\nWenn du das Terminal nicht gerade selbst geöffnet hast, wähle „Abbrechen“.\n\nDie Freigabe gilt, bis du MindGraph beendest.`,
+    buttons: ['Abbrechen', 'Terminal öffnen'],
+    defaultId: 0,
+    cancelId: 0,
+    noLink: true
+  }
+  const choice = owner && !owner.isDestroyed()
+    ? await dialog.showMessageBox(owner, options)
+    : await dialog.showMessageBox(options)
+  return choice.response === 1
+}
+
+/** Nur für Tests: Modulzustand zurücksetzen. */
+export function resetTerminalStateForTests(): void {
+  ptyProcess = null
+  ptyOwnerId = null
+  approvedThisSession = false
+  approvalPending = false
+}
 
 /** Beim Beenden der App: laufende Shell beenden. */
 export function killTerminal(): void {
@@ -23,10 +67,14 @@ export function killTerminal(): void {
     }
     ptyProcess = null
   }
+  ptyOwnerId = null
 }
 
 export function registerTerminalIpc(deps: TerminalIpcDeps): void {
-  const { getMainWindow, isQuitting, getPty } = deps
+  const { getMainWindow, isQuitting, getPty, isTrustedSender } = deps
+  const confirmTerminalStart = deps.confirmTerminalStart ?? confirmWithDialog
+  const isOwner = (event: IpcMainEvent): boolean =>
+    ptyOwnerId !== null && event.sender.id === ptyOwnerId && isTrustedSender(event)
 
   let lastPtyCreateTime = 0
 
@@ -46,7 +94,15 @@ export function registerTerminalIpc(deps: TerminalIpcDeps): void {
     return cachedWindowsShell
   }
 
-  ipcMain.on('terminal-create', async (_event, cwd: string) => {
+  ipcMain.on('terminal-create', async (event, cwd: string) => {
+    if (!isTrustedSender(event)) {
+      console.warn('[Terminal] Abgelehnt: Aufruf nicht aus dem Haupt-Frame eines App-Fensters')
+      return
+    }
+    if (approvalPending) {
+      console.log('[Terminal] Freigabe-Dialog bereits offen - ignoriere weiteren Aufruf')
+      return
+    }
     const now = Date.now()
 
     // Debounce: Ignoriere Aufrufe die innerhalb von 500ms kommen
@@ -57,12 +113,6 @@ export function registerTerminalIpc(deps: TerminalIpcDeps): void {
     lastPtyCreateTime = now
 
     console.log('[Terminal] Creating PTY with cwd:', cwd)
-
-    if (ptyProcess) {
-      console.log('[Terminal] Killing existing PTY')
-      ptyProcess.kill()
-      ptyProcess = null
-    }
 
     const isWindows = process.platform === 'win32'
     const shell = isWindows ? await resolveWindowsShell() : (process.env.SHELL || '/bin/bash')
@@ -80,6 +130,30 @@ export function registerTerminalIpc(deps: TerminalIpcDeps): void {
       }
     }
     console.log('[Terminal] Working directory:', workingDir, '(requested:', cwd, ')')
+
+    if (!approvedThisSession) {
+      approvalPending = true
+      let ok = false
+      try {
+        ok = await confirmTerminalStart(BrowserWindow.fromWebContents(event.sender), shell, workingDir)
+      } catch (error) {
+        console.error('[Terminal] Freigabe-Dialog fehlgeschlagen:', error)
+      } finally {
+        approvalPending = false
+      }
+      if (!ok || event.sender.isDestroyed()) {
+        console.log('[Terminal] Start nicht freigegeben')
+        if (!event.sender.isDestroyed()) event.sender.send('terminal-error', TERMINAL_DECLINED)
+        return
+      }
+      approvedThisSession = true
+    }
+
+    if (ptyProcess) {
+      console.log('[Terminal] Killing existing PTY')
+      ptyProcess.kill()
+      ptyProcess = null
+    }
 
     try {
       // Shell-Args: PowerShell braucht -NoLogo für sauberen Start, Unix braucht -i für interaktiv
@@ -140,6 +214,7 @@ export function registerTerminalIpc(deps: TerminalIpcDeps): void {
         } as { [key: string]: string }
       })
 
+      ptyOwnerId = event.sender.id
       console.log('[Terminal] PTY created successfully, PID:', ptyProcess.pid)
 
       ptyProcess.onData((data) => {
@@ -160,6 +235,7 @@ export function registerTerminalIpc(deps: TerminalIpcDeps): void {
           mainWindow.webContents.send('terminal-exit')
         }
         ptyProcess = null
+        ptyOwnerId = null
       })
 
       // Send initial success indicator
@@ -185,18 +261,22 @@ export function registerTerminalIpc(deps: TerminalIpcDeps): void {
     }
   })
 
-  ipcMain.on('terminal-write', (_event, data: string) => {
+  ipcMain.on('terminal-write', (event, data: string) => {
+    if (!isOwner(event) || typeof data !== 'string') return
     ptyProcess?.write(data)
   })
 
-  ipcMain.on('terminal-resize', (_event, cols: number, rows: number) => {
+  ipcMain.on('terminal-resize', (event, cols: number, rows: number) => {
+    if (!isOwner(event)) return
     ptyProcess?.resize(cols, rows)
   })
 
-  ipcMain.on('terminal-destroy', () => {
+  ipcMain.on('terminal-destroy', (event) => {
+    if (!isOwner(event)) return
     if (ptyProcess) {
       ptyProcess.kill()
       ptyProcess = null
     }
+    ptyOwnerId = null
   })
 }
