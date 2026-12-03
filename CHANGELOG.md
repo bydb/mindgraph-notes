@@ -2,6 +2,18 @@
 
 Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert.
 
+## [1.4.20] - 2026-12-03
+
+**Dieses Update schließt mehrere Sicherheitslücken, die eine Sicherheitsprüfung der App gefunden hat. Installieren Sie es zügig.** Dateien außerhalb Ihrer Vaults bleiben jetzt auch dann geschützt, wenn fremder Code in die App-Oberfläche gelangt, etwa über eine präparierte Notiz. Das integrierte Terminal fragt vor dem ersten Öffnen nach, und die Sandbox des Agenten lässt keine Daten mehr über den Browser hinaus.
+
+### Hintergrund
+
+- **Auslöser:** Eine Sicherheitsprüfung von Agent-Shell, externen Werkzeugen (MCP) und Dateizugriff. Geprüft wurde der Fall, dass Schadcode in der Oberfläche läuft; genau dagegen soll der Dateischutz der App helfen. Die Lücken wurden nachgestellt und nach dem Fix erneut geprüft.
+- **Terminal:** Bisher konnte Code in der Oberfläche über das integrierte Terminal ohne Rückfrage Befehle mit Ihren Rechten ausführen. Jetzt erscheint vor der ersten Shell einer Sitzung ein Bestätigungsdialog, und die Shell startet erst, wenn Sie das Terminal öffnen.
+- **Dateien von außen:** Das Kopieren in den Vault nahm beliebige Pfade an, und ein Ordner-Link im Vault konnte Lesen, Schreiben und Löschen nach außen umleiten. Dateien von außen kommen jetzt nur noch per Ziehen aus dem Finder oder über einen Dateidialog in den Vault, und Links nach außen werden abgewiesen.
+- **Mail-Anhänge:** Anhänge werden beim Hinzufügen in die Anhang-Ablage der App kopiert, und gesendet wird nur noch aus dieser Ablage. Entwürfe aus älteren Versionen melden beim Senden, dass ein Anhang neu hinzugefügt werden muss.
+- **Agent-Shell und externe Werkzeuge:** In der Sandbox sind jetzt auch das Öffnen von Adressen und Programmen, die Zwischenablage und die Steuerung anderer Programme gesperrt. Ein lokales Werkzeug, das selbst einen Browser öffnen will, braucht dafür volle Rechte. Das Sandbox-Profil liegt nicht mehr als Datei im Vault.
+
 ## [1.4.19] - 2026-12-03
 
 **Antworten Sie mit dem KI-Assistenten, bleibt der Verlauf jetzt erhalten, und Sie können die Antwort an alle Empfänger schicken.** Die ursprüngliche Mail steht zitiert unter dem Entwurf, wie bei einer gewöhnlichen Antwort. Neben „Als Antwort verwenden“ gibt es „An alle verwenden“, und im Schreibfenster schalten Sie mit „Antwort an: Absender | Alle“ jederzeit um. Unter jeder KI-Antwort steht der Name Ihres Absenderkontos.
