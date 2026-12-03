@@ -543,6 +543,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   polystrataProbe: () => ipcRenderer.invoke('polystrata-probe'),
   polystrataInstall: () => ipcRenderer.invoke('polystrata-install'),
   polystrataStart: () => ipcRenderer.invoke('polystrata-start'),
+  polystrataStatus: (port: number) => ipcRenderer.invoke('polystrata-status', port),
   onPolystrataProgress: (callback: (progress: { phase: 'download' | 'extract' | 'launch'; receivedBytes?: number; totalBytes?: number }) => void) => {
     const listener = (_event: unknown, progress: { phase: 'download' | 'extract' | 'launch'; receivedBytes?: number; totalBytes?: number }) => callback(progress)
     ipcRenderer.on('polystrata-install-progress', listener)

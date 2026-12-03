@@ -4,11 +4,19 @@ paths:
   - "app/src/shared/polystrataSetup*"
   - "app/src/renderer/components/Settings/PolystrataSetupCard*"
   - "app/src/renderer/utils/i18n/polystrata*"
+  - "app/src/shared/polystrataStatus*"
+  - "app/src/renderer/components/Settings/PolystrataMemoryCard*"
+  - "app/src/renderer/utils/polystrataStatusClient*"
 ---
 
 # PolyStrata: zweite lokale Laufzeit für Windows mit NVIDIA-Karte
 
 > Stufe 1 (geführte Einrichtung) gebaut am 02.12.2026. **03.12.2026, laut Nutzer: PolyStrata läuft auf dem Windows-Rechner mit Inkling 2 Mini in 3-Bit-Fassung unter 16 GB Grafikspeicher, angebunden über den LM-Studio-Weg mit Port 8080 (App 1.4.17, von Hand eingerichtet) — „läuft wirklich gut“.** Die geführte Einrichtung in der App (Probe, Download, Setup-Fenster) ist dort noch NICHT durchlaufen; Tokens/s, Grafikspeicher-Belegung und Mail-/Agent-Qualität sind noch nicht gemessen.
+
+## Karten Kontextfenster und Speicherbild (03.12.2026)
+- Mit PolyStrata gewählt zeigen Einstellungen → KI → Agent-Fähigkeiten eigene Karten statt der Ollama-Karten (die messen über Ollama und blendeten sich auf dem LM-Studio-Weg aus). Quelle: PolyStratas `/health` (ohne Schlüssel, `service === "strata"`) und `/v1/status` (Grafik-/Arbeitsspeicher); **nie `/status`** — liefert Text der letzten Antwort. nvidia-smi nur als Ersatz, wenn der Server bereit ist und keinen Wert meldet.
+- Kein Regler: PolyStrata legt das Fenster beim Start fest; die Karte warnt, wenn es kleiner ist als `ASSUMED_CONTEXT_WINDOW`, mit dem der Agent rechnet.
+- Offline vs. fremder Dienst: keine Verbindung = „läuft nicht“, jede andere HTTP-Antwort ohne gültiges `/health` = „anderer Dienst“ (`healthFromResponse`). Plan und Prüfung F01–F09, G01–G06: `docs/codex-collab/polystrata-agent-karten.md`. Auf dem Windows-Rechner noch nicht angesehen.
 
 ## Was es ist
 - PolyStrata (`github.com/simplexai-labs/PolyStrata`, MIT) hält bei Mixture-of-Experts-Modellen die meistgenutzten Experten auf der Grafikkarte. OpenAI-Schnittstelle auf `127.0.0.1:8080/v1`, ein Modell je Server, kein Einbettungs-Endpunkt.

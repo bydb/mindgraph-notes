@@ -3,6 +3,8 @@ import { useUIStore, flushUISettings } from '../../stores/uiStore'
 import { useTranslation } from '../../utils/translations'
 import { Card, Row, Note } from './SettingsUI'
 import { AGENT_CONTEXT_DEFAULT, availableAgentContextSteps, normalizeAgentContextSetting } from '../../../shared/agentContext'
+import { AGENT_ASSUMED_WINDOW, contextMismatch } from '../../../shared/polystrataStatus'
+import { usePolystrataStatus } from '../../utils/polystrataStatusClient'
 
 type Info =
   | { state: 'loading' }
@@ -13,6 +15,41 @@ type Info =
 // ui-settings.json und begrenzt ihn beim Laufstart auf das Maximum des Modells — der Regler hier
 // zeigt dieselbe Grenze, entscheidet sie aber nicht.
 export function AgentContextCard() {
+  const isPoly = useUIStore(s => s.ollama.backend === 'lm-studio' && s.ollama.localServer === 'polystrata')
+  return isPoly ? <PolystrataContextCard /> : <OllamaContextCard />
+}
+
+// PolyStrata legt das Fenster beim Start fest — kein Regler, nur ablesen und bei Abweichung warnen
+// (docs/codex-collab/polystrata-agent-karten.md, agy Frage 2). Der Agent rechnet auf diesem Weg
+// weiter mit AGENT_ASSUMED_WINDOW; das gemeldete Fenster ändert das Budget (noch) nicht.
+function PolystrataContextCard() {
+  const { t, language } = useTranslation()
+  const rawPort = useUIStore(s => s.ollama.lmStudioPort)
+  const { status, loading, refresh, port } = usePolystrataStatus(rawPort, true)
+  const fmt = (n: number): string => n.toLocaleString(language === 'en' ? 'en-US' : 'de-DE')
+  const ready = status?.state === 'ready'
+  const n = ready ? status.context : null
+  const mismatch = contextMismatch(n)
+  const recheck = { action: t('polystrata.live.recheck'), onAction: refresh, actionDisabled: loading }
+  const stateText = !status
+    ? (loading ? t('polystrata.live.checking', { port }) : t('polystrata.live.offline', { port }))
+    : status.state === 'foreign' ? t('polystrata.live.foreign', { port })
+    : status.state === 'loading' ? t('polystrata.live.loading')
+    : status.state === 'offline' ? t('polystrata.live.offline', { port })
+    : null
+  return (
+    <Card>
+      <Row label={t('polystrata.context.label')} hint={t('polystrata.context.hint')} />
+      {n
+        ? <Note tone="muted" {...recheck}>{t('polystrata.context.reported', { n: fmt(n) })}{status?.model ? ` ${t('polystrata.live.model', { model: status.model })}` : ''}</Note>
+        : <Note tone={status?.state === 'foreign' ? 'warn' : 'muted'} {...recheck}>{stateText ? `${stateText} ` : ''}{t('polystrata.context.unknown', { n: fmt(AGENT_ASSUMED_WINDOW) })}</Note>}
+      {n && mismatch === 'smaller' && <Note tone="warn">{t('polystrata.context.smaller', { n: fmt(n), assumed: fmt(AGENT_ASSUMED_WINDOW) })}</Note>}
+      {n && mismatch === 'larger' && <Note tone="muted">{t('polystrata.context.larger', { n: fmt(n), assumed: fmt(AGENT_ASSUMED_WINDOW) })}</Note>}
+    </Card>
+  )
+}
+
+function OllamaContextCard() {
   const { t, language } = useTranslation()
   const stored = useUIStore(s => s.noteAgentLocalContextTokens)
   const setStored = useUIStore(s => s.setNoteAgentLocalContextTokens)

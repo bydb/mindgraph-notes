@@ -1187,6 +1187,7 @@ export interface ElectronAPI {
   polystrataProbe: () => Promise<import('./polystrataSetup').PolystrataProbeResult | null>;
   polystrataInstall: () => Promise<import('./polystrataSetup').PolystrataActionResult>;
   polystrataStart: () => Promise<import('./polystrataSetup').PolystrataActionResult>;
+  polystrataStatus: (port: number) => Promise<import('./polystrataStatus').PolystrataLiveStatus | null>;
   onPolystrataProgress: (callback: (progress: import('./polystrataSetup').PolystrataProgress) => void) => () => void;
 
   // LM Studio Local AI API (OpenAI-kompatibel)

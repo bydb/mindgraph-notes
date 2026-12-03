@@ -49,6 +49,7 @@ import { ModelPicker } from '../Shared/ModelPicker'
 import { VaultIndexSection } from './VaultIndexSection'
 import { ExternalLink } from '../Shared/ExternalLink'
 import { PolystrataSetupCard } from './PolystrataSetupCard'
+import { PolystrataMemoryCard } from './PolystrataMemoryCard'
 import { POLYSTRATA_DEFAULT_PORT, POLYSTRATA_REPO_URL } from '../../../shared/polystrataSetup'
 
 import {
@@ -1853,7 +1854,7 @@ export const Settings: React.FC<SettingsProps> = ({ isOpen, onClose, initialTab,
                   {/* ── Agent-Fähigkeiten (nur bei aktivem Modul) ── */}
                   <SectionTitle title={t('settings.aiTab.agent')} />
                   <div data-settings-anchor="ai-agent-context"><AgentContextCard /></div>
-                  <div data-settings-anchor="ai-memory-picture"><MemoryPictureCard /></div>
+                  <div data-settings-anchor="ai-memory-picture">{isPoly ? <PolystrataMemoryCard /> : <MemoryPictureCard />}</div>
                   <div data-settings-anchor="ai-agent-memory"><AgentMemoryCard /></div>
                   {searchWebResearchEnabled && (
                     <Card anchor="ai-webresearch">

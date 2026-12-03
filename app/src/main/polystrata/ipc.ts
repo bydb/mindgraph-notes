@@ -22,6 +22,11 @@ import {
   POLYSTRATA_DEFAULT_PORT, POLYSTRATA_TAG, POLYSTRATA_ZIP_URL,
   type PolystrataActionResult, type PolystrataFacts, type PolystrataProbeResult, type PolystrataProgress
 } from '../../shared/polystrataSetup'
+import {
+  combinePolystrataStatus, healthFromResponse, needsSmiFallback, parsePolystrataStatus, safePort,
+  type PolystrataLiveStatus
+} from '../../shared/polystrataStatus'
+import { nvidiaSmiMemory } from '../../shared/memoryPicture'
 
 export interface PolystrataIpcDeps {
   isTrustedSender: (event: IpcMainInvokeEvent) => boolean
@@ -42,18 +47,95 @@ function run(file: string, args: string[], timeoutMs: number): Promise<string | 
   })
 }
 
-/** Dieselben Fundorte wie im Speicherbild (noteAgent/memoryPicture.ts): ältere Treiber legen nvidia-smi nicht in den Suchpfad. */
 async function readGpus(): Promise<PolystrataFacts['gpus']> {
-  const candidates = process.platform === 'win32'
-    ? ['nvidia-smi.exe',
-       path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'nvidia-smi.exe'),
-       path.join(process.env.ProgramFiles || 'C:\\Program Files', 'NVIDIA Corporation', 'NVSMI', 'nvidia-smi.exe')]
-    : ['nvidia-smi', '/usr/bin/nvidia-smi']
-  for (const file of candidates) {
+  for (const file of smiCandidates()) {
     const gpus = parseNvidiaSmiGpus(await run(file, SMI_ARGS, 5000))
     if (gpus) return gpus
   }
   return null
+}
+
+/** Dieselben Fundorte wie im Speicherbild (noteAgent/memoryPicture.ts): ältere Treiber legen nvidia-smi nicht in den Suchpfad. */
+function smiCandidates(): string[] {
+  return process.platform === 'win32'
+    ? ['nvidia-smi.exe',
+       path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'nvidia-smi.exe'),
+       path.join(process.env.ProgramFiles || 'C:\\Program Files', 'NVIDIA Corporation', 'NVSMI', 'nvidia-smi.exe')]
+    : ['nvidia-smi', '/usr/bin/nvidia-smi']
+}
+
+/** Ersatzwert, wenn PolyStrata keinen Grafikspeicher meldet. Mehrere Karten: Summe (Karte nennt das). */
+async function readSmiMemory(): Promise<{ usedBytes: number; totalBytes: number; gpus: number } | null> {
+  if (process.platform !== 'win32' && process.platform !== 'linux') return null
+  for (const file of smiCandidates()) {
+    const out = await run(file, ['--query-gpu=memory.total,memory.used', '--format=csv,noheader,nounits'], 5000)
+    const mem = out ? nvidiaSmiMemory(out) : null
+    if (mem) return mem
+  }
+  return null
+}
+
+const STATUS_MAX_BYTES = 64 * 1024
+
+type LocalResponse = { reached: false } | { reached: true; ok: boolean; json: unknown }
+
+/** Antwort höchstens bis `max` Bytes lesen; darüber abbrechen, statt alles in den Speicher zu holen (agy G01). */
+async function readCapped(res: Response, max: number): Promise<string | null> {
+  if (!res.body) return ''
+  const reader = res.body.getReader()
+  const chunks: Uint8Array[] = []
+  let size = 0
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    size += value.byteLength
+    if (size > max) { await reader.cancel().catch(() => {}); return null }
+    chunks.push(value)
+  }
+  return Buffer.concat(chunks).toString('utf8')
+}
+
+/**
+ * GET 127.0.0.1:<port><pfad>. `reached: false` nur ohne Verbindung (oder Zeitüberschreitung) —
+ * jede HTTP-Antwort zählt als erreicht, damit ein fremder Dienst nicht als „läuft nicht“ erscheint.
+ * Weiterleitungen werden nicht verfolgt (agy G01).
+ */
+async function getLocal(port: number, pathname: '/health' | '/v1/status'): Promise<LocalResponse> {
+  let res: Response
+  try {
+    res = await fetch(`http://127.0.0.1:${port}${pathname}`, { redirect: 'manual', signal: AbortSignal.timeout(2500) })
+  } catch {
+    return { reached: false }
+  }
+  if (!res.ok) {
+    await res.body?.cancel().catch(() => {})
+    return { reached: true, ok: false, json: null }
+  }
+  try {
+    const text = await readCapped(res, STATUS_MAX_BYTES)
+    return { reached: true, ok: true, json: text === null ? null : JSON.parse(text) }
+  } catch {
+    return { reached: true, ok: true, json: null }
+  }
+}
+
+/**
+ * Laufzustand für die Karten Kontextfenster und Speicherbild (docs/codex-collab/polystrata-agent-karten.md).
+ * Erst /health (ohne Schlüssel, prüft `service === "strata"`), dann /v1/status. NIE /status.
+ */
+async function readLiveStatus(port: number): Promise<PolystrataLiveStatus> {
+  const health = healthFromResponse(await getLocal(port, '/health'))
+  let status = null
+  if (health?.isStrata && !health.apiKey) {
+    const res = await getLocal(port, '/v1/status')
+    status = res.reached && res.ok ? parsePolystrataStatus(res.json) : null
+  }
+  const smi = needsSmiFallback(health, status) ? await readSmiMemory() : null
+  // Unter Linux zählt os.freemem() den Dateicache als belegt (agy F09) — dort keinen Ersatz.
+  const osRam = process.platform === 'win32' && health?.isStrata
+    ? { usedBytes: os.totalmem() - os.freemem(), totalBytes: os.totalmem() }
+    : null
+  return combinePolystrataStatus({ port, health, status, smi, osRam })
 }
 
 /** Freier Platz dort, wo der Installationsordner liegt bzw. liegen wird. */
@@ -200,6 +282,13 @@ export function registerPolystrataIpc(deps: PolystrataIpcDeps): void {
     } finally {
       installing = false
     }
+  })
+
+  // Laufzustand für Kontextfenster- und Speicherbild-Karte. Der Port kommt aus den Einstellungen
+  // (`ollama.lmStudioPort`) und wird hier streng geprüft; abgefragt wird nur 127.0.0.1.
+  ipcMain.handle('polystrata-status', async (event, port: unknown): Promise<PolystrataLiveStatus | null> => {
+    if (!deps.isTrustedSender(event)) return null
+    return readLiveStatus(safePort(port, POLYSTRATA_DEFAULT_PORT))
   })
 
   // Bereits eingerichtet: nur den Server wieder starten (START-HERE.bat ohne Angaben).
