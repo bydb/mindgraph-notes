@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import { isUpdateCheckDisabledByEnv } from '../shared/updateCheckPolicy'
 
 contextBridge.exposeInMainWorld('electronAPI', {
@@ -80,6 +80,19 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('write-image-from-base64', vaultPath, base64Data, suggestedName, imagesFolder),
   copyFileToVault: (vaultPath: string, sourcePath: string, targetRelDir: string) =>
     ipcRenderer.invoke('copy-file-to-vault', vaultPath, sourcePath, targetRelDir),
+  // Dateien von außen (Finder-Drop): der Pfad kommt NUR aus einem echten File-Objekt
+  // (webUtils.getPathForFile), nie als String aus der Seite — ein selbst gebautes File hat keinen
+  // Pfad. Die *-dropped-*-Kanäle erlauben Quellen außerhalb des Vaults (Security-Audit 03.12.2026).
+  copyDroppedFileToVault: (vaultPath: string, file: File, targetRelDir: string) => {
+    const sourcePath = file instanceof File ? webUtils.getPathForFile(file) : ''
+    if (!sourcePath) return Promise.resolve({ success: false, error: 'Keine Datei aus einem Drop' })
+    return ipcRenderer.invoke('copy-dropped-file-to-vault', vaultPath, sourcePath, targetRelDir)
+  },
+  copyDroppedImageToAttachments: (vaultPath: string, file: File, imagesFolder?: string) => {
+    const sourcePath = file instanceof File ? webUtils.getPathForFile(file) : ''
+    if (!sourcePath) return Promise.resolve({ success: false, error: 'Keine Datei aus einem Drop' })
+    return ipcRenderer.invoke('copy-dropped-image-to-attachments', vaultPath, sourcePath, imagesFolder)
+  },
   readImageAsDataUrl: (imagePath: string) =>
     ipcRenderer.invoke('read-image-as-data-url', imagePath),
   findImageInVault: (vaultPath: string, imageName: string) =>

@@ -16,7 +16,6 @@ import { getNoteKind, getNoteKindFromText, NOTE_KINDS, setNoteKindInContent, cle
 import { isBrainNote } from '../../utils/brainNote'
 import { BrainIcon } from '../BrainIcon'
 import { writeClipboardText } from '../../utils/clipboard'
-import { getFilePathsFromDataTransfer } from '../../utils/imageUtils'
 import { isTaskFolderExcluded } from '../../../shared/taskFolderFilter'
 
 /**
@@ -1326,16 +1325,18 @@ const FileItem: React.FC<FileItemProps> = ({
     // 1) External drop from Finder/Desktop: copy file(s) into this folder.
     // Ein interner Zug aus dem Dateibaum wird nie als Finder-Drop behandelt (Codex F05).
     const isInternal = e.dataTransfer.types.includes(VAULT_FILES_DRAG_TYPE)
-    const externalPaths = isInternal ? [] : getFilePathsFromDataTransfer(e.dataTransfer)
-    if (externalPaths.length > 0) {
+    // Echte File-Objekte statt Pfad-Strings: main nimmt Quellen von außen nur noch über den
+    // Preload an, der den Pfad selbst aus dem File liest (Security-Audit 03.12.2026).
+    const externalFiles = isInternal ? [] : Array.from(e.dataTransfer.files)
+    if (externalFiles.length > 0) {
       let copied = 0
-      for (const src of externalPaths) {
+      for (const file of externalFiles) {
         try {
-          const result = await window.electronAPI.copyFileToVault(vaultPath, src, entry.path)
+          const result = await window.electronAPI.copyDroppedFileToVault(vaultPath, file, entry.path)
           if (result.success) copied++
-          else console.warn('[FileTree] External copy failed:', src, result.error)
+          else console.warn('[FileTree] External copy failed:', file.name, result.error)
         } catch (err) {
-          console.error('[FileTree] External copy error:', src, err)
+          console.error('[FileTree] External copy error:', file.name, err)
         }
       }
       if (copied > 0) {

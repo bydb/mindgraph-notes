@@ -245,6 +245,8 @@ Oder: `/release` Command verwenden.
   - Neue Vaults erstellen: nach `mkdir` `await addApprovedRoot(targetPath)`.
 - **Wichtige Regression-Falle** (v0.5.35): `assertApprovedVault` akzeptiert **nur** Vault-Roots. Für beliebige Tiefen innerhalb des Vaults `assertSafePath` nutzen.
 - Vault-Roots können nicht via `delete-directory`/`delete-files` gelöscht werden.
+- **`validatePath` prüft seit 03.12.2026 auch nach Symlink-Auflösung** (`resolveInsideBase`, `main/safePath.ts`): ein Ordner-Symlink im Vault, der nach außen zeigt, wird abgewiesen. Vorher lasen/schrieben/löschten Handler, die das lexische Ergebnis direkt an `fs` gaben, außerhalb (Security-Audit, real nachgestellt).
+- **Dateien von außerhalb des Vaults** (Finder-Drop) nur über `copyDroppedFileToVault`/`copyDroppedImageToAttachments`: der Preload liest den Pfad per `webUtils.getPathForFile` aus einem echten `File`. String-Quellpfade aus dem Renderer müssen im Vault liegen (`main/vaultImport/ipc.ts`). Nie wieder einen Handler bauen, der einen beliebigen Quellpfad vom Renderer annimmt.
 
 ## Website (docs/index.html)
 

@@ -36,13 +36,15 @@ async function handleDrop(
 
   const imagesFolder = config.getImagesFolder?.() || '.attachments'
 
-  // Try to get a file path first (drag from Finder)
-  const filePath = getFilePathFromDataTransfer(dt)
-  if (filePath && isImageFile(filePath)) {
+  // Echtes File-Objekt aus dem Finder-Drop zuerst: der Preload liest den Pfad selbst
+  // (webUtils.getPathForFile). Pfad-Strings aus dataTransfer nimmt main für Quellen von außen
+  // nicht mehr an (Security-Audit 03.12.2026). Ohne Pfad (z. B. Browser-Bild) → Base64 unten.
+  const droppedImage = Array.from(dt.files).find(f => isImageFile(f.name))
+  if (droppedImage) {
     try {
-      const result = await window.electronAPI.copyImageToAttachments(
+      const result = await window.electronAPI.copyDroppedImageToAttachments(
         config.vaultPath,
-        filePath,
+        droppedImage,
         imagesFolder
       )
 
@@ -56,12 +58,11 @@ async function handleDrop(
         config.onImageInserted?.(generateImageMarkdown(linkTarget))
         return true
       } else {
-        console.error('[ImageHandling] Copy failed:', result.error)
+        console.warn('[ImageHandling] Copy by path failed, falling back to Base64:', result.error)
       }
     } catch (error) {
-      console.error('[ImageHandling] Drop error:', error)
+      console.warn('[ImageHandling] Drop by path error, falling back to Base64:', error)
     }
-    return false
   }
 
   // Try to get an image file from the DataTransfer

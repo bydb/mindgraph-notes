@@ -842,7 +842,22 @@ export interface ElectronAPI {
     relativePath?: string;
     error?: string;
   }>;
+  /** Quelle muss in einem freigegebenen Vault liegen. Dateien von außen: copyDroppedFileToVault. */
   copyFileToVault: (vaultPath: string, sourcePath: string, targetRelDir: string) => Promise<{
+    success: boolean;
+    fileName?: string;
+    relativePath?: string;
+    error?: string;
+  }>;
+  /** Datei aus einem OS-Drop (echtes File-Objekt aus dataTransfer.files) in den Vault kopieren. */
+  copyDroppedFileToVault: (vaultPath: string, file: File, targetRelDir: string) => Promise<{
+    success: boolean;
+    fileName?: string;
+    relativePath?: string;
+    error?: string;
+  }>;
+  /** Bild aus einem OS-Drop (echtes File-Objekt) in den Bilderordner kopieren. */
+  copyDroppedImageToAttachments: (vaultPath: string, file: File, imagesFolder?: string) => Promise<{
     success: boolean;
     fileName?: string;
     relativePath?: string;

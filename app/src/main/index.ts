@@ -202,7 +202,7 @@ import { wrapIpcWithOllamaActivity, withOllamaActivity } from './rag/ollamaActiv
 import { resolveLocalModel, describeLocalModelError } from './rag/localModel'
 import type { VaultQueryFilters } from '../shared/rag/vaultIndex'
 import { analyzeCitations } from '../shared/rag/citations'
-import { canonicalizeAllowingMissing } from './safePath'
+import { canonicalizeAllowingMissing, resolveInsideBase } from './safePath'
 import { buildVaultPrompt } from './rag/vaultPrompt'
 import { createHostFactory, type HostServices } from './plugins/host'
 import * as nativeServices from './plugins/nativeServices'
@@ -1271,14 +1271,11 @@ async function saveUISettings(settings: Record<string, unknown>): Promise<boolea
   }
 }
 
-// Sicherheits-Helper: Stellt sicher, dass ein Pfad innerhalb des Vault bleibt
+// Sicherheits-Helper: Stellt sicher, dass ein Pfad innerhalb des Vault bleibt — lexisch UND
+// nach Auflösen von Symlinks (resolveInsideBase, main/safePath.ts). Vorher nur lexisch: ein
+// Ordner-Symlink im Vault führte Lesen/Schreiben/Löschen nach außen (Security-Audit 03.12.2026).
 function validatePath(basePath: string, requestedPath: string): string {
-  const resolved = path.resolve(basePath, requestedPath)
-  const relative = path.relative(basePath, resolved)
-  if (relative.startsWith('..') || path.isAbsolute(relative)) {
-    throw new Error('Path traversal detected')
-  }
-  return resolved
+  return resolveInsideBase(basePath, requestedPath)
 }
 
 // =====================================================================
@@ -3110,7 +3107,7 @@ ipcMain.handle('create-empty-vault', async (_event, targetPath: string) => {
 
 // ============ IMAGE HANDLING ============
 // Datei-/Bildübernahme in den Vault — ausgelagert nach main/vaultImport/ipc.ts
-registerVaultImportIpc({ assertApprovedVault, validatePath })
+registerVaultImportIpc({ assertApprovedVault, validatePath, assertSafePath, isTrustedSender })
 
 // Read image as Data URL for preview
 ipcMain.handle('read-image-as-data-url', async (_event, imagePath: string) => {

@@ -63,7 +63,7 @@ import {
   parseAnnotationAnchors,
   applyStoredHighlights
 } from '../../utils/annotations'
-import { isImageFile, findImageInVault, getFilePathsFromDataTransfer, extractImageFromDataTransfer, fileToBase64 } from '../../utils/imageUtils'
+import { isImageFile, findImageInVault, extractImageFromDataTransfer, fileToBase64 } from '../../utils/imageUtils'
 import { highlightCode } from '../../utils/highlightSetup'
 import { renderedCodeBlockRule } from '../../utils/wysiwygCodeBlockRule'
 import { noteEmbedRule, renderNoteEmbedHtml } from '../../utils/wysiwygNoteEmbedRule'
@@ -3353,26 +3353,25 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ noteId, isSecond
       const dropRange: Range | null = (document as DocCaret).caretRangeFromPoint?.(e.clientX, e.clientY) ?? null
       const imagesFolder = useUIStore.getState().imagesFolder || '.attachments'
 
-      // Strategie 1: file://-Pfade aus dataTransfer (klappt bei manchen Drag-Quellen,
-      // bei Finder-Drops in Electron 40 oft leer).
-      const paths = getFilePathsFromDataTransfer(dt)
-      const directImgPath = paths.find(p => isImageFile(p))
+      // Strategie 1: echtes File-Objekt aus dem Finder-Drop — der Preload liest den Pfad selbst
+      // (webUtils.getPathForFile); Pfad-Strings aus dataTransfer nimmt main für Quellen von außen
+      // nicht mehr an (Security-Audit 03.12.2026).
+      const droppedImage = Array.from(dt.files).find(f => isImageFile(f.name))
 
       let relPath: string | null = null
       let fileName: string | null = null
 
       try {
-        if (directImgPath) {
-          const result = await window.electronAPI.copyImageToAttachments(vaultPath, directImgPath, imagesFolder)
-          if (!result.success) {
-            console.error('[PreviewDrop] Copy by path failed:', result.error)
-            return
-          }
-          relPath = result.relativePath || null
-          fileName = result.fileName || null
+        const byPath = droppedImage
+          ? await window.electronAPI.copyDroppedImageToAttachments(vaultPath, droppedImage, imagesFolder)
+          : null
+        if (byPath?.success) {
+          relPath = byPath.relativePath || null
+          fileName = byPath.fileName || null
         } else {
+          if (byPath) console.warn('[PreviewDrop] Copy by path failed, falling back to Base64:', byPath.error)
           // Strategie 2: File-Objekt aus dataTransfer.files → Base64 → main writes it.
-          // Das ist der Pfad, der auch im CodeMirror-Modus für Finder-Drops greift.
+          // Greift, wenn das File keinen Pfad hat (z. B. Bild aus dem Browser gezogen).
           const imageFile = await extractImageFromDataTransfer(dt)
           if (!imageFile) {
             console.log('[PreviewDrop] No image file in dataTransfer')
