@@ -2,6 +2,18 @@
 
 Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert.
 
+## [1.4.18] - 2026-12-03
+
+**Unter Windows mit NVIDIA-Grafikkarte können Sie jetzt PolyStrata als weitere lokale KI-Laufzeit nutzen, geführt eingerichtet aus den Einstellungen.** PolyStrata hält bei Mixture-of-Experts-Modellen die meistgenutzten Teile auf der Grafikkarte; so laufen Modelle wie Inkling 2 Mini auch auf Karten mit 16 GB Grafikspeicher. Unter Agent-Fähigkeiten zeigt die App dazu, mit welchem Kontextfenster PolyStrata arbeitet und wie voll Grafik- und Arbeitsspeicher sind.
+
+### Hintergrund
+
+- **Auslöser:** Auf Windows-Rechnern mit 16 GB Grafikspeicher und wenig Arbeitsspeicher passten größere lokale Modelle in Ollama nicht ganz auf die Karte und wurden entsprechend langsam.
+- **Einrichtung:** Unter Einstellungen → KI prüft die App zuerst Grafikkarte, Arbeitsspeicher und freien Plattenplatz. Danach lädt sie einen fest benannten PolyStrata-Stand und startet dessen Setup in einem sichtbaren Fenster. Die Modelldateien (12 GB und mehr) landen im Benutzerordner unter „PolyStrata“, wo man sie wiederfindet und löschen kann. Wer PolyStrata schon selbst betreibt, verbindet es über den LM-Studio-Weg mit Port 8080.
+- **Kontextfenster und Speicherbild:** Beide Karten waren mit PolyStrata bisher ausgeblendet, weil sie über Ollama messen. Jetzt lesen sie PolyStratas eigene Angaben. Das Fenster legt PolyStrata beim Start fest, deshalb gibt es keinen Regler. Ist es kleiner, als der Agent annimmt, warnt die Karte. Antwortet auf dem Port ein anderes Programm, sagt die Karte das, statt es für PolyStrata zu halten.
+- **Grenzen:** Die geführte Einrichtung gibt es nur unter Windows mit NVIDIA-Karte. PolyStrata bedient ein Modell je Server und hat keine Einbettungen. Mail-Analyse, Projektstatus, Vault-Chat, Smart Connections und das Tagesgedächtnis laufen weiter über Ollama. An einigen Stellen, etwa in Fehlermeldungen, steht für diesen Weg noch „LM Studio“.
+- **Mac mit Intel-Prozessor:** Automatische Updates wurden dort bisher nicht gefunden, weil die Update-Liste nur die Dateien für Apple-Prozessoren enthielt. Ab dieser Version stehen beide Fassungen darin.
+
 ## [1.4.17] - 2026-12-01
 
 **Dieses Update schließt unter Windows eine Sicherheitslücke beim Start externer Werkzeuge.** Wer den Agenten mit externen Werkzeugen verbindet, sollte es zügig installieren. Auf dem Mac und unter Linux ändert sich nichts Sichtbares.
