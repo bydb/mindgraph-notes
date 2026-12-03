@@ -18,7 +18,8 @@ import {
   referencedInlineIds,
   removeInlineToken
 } from '../../../shared/emailInlineImages'
-import { checkSignoff } from '../../../shared/emailSignoff'
+import { checkSignoff, swapSenderName } from '../../../shared/emailSignoff'
+import { canReplyAll, collectOwnAddresses, currentReplyMode, switchReplyRecipients, type ReplyMode } from '../../../shared/emailReply'
 import {
   hasOpenRecipientGroup,
   looksLikeRecipientList,
@@ -39,7 +40,7 @@ const UNCERTAIN_DRAFTS = new Set<string>()
 
 export const ComposeView: React.FC = () => {
   const { t } = useTranslation()
-  const { composeState, setComposeState, sendEmail, isSending, closeCompose, discardDraft, draftSaveError } = useEmailStore()
+  const { composeState, setComposeState, sendEmail, isSending, closeCompose, discardDraft, draftSaveError, emails } = useEmailStore()
   const { email: emailSettings, languageTool: ltSettings } = useUIStore()
   const { vaultPath } = useNotesStore()
   const { searchContacts } = useContactStore()
@@ -251,6 +252,20 @@ export const ComposeView: React.FC = () => {
   // Bilder im Text erscheinen in der Anhangsleiste nur, solange ihr Platzhalter im Text steht.
   const inlineIdsInBody = new Set(referencedInlineIds(composeState.body))
   const shownAttachments = (composeState.attachments || []).filter(a => !a.inlineId || inlineIdsInBody.has(a.inlineId))
+
+  // Antwortentwurf: zwischen „Absender“ und „Alle“ umschalten, ohne den Text anzufassen.
+  // Die Originalmail kommt über inReplyTo (setzen nur Antworten, nie Weiterleiten/Neu).
+  const replySource = composeState.inReplyTo ? emails.find(e => e.id === composeState.inReplyTo) : undefined
+  const ownAddresses = collectOwnAddresses(emailSettings.accounts)
+  const showReplyMode = !!replySource && canReplyAll(replySource, ownAddresses)
+  const replyMode: ReplyMode = composeState.replyMode
+    ?? (replySource ? currentReplyMode(composeState, replySource, ownAddresses) : 'reply')
+  const switchReplyMode = (mode: ReplyMode) => {
+    const current = useEmailStore.getState().composeState
+    if (!current || !replySource || mode === replyMode) return
+    const { to, cc, added } = switchReplyRecipients(current, replySource, ownAddresses, mode, current.replyAllAdded)
+    setComposeState({ ...current, to, cc: cc.length > 0 ? cc : undefined, replyMode: mode, replyAllAdded: added })
+  }
 
   const recipientsOf = (field: RecipientField): Recipient[] =>
     field === 'to' ? composeState.to : (composeState[field] || [])
@@ -591,7 +606,12 @@ export const ComposeView: React.FC = () => {
           <label>Von:</label>
           <select
             value={composeState.accountId}
-            onChange={e => setComposeState({ ...composeState, accountId: e.target.value })}
+            onChange={e => {
+              // Kontowechsel: der Name des alten Kontos unter der Mail wird mitgezogen.
+              const oldName = emailSettings.accounts.find(a => a.id === composeState.accountId)?.name
+              const newName = emailSettings.accounts.find(a => a.id === e.target.value)?.name
+              setComposeState({ ...composeState, accountId: e.target.value, body: swapSenderName(composeState.body, oldName, newName) })
+            }}
           >
             {emailSettings.accounts.map(acc => (
               <option key={acc.id} value={acc.id}>{acc.name || acc.user}</option>
@@ -624,6 +644,26 @@ export const ComposeView: React.FC = () => {
           {t('inbox.compose.forwardFailed')
             .replace('{names}', (composeState.forwardAttachments.skipped || []).join(', ') || '?')
             .replace('{error}', composeState.forwardAttachments.error || '')}
+        </div>
+      )}
+
+      {showReplyMode && (
+        <div className="inbox-compose-row">
+          <label>{t('inbox.compose.replyMode')}:</label>
+          <div className="inbox-compose-replymode" role="radiogroup" aria-label={t('inbox.compose.replyMode')}>
+            {(['reply', 'all'] as const).map(mode => (
+              <button
+                key={mode}
+                type="button"
+                role="radio"
+                aria-checked={replyMode === mode}
+                className={replyMode === mode ? 'is-active' : undefined}
+                onClick={() => switchReplyMode(mode)}
+              >
+                {t(`inbox.compose.replyMode.${mode}`)}
+              </button>
+            ))}
+          </div>
         </div>
       )}
 

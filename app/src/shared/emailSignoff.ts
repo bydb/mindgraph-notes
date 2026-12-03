@@ -51,10 +51,9 @@ function tokens(text: string): string[] {
     .filter(tok => tok.length >= 2)
 }
 
-/** Zeilen des eigenen Textes: alles vor Signatur-Trenner, Zitat oder Weiterleitungskopf. */
-function ownLines(body: string): string[] {
-  const lines = body.replace(/\r\n?/g, '\n').split('\n')
-  const end = lines.findIndex(line => {
+/** Index der ersten Zeile hinter dem eigenen Text (Signatur-Trenner, Zitat, Weiterleitungskopf), -1 wenn keine. */
+function ownTextEnd(lines: string[]): number {
+  return lines.findIndex(line => {
     const trimmed = line.trim()
     return trimmed === '--'
       || trimmed.startsWith('>')
@@ -63,6 +62,12 @@ function ownLines(body: string): string[] {
       || /^Am .+ schrieb .+:$/.test(trimmed)
       || /^On .+ wrote:$/.test(trimmed)
   })
+}
+
+/** Zeilen des eigenen Textes: alles vor Signatur-Trenner, Zitat oder Weiterleitungskopf. */
+function ownLines(body: string): string[] {
+  const lines = body.replace(/\r\n?/g, '\n').split('\n')
+  const end = ownTextEnd(lines)
   return end === -1 ? lines : lines.slice(0, end)
 }
 
@@ -121,15 +126,30 @@ export function checkSignoff(body: string, senderName: string | undefined | null
   return { status: belongsToSender(found, sender) ? 'ok' : 'foreign', found }
 }
 
+export interface EnforceSignoffOptions {
+  /** Namen aus der beantworteten Mail (Absender, Empfänger, Reply-To). Steht ohne
+   *  Grußformel einer davon als Schlusszeile da, wird er durch den Absendernamen
+   *  ersetzt (Codex F05). Nur diese Namen — „Bis morgen“ sieht für die Erkennung
+   *  genauso aus wie ein Name und darf nie überschrieben werden. */
+  foreignNames?: string[]
+  /** Die Signatur, die unter den Text kommt. Enthält sie den Absendernamen schon,
+   *  wird er ohne Grußformel nicht noch einmal ergänzt (Codex F08). */
+  signature?: string
+}
+
 /**
  * Setzt den Namen des Absenders unter die Grußformel: ersetzt einen fremden Namen,
- * ergänzt einen fehlenden. Ohne Grußformel oder ohne Absendernamen bleibt der Text, wie er ist.
+ * ergänzt einen fehlenden. Ohne erkennbare Grußformel steht der Name als letzte Zeile
+ * des eigenen Textes (vor Signatur und Zitat) — eine KI-Antwort geht nie ohne den
+ * Namen des Absenders hinaus (Nutzerentscheidung 03.12.2026), es sei denn, die
+ * Signatur trägt ihn schon. Ohne Absendernamen bleibt der Text, wie er ist.
  */
-export function enforceSignoff(body: string, senderName: string | undefined | null): string {
+export function enforceSignoff(body: string, senderName: string | undefined | null, options: EnforceSignoffOptions = {}): string {
   const sender = (senderName ?? '').trim()
   if (!sender) return body
   const check = checkSignoff(body, sender)
-  if (check.status === 'ok' || check.status === 'none') return body
+  if (check.status === 'ok') return body
+  if (check.status === 'none') return closeWithoutGreeting(body, sender, options)
   const normalized = body.replace(/\r\n?/g, '\n')
   const located = locate(normalized)
   if (!located) return body
@@ -140,4 +160,66 @@ export function enforceSignoff(body: string, senderName: string | undefined | nu
     all.splice(located.greeting + 1, 0, sender)
   }
   return all.join('\n')
+}
+
+/** Steht der Name (alle Wörter) schon im Text? Groß/Klein egal. */
+function containsName(text: string, name: string): boolean {
+  const own = tokens(name)
+  if (own.length === 0) return false
+  const found = new Set(tokens(text))
+  return own.every(tok => found.has(tok))
+}
+
+/** Ist die Zeile einer der Namen aus der Mail? Alle Wörter der Zeile müssen zu diesem Namen gehören. */
+function isForeignName(line: string, foreignNames: string[], sender: string): boolean {
+  if (!looksLikeName(line) || belongsToSender(line, sender)) return false
+  const found = tokens(line).filter(tok => !FILLERS.has(tok))
+  if (found.length === 0) return false
+  return foreignNames.some(name => {
+    const toks = tokens(name)
+    return toks.length > 0 && found.every(tok => toks.includes(tok))
+  })
+}
+
+/** Ohne Grußformel: fremden Namen aus der Mail am Ende ersetzen bzw. entfernen,
+ *  sonst den Absendernamen als letzte eigene Zeile anhängen (vor Signatur/Zitat). */
+function closeWithoutGreeting(body: string, sender: string, options: EnforceSignoffOptions): string {
+  const all = body.replace(/\r\n?/g, '\n').split('\n')
+  const endIdx = ownTextEnd(all)
+  const own = endIdx === -1 ? all : all.slice(0, endIdx)
+  const rest = endIdx === -1 ? [] : all.slice(endIdx)
+  while (own.length > 0 && !own[own.length - 1].trim()) own.pop()
+  const signatureHasName = !!options.signature && containsName(options.signature, sender)
+  const lastLine = own[own.length - 1]?.trim() ?? ''
+  if (lastLine && looksLikeName(lastLine) && belongsToSender(lastLine, sender)) return body
+  if (lastLine && isForeignName(lastLine, options.foreignNames || [], sender)) {
+    own.pop()
+    while (own.length > 0 && !own[own.length - 1].trim()) own.pop()
+  } else if (signatureHasName) {
+    return body
+  }
+  const ownText = signatureHasName ? own : (own.length > 0 ? [...own, '', sender] : [sender])
+  if (rest.length === 0) return ownText.join('\n')
+  return [...ownText, '', ...rest].join('\n')
+}
+
+/**
+ * Kontowechsel im Schreibfenster: steht im eigenen Text eine Zeile, die genau der
+ * alte Absendername ist (unter der Grußformel oder als Schlusszeile), wird sie
+ * durch den neuen ersetzt (Codex F06). Alles andere bleibt unberührt.
+ */
+export function swapSenderName(body: string, oldName: string | undefined | null, newName: string | undefined | null): string {
+  const from = (oldName ?? '').trim()
+  const to = (newName ?? '').trim()
+  if (!from || !to || from === to) return body
+  const all = body.replace(/\r\n?/g, '\n').split('\n')
+  const endIdx = ownTextEnd(all)
+  const ownEnd = endIdx === -1 ? all.length : endIdx
+  for (let i = ownEnd - 1; i >= 0; i--) {
+    if (!all[i].trim()) continue
+    if (all[i].trim() === from) { all[i] = all[i].replace(from, to); return all.join('\n') }
+    // Nur die letzten Zeilen des eigenen Textes zählen (Grußformel + Name).
+    if (ownEnd - i > MAX_LINES_AFTER_GREETING + 2) break
+  }
+  return body
 }

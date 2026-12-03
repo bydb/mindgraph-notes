@@ -9,6 +9,7 @@ import { sanitizeHtml } from '../../utils/sanitize'
 import { buildEmailContext, fetchCalendarEvents, loadMissingNoteContents, LEAN_EMAIL_CONTEXT } from '../../utils/emailContextBuilder'
 import { cloudRoutesForFeature, cloudProviderForSentinel, type CloudProviderId } from '../../../shared/llmBackend'
 import { assessLocalRunRisk } from '../../../shared/localRunRisk'
+import { canReplyAll, collectOwnAddresses } from '../../../shared/emailReply'
 import { ModelPicker } from '../Shared/ModelPicker'
 import { Toggle } from '../Settings/SettingsUI'
 import type { CalendarEvent } from '../../../shared/types'
@@ -22,9 +23,10 @@ export const EmailAIChatView: React.FC = () => {
     emails,
     addAiChatMessage,
     setAiChatLoading,
-    startReply
+    startReply,
+    startReplyAll
   } = useEmailStore()
-  const { ollama } = useUIStore()
+  const { ollama, email: emailSettings } = useUIStore()
   const totalRamGb = useUIStore(s => s.systemTotalRamGb)
   const { notes } = useNotesStore()
   const { getContactByEmail } = useContactStore()
@@ -156,6 +158,13 @@ export const EmailAIChatView: React.FC = () => {
     startReply(chatEmail, content)
   }, [chatEmail, startReply])
 
+  // „An alle“: gleiche Empfänger wie „Allen antworten“ in der Detailansicht.
+  const handleUseDraftAll = useCallback((content: string) => {
+    if (!chatEmail) return
+    startReplyAll(chatEmail, content)
+  }, [chatEmail, startReplyAll])
+  const offerReplyAll = !!chatEmail && canReplyAll(chatEmail, collectOwnAddresses(emailSettings.accounts))
+
   const renderMarkdown = (text: string) => {
     return sanitizeHtml(
       text
@@ -279,17 +288,33 @@ export const EmailAIChatView: React.FC = () => {
               dangerouslySetInnerHTML={{ __html: renderMarkdown(msg.content) }}
             />
             {msg.role === 'assistant' && (
-              <button
-                className="inbox-aichat-use-draft"
-                onClick={() => handleUseDraft(msg.content)}
-                title={t('inbox.aiChat.useDraft')}
-              >
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                  <polyline points="9 17 4 12 9 7" />
-                  <path d="M20 18v-2a4 4 0 0 0-4-4H4" />
-                </svg>
-                {t('inbox.aiChat.useDraft')}
-              </button>
+              <div className="inbox-aichat-draft-actions">
+                <button
+                  className="inbox-aichat-use-draft"
+                  onClick={() => handleUseDraft(msg.content)}
+                  title={t('inbox.aiChat.useDraft')}
+                >
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <polyline points="9 17 4 12 9 7" />
+                    <path d="M20 18v-2a4 4 0 0 0-4-4H4" />
+                  </svg>
+                  {t('inbox.aiChat.useDraft')}
+                </button>
+                {offerReplyAll && (
+                  <button
+                    className="inbox-aichat-use-draft"
+                    onClick={() => handleUseDraftAll(msg.content)}
+                    title={t('inbox.aiChat.useDraftAll.tooltip')}
+                  >
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <polyline points="7 17 2 12 7 7" />
+                      <polyline points="12 17 7 12 12 7" />
+                      <path d="M22 18v-2a4 4 0 0 0-4-4H7" />
+                    </svg>
+                    {t('inbox.aiChat.useDraftAll')}
+                  </button>
+                )}
+              </div>
             )}
           </div>
         ))}

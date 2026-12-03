@@ -12320,6 +12320,31 @@ details.callout[open] > summary.callout-title .callout-fold-indicator::after {
 .inbox-missing-banner-text strong { font-size: 11.5px; color: var(--text-primary); }
 .inbox-missing-banner-text span { font-size: 11px; line-height: 1.45; color: var(--text-secondary); }
 /* Reply-To-Umleitung im Compose-Fenster: die Antwort geht nicht an den Absender. */
+.inbox-compose-replymode {
+  display: inline-flex;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.inbox-compose-replymode button {
+  padding: 3px 12px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.inbox-compose-replymode button + button {
+  border-left: 1px solid var(--border-color);
+}
+
+.inbox-compose-replymode button.is-active {
+  background: var(--accent-color);
+  color: var(--accent-on);
+}
+
 .inbox-compose-redirect {
   margin: 0 4px 4px;
   padding: 6px 10px;
@@ -14227,6 +14252,12 @@ details.callout[open] > summary.callout-title .callout-fold-indicator::after {
 .inbox-aichat-thinking {
   color: var(--text-muted);
   font-style: italic;
+}
+
+.inbox-aichat-draft-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 
 .inbox-aichat-use-draft {

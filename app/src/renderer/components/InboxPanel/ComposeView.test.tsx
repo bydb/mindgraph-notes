@@ -8,7 +8,8 @@ const state = vi.hoisted(() => ({
   setComposeState: vi.fn(),
   sendEmail: vi.fn().mockResolvedValue({ success: false, error: 'Simulierter Versand' }),
   isSending: false,
-  setCurrentView: vi.fn()
+  setCurrentView: vi.fn(),
+  emails: [] as unknown[]
 }))
 vi.mock('../../stores/emailStore', () => ({ useEmailStore: Object.assign(() => state, { getState: () => state }) }))
 vi.mock('../../stores/uiStore', () => ({ useUIStore: () => ({
@@ -216,4 +217,28 @@ it('liest höchstens 20 abgelegte Dateien und nennt die übrigen', async () => {
   await flush()
   expect(extra.arrayBuffer).not.toHaveBeenCalled()
   expect(stage.mock.calls[0][0]).toHaveLength(20)
+})
+
+it('schaltet eine Antwort zwischen Absender und allen um, ohne den Text anzufassen', async () => {
+  const alice = { name: 'Alice', address: 'alice@example.invalid' }
+  const bob = { name: 'Bob', address: 'bob@example.invalid' }
+  const carol = { name: '', address: 'carol@example.invalid' }
+  const original = { id: 'orig-1', from: alice, to: [bob], cc: [carol] }
+  const saved = { ...state.composeState }
+  state.emails = [original]
+  Object.assign(state.composeState, { to: [alice], inReplyTo: 'orig-1', body: 'KI-Text' })
+  try {
+    await act(async () => root.render(<ComposeView />))
+    const radios = [...container.querySelectorAll<HTMLButtonElement>('[role="radio"]')]
+    expect(radios.map(r => r.textContent)).toEqual(['inbox.compose.replyMode.reply', 'inbox.compose.replyMode.all'])
+    expect(radios[0].getAttribute('aria-checked')).toBe('true')
+    await act(async () => radios[1].click())
+    const next = state.setComposeState.mock.calls[0][0]
+    expect(next.to.map((r: { address: string }) => r.address)).toEqual(['alice@example.invalid', 'bob@example.invalid'])
+    expect(next.cc.map((r: { address: string }) => r.address)).toEqual(['carol@example.invalid'])
+    expect(next.body).toBe('KI-Text')
+  } finally {
+    state.emails = []
+    state.composeState = saved
+  }
 })

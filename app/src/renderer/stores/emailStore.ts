@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import type { EmailMessage, EmailFilter, EmailFetchResult, EmailFolder, ComposeEmail, EmailSendResult, ComposeAttachment } from '../../shared/types'
 import { isSentMail } from '../../shared/emailRelevance'
-import { collectOwnAddresses, collectReplyAllRecipients, resolveReplyAccountId, resolveReplyTarget } from '../../shared/emailReply'
+import { collectOwnAddresses, collectReplyAllRecipients, replyAllAddedAddresses, resolveReplyAccountId, resolveReplyTarget } from '../../shared/emailReply'
 import { emailMatchesQuery } from '../../shared/emailSearch'
 import { inlineTokensToPlainText, sendableAttachments, splitInlineAttachments } from '../../shared/emailInlineImages'
 import { loadDrafts, saveDraft, removeDraft, draftHasContent, newDraftId, type EmailDraft } from '../utils/emailDrafts'
@@ -127,11 +127,11 @@ interface EmailState {
   sendEmail: (vaultPath: string) => Promise<EmailSendResult>
   clearLastSendResult: () => void
   clearFetchErrors: () => void
-  /** `bodyOverride`: fertiger Antworttext (z.B. aus dem KI-Chat) statt Zitat
+  /** `bodyOverride`: fertiger Antworttext (z.B. aus dem KI-Chat) über dem Zitat
    *  des Originals — Konto, Empfänger, Reply-To und Thread-Header laufen über
-   *  denselben Weg wie eine normale Antwort. */
+   *  denselben Weg wie eine normale Antwort. Das Zitat steht immer darunter. */
   startReply: (email: EmailMessage, bodyOverride?: string) => void
-  startReplyAll: (email: EmailMessage) => void
+  startReplyAll: (email: EmailMessage, bodyOverride?: string) => void
   startForward: (email: EmailMessage) => void
   startNewEmail: () => void
   /** Compose schließen: angefasster Entwurf bleibt gesichert, unangefasster
@@ -174,9 +174,16 @@ function buildReplyDraft(email: EmailMessage, bodyOverride?: string): Omit<Compo
     subject: email.subject.startsWith('Re:') ? email.subject : `Re: ${email.subject}`,
     // KI-Entwurf: Unter der Grußformel steht der Name des Absenderkontos, nie ein Name
     // aus dem Kontext (27.11.2026). Das Modell wird hier nicht beim Wort genommen.
-    body: bodyOverride !== undefined
-      ? enforceSignoff(bodyOverride, emailSettings.accounts.find(a => a.id === accountId)?.name) + sig
-      : sig + quotedHeader + quotedBody,
+    // Das Zitat steht IMMER darunter, auch unter einem KI-Entwurf. Vorher fiel es
+    // bei „Als Antwort verwenden“ weg — der Empfänger sah den Verlauf nicht mehr (03.12.2026).
+    body: (bodyOverride !== undefined
+      ? enforceSignoff(bodyOverride, emailSettings.accounts.find(a => a.id === accountId)?.name, {
+          // Fremde Namen stammen aus der Mail selbst — nur diese werden am Ende ersetzt.
+          foreignNames: [email.from, ...(email.replyTo || []), ...(email.to || []), ...(email.cc || [])]
+            .map(r => (r?.name || '').trim()).filter(Boolean),
+          signature: emailSettings.signature
+        }) + sig
+      : sig) + quotedHeader + quotedBody,
     inReplyTo: email.id,
     references: email.id,
     accountId,
@@ -1097,6 +1104,7 @@ export const useEmailStore = create<EmailState>()((set, get) => ({
       composeState: {
         ...buildReplyDraft(email, bodyOverride),
         to: resolveReplyTarget(email).to.map(r => ({ name: r.name, address: r.address })),
+        replyMode: 'reply',
         draftId: newDraftId(),
         // Ein KI-Entwurf ist bereits Inhalt, der verloren gehen könnte.
         pristine: bodyOverride === undefined
@@ -1105,17 +1113,20 @@ export const useEmailStore = create<EmailState>()((set, get) => ({
     })
   },
 
-  startReplyAll: (email: EmailMessage) => {
+  startReplyAll: (email: EmailMessage, bodyOverride?: string) => {
     retireOpenCompose()
     const { email: emailSettings } = useUIStore.getState()
-    const { to, cc } = collectReplyAllRecipients(email, collectOwnAddresses(emailSettings.accounts))
+    const own = collectOwnAddresses(emailSettings.accounts)
+    const { to, cc } = collectReplyAllRecipients(email, own)
     set({
       composeState: {
-        ...buildReplyDraft(email),
+        ...buildReplyDraft(email, bodyOverride),
         to,
         cc: cc.length > 0 ? cc : undefined,
+        replyMode: 'all',
+        replyAllAdded: replyAllAddedAddresses(email, own),
         draftId: newDraftId(),
-        pristine: true
+        pristine: bodyOverride === undefined
       },
       currentView: 'compose'
     })

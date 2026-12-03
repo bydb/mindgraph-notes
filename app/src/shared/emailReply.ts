@@ -66,3 +66,89 @@ export function collectReplyAllRecipients(
   if (to.length === 0 && cc.length === 0) to.push(primary[0])
   return { to, cc }
 }
+
+export type ReplyMode = 'reply' | 'all'
+
+/** Adressen, die nur bei „Allen antworten“ dazukommen (Reply-All-Menge ohne Antwortziel), lowercase. */
+function replyAllExtras(
+  email: Pick<EmailMessage, 'from' | 'to' | 'cc'> & { replyTo?: Recipient[] },
+  ownAddresses: Set<string>
+): { to: Recipient[]; cc: Recipient[]; extra: Set<string> } {
+  const all = collectReplyAllRecipients(email, ownAddresses)
+  const primary = new Set(resolveReplyTarget(email).to.map(r => (r.address || '').trim().toLowerCase()))
+  const extra = new Set(
+    [...all.to, ...all.cc].map(r => r.address.trim().toLowerCase()).filter(a => !primary.has(a))
+  )
+  return { ...all, extra }
+}
+
+/** Gibt es bei dieser Mail überhaupt etwas umzuschalten? Gleiche Regel wie der
+ *  „Allen antworten“-Knopf in der Detailansicht: mehr als nur das Antwortziel. */
+export function canReplyAll(
+  email: Pick<EmailMessage, 'from' | 'to' | 'cc'> & { replyTo?: Recipient[] },
+  ownAddresses: Set<string>
+): boolean {
+  const { to, cc } = collectReplyAllRecipients(email, ownAddresses)
+  return to.length + cc.length > 1
+}
+
+/** Aktueller Modus eines Antwortentwurfs: „all“, sobald alle zusätzlichen
+ *  Reply-All-Empfänger in An oder CC stehen. */
+export function currentReplyMode(
+  recipients: { to: Recipient[]; cc?: Recipient[] },
+  email: Pick<EmailMessage, 'from' | 'to' | 'cc'> & { replyTo?: Recipient[] },
+  ownAddresses: Set<string>
+): ReplyMode {
+  const { extra } = replyAllExtras(email, ownAddresses)
+  if (extra.size === 0) return 'reply'
+  const present = new Set([...recipients.to, ...(recipients.cc || [])].map(r => (r.address || '').trim().toLowerCase()))
+  for (const a of extra) if (!present.has(a)) return 'reply'
+  return 'all'
+}
+
+/** Empfänger eines Antwortentwurfs zwischen „Antworten“ und „Allen antworten“
+ *  umschalten. Der Text wird nicht angefasst.
+ *
+ *  `added` = Adressen (lowercase), die „Alle“ selbst eingefügt hat. „Absender“
+ *  entfernt NUR diese — eine von Hand eingetragene Adresse bleibt stehen, auch
+ *  wenn sie zufällig auch in der Originalmail stand (Codex F01). Fehlt `added`
+ *  (Entwurf aus der Zeit vor dem Feld), gelten alle Reply-All-Zusätze als
+ *  eingefügt. „Absender“ stellt außerdem das Antwortziel (Reply-To bzw.
+ *  Absender) wieder her, falls es inzwischen gelöscht wurde (Codex F02). */
+export function switchReplyRecipients(
+  recipients: { to: Recipient[]; cc?: Recipient[] },
+  email: Pick<EmailMessage, 'from' | 'to' | 'cc'> & { replyTo?: Recipient[] },
+  ownAddresses: Set<string>,
+  mode: ReplyMode,
+  added?: string[]
+): { to: Recipient[]; cc: Recipient[]; added: string[] } {
+  const norm = (r: Recipient) => (r.address || '').trim().toLowerCase()
+  const curTo = recipients.to
+  const curCc = recipients.cc || []
+  const { to: allTo, cc: allCc, extra } = replyAllExtras(email, ownAddresses)
+  if (mode === 'reply') {
+    const remove = added ? new Set(added.map(a => a.trim().toLowerCase())) : extra
+    const to = curTo.filter(r => !remove.has(norm(r)))
+    const cc = curCc.filter(r => !remove.has(norm(r)))
+    const present = new Set([...to, ...cc].map(norm))
+    const target = resolveReplyTarget(email).to.filter(r => (r.address || '').trim())
+    const missing = target.filter(r => !present.has(norm(r)))
+    return { to: [...missing, ...to], cc, added: [] }
+  }
+  const present = new Set([...curTo, ...curCc].map(norm))
+  const to = [...curTo]
+  const cc = [...curCc]
+  const newlyAdded = new Set((added || []).map(a => a.trim().toLowerCase()))
+  for (const r of allTo) if (!present.has(norm(r))) { to.push(r); present.add(norm(r)); if (extra.has(norm(r))) newlyAdded.add(norm(r)) }
+  for (const r of allCc) if (!present.has(norm(r))) { cc.push(r); present.add(norm(r)); if (extra.has(norm(r))) newlyAdded.add(norm(r)) }
+  return { to, cc, added: [...newlyAdded] }
+}
+
+/** Adressen, die „Allen antworten“ gegenüber „Antworten“ hinzufügt (lowercase) —
+ *  Startwert für `replyAllAdded` eines frischen Reply-All-Entwurfs. */
+export function replyAllAddedAddresses(
+  email: Pick<EmailMessage, 'from' | 'to' | 'cc'> & { replyTo?: Recipient[] },
+  ownAddresses: Set<string>
+): string[] {
+  return [...replyAllExtras(email, ownAddresses).extra]
+}

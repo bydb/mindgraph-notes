@@ -2002,6 +2002,11 @@ export interface ComposeEmail {
    *  Absender geht. Das Compose-Fenster zeigt die Umleitung an — bei
    *  Formularmails erwünscht, bei manipulierten Mails soll man es sehen. */
   replyRedirect?: { replyTo: string; from: string }
+  /** Antwortentwurf: zuletzt gewählter Modus des Umschalters „Absender | Alle“. */
+  replyMode?: 'reply' | 'all'
+  /** Adressen (lowercase), die „Allen antworten“ bzw. der Umschalter selbst
+   *  eingefügt hat. Nur diese entfernt der Wechsel zurück auf „Absender“. */
+  replyAllAdded?: string[]
   /** Kennung in der Entwurfsablage (localStorage pro Vault). */
   draftId?: string
   /** true, solange der Nutzer nichts geändert hat. Unangefasste Entwürfe
