@@ -125,6 +125,7 @@ import { starterVaultSources } from './starterVaultSources'
 import { listCloudModels, chat as llmChat, chatWithTools, streamCloudChat, catalogContextLength, catalogImageInput, type ChatOptions as LlmChatOptions, type CloudChatBackend, type ChatMessage } from './llm/chatClient'
 import { resolveContextWindow } from '../shared/contextBudget'
 import { registerEmailIpc } from './email/ipc'
+import { registerPolystrataIpc } from './polystrata/ipc'
 import { registerUpdateIpc } from './update/ipc'
 import { registerNoteAgentIpc, classifyAgentRoute } from './noteAgent/ipc'
 import { recordLlmRun, getLlmRuns, setTelemetryVault, collectRunTotals } from './llm/telemetry'
@@ -9747,6 +9748,9 @@ ipcMain.handle('remove-custom-logo', async () => {
 })
 
 registerUpdateIpc({ getMainWindow: () => mainWindow })
+
+// PolyStrata: geführte Einrichtung unter Windows (main/polystrata/ipc.ts).
+registerPolystrataIpc({ isTrustedSender, getMainWindow: () => mainWindow })
 
 ipcMain.handle('open-external', async (event, url: unknown) => {
   // Nur eigene App-Fenster, nur deren Hauptrahmen (wie die übrigen Webrecherche-Handler, Codex F21) —

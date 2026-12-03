@@ -1183,6 +1183,12 @@ export interface ElectronAPI {
   onVaultRagAnswerChunk: (callback: (payload: { requestId: string; chunk: string }) => void) => () => void;
   onVaultRagAnswerDone: (callback: (payload: VaultRagAnswerDone) => void) => () => void;
 
+  // PolyStrata: geführte Einrichtung unter Windows (main/polystrata/ipc.ts)
+  polystrataProbe: () => Promise<import('./polystrataSetup').PolystrataProbeResult | null>;
+  polystrataInstall: () => Promise<import('./polystrataSetup').PolystrataActionResult>;
+  polystrataStart: () => Promise<import('./polystrataSetup').PolystrataActionResult>;
+  onPolystrataProgress: (callback: (progress: import('./polystrataSetup').PolystrataProgress) => void) => () => void;
+
   // LM Studio Local AI API (OpenAI-kompatibel)
   lmstudioCheck: (port?: number) => Promise<boolean>;
   lmstudioModels: (port?: number) => Promise<Array<{ name: string; size: number }>>;

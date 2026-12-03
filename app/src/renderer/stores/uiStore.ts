@@ -256,6 +256,9 @@ interface LLMSettings {
   selectedModel: string
   defaultTranslateLanguage: AILanguageCode
   lmStudioPort: number  // Default: 1234
+  // Welches Programm hinter dem OpenAI-kompatiblen lokalen Weg (`backend: 'lm-studio'`) steht.
+  // Nur Anzeige und Port-Vorgabe — der Datenweg ist derselbe. Fehlt = LM Studio.
+  localServer?: 'lmstudio' | 'polystrata'
   // Pro-Modul-Override: leer = nutze selectedModel.
   // Quelle: shared/modelCompatibility.ts (Stand 2026-05-14).
   moduleModelOverrides: {

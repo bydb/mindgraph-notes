@@ -539,6 +539,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return () => ipcRenderer.removeListener('vault-rag-answer-done', listener)
   },
 
+  // PolyStrata: geführte Einrichtung unter Windows
+  polystrataProbe: () => ipcRenderer.invoke('polystrata-probe'),
+  polystrataInstall: () => ipcRenderer.invoke('polystrata-install'),
+  polystrataStart: () => ipcRenderer.invoke('polystrata-start'),
+  onPolystrataProgress: (callback: (progress: { phase: 'download' | 'extract' | 'launch'; receivedBytes?: number; totalBytes?: number }) => void) => {
+    const listener = (_event: unknown, progress: { phase: 'download' | 'extract' | 'launch'; receivedBytes?: number; totalBytes?: number }) => callback(progress)
+    ipcRenderer.on('polystrata-install-progress', listener)
+    return () => ipcRenderer.removeListener('polystrata-install-progress', listener)
+  },
+
   // LM Studio Local AI API (OpenAI-kompatibel)
   lmstudioCheck: (port?: number) => ipcRenderer.invoke('lmstudio-check', port),
   lmstudioModels: (port?: number) => ipcRenderer.invoke('lmstudio-models', port),

@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react'
-import { useUIStore, AI_LANGUAGES, MODULE_CATEGORIES, type LLMBackend, type ModuleCategory, type ModuleDescriptor } from '../../stores/uiStore'
+import { useUIStore, AI_LANGUAGES, MODULE_CATEGORIES, type ModuleCategory, type ModuleDescriptor } from '../../stores/uiStore'
 import { MODULES, isModuleEnabled, setModuleEnabled, useIsModuleEnabled, isPluginModule, pluginIdsForModule } from '../../utils/modules'
 import { PluginSlot, getSettingsSections } from '../../plugins/slots'
 import { SETTINGS_SECTION_SLOT } from '@mindgraph/plugin-api'
@@ -48,6 +48,8 @@ import { ModelMixRamNote } from './ModelMixRamNote'
 import { ModelPicker } from '../Shared/ModelPicker'
 import { VaultIndexSection } from './VaultIndexSection'
 import { ExternalLink } from '../Shared/ExternalLink'
+import { PolystrataSetupCard } from './PolystrataSetupCard'
+import { POLYSTRATA_DEFAULT_PORT, POLYSTRATA_REPO_URL } from '../../../shared/polystrataSetup'
 
 import {
   TemplateConfig,
@@ -1132,7 +1134,7 @@ export const Settings: React.FC<SettingsProps> = ({ isOpen, onClose, initialTab,
       checkOllamaConnection()
       checkLmstudioConnection()
     }
-  }, [isOpen, activeTab])
+  }, [isOpen, activeTab, ollama.lmStudioPort])
 
   // Templates laden
   useEffect(() => {
@@ -1596,7 +1598,10 @@ export const Settings: React.FC<SettingsProps> = ({ isOpen, onClose, initialTab,
               // Die volle Liste bleibt für Zähler und Embedding-Auswahl.
               const chatModels = chatModelsOnly(backendModels)
               const selectedIsNonChat = isKnownNonChatModel(ollama.selectedModel, backendModels)
-              const backendName = isLm ? 'LM Studio' : 'Ollama'
+              // PolyStrata nutzt denselben OpenAI-kompatiblen Weg wie LM Studio; `localServer` unterscheidet nur Name und Port.
+              const isPoly = isLm && ollama.localServer === 'polystrata'
+              const backendChoice: 'ollama' | 'lm-studio' | 'polystrata' = isPoly ? 'polystrata' : ollama.backend
+              const backendName = isPoly ? 'PolyStrata' : isLm ? 'LM Studio' : 'Ollama'
               const backendTone = backendState === 'connected' ? 'ok' : backendState === 'checking' ? 'checking' : 'off'
               const connected = backendState === 'connected'
               const cloudActiveCount = (searchImageGenEnabled ? 1 : 0) + (ollama.openrouter.enabled ? 1 : 0) + (ollama.llmbase.enabled ? 1 : 0)
@@ -1633,9 +1638,14 @@ export const Settings: React.FC<SettingsProps> = ({ isOpen, onClose, initialTab,
                       actions={
                         <>
                           <Segmented
-                            options={[{ value: 'ollama' as LLMBackend, label: 'Ollama' }, { value: 'lm-studio' as LLMBackend, label: 'LM Studio' }]}
-                            value={ollama.backend}
-                            onChange={b => setOllama({ backend: b, selectedModel: '' })}
+                            options={[{ value: 'ollama' as const, label: 'Ollama' }, { value: 'lm-studio' as const, label: 'LM Studio' }, { value: 'polystrata' as const, label: 'PolyStrata' }]}
+                            value={backendChoice}
+                            onChange={b => {
+                              if (b === 'ollama') setOllama({ backend: 'ollama', selectedModel: '' })
+                              else if (b === 'polystrata') setOllama({ backend: 'lm-studio', localServer: 'polystrata', lmStudioPort: POLYSTRATA_DEFAULT_PORT, selectedModel: '' })
+                              // Zurück zu LM Studio: den PolyStrata-Port nicht mitnehmen, einen eigenen LM-Studio-Port behalten.
+                              else setOllama({ backend: 'lm-studio', localServer: 'lmstudio', selectedModel: '', ...(isPoly ? { lmStudioPort: 1234 } : {}) })
+                            }}
                             disabled={!ollama.enabled}
                             ariaLabel={t('settings.integrations.backend')}
                           />
@@ -1655,7 +1665,9 @@ export const Settings: React.FC<SettingsProps> = ({ isOpen, onClose, initialTab,
                   {backendState === 'disconnected' && (
                     <Card>
                       <Note tone="warn" action={t('settings.integ.recheck')} onAction={isLm ? checkLmstudioConnection : checkOllamaConnection}>
-                        {isLm ? (
+                        {isPoly ? (
+                          <><b>PolyStrata</b> {t('settings.integrations.polystrataOffline')} · <ExternalLink href={POLYSTRATA_REPO_URL}>PolyStrata</ExternalLink></>
+                        ) : isLm ? (
                           <><b>LM Studio</b> {t('settings.integrations.lmstudioDesc')} {t('settings.integrations.lmstudioSetup')} · <ExternalLink href="https://lmstudio.ai">lmstudio.ai</ExternalLink></>
                         ) : (
                           <><b>Ollama</b> {t('settings.integrations.ollamaDesc')} {t('settings.integrations.installOllama')} <ExternalLink href="https://ollama.ai">ollama.ai</ExternalLink></>
@@ -1668,7 +1680,7 @@ export const Settings: React.FC<SettingsProps> = ({ isOpen, onClose, initialTab,
                   <SectionTitle title={t('settings.aiTab.models')} />
                   <Card>
                     {isLm && (
-                      <Row label={t('settings.aiTab.lmPort')}>
+                      <Row label={t(isPoly ? 'settings.aiTab.polystrataPort' : 'settings.aiTab.lmPort')}>
                         <NumberInput value={ollama.lmStudioPort} min={1} max={65535} onCommit={p => setOllama({ lmStudioPort: p })} />
                         <Button onClick={checkLmstudioConnection}>{t('settings.connect')}</Button>
                       </Row>
@@ -1798,6 +1810,9 @@ export const Settings: React.FC<SettingsProps> = ({ isOpen, onClose, initialTab,
                       </Details>
                     )}
                   </Card>
+
+                  {/* Geführte Einrichtung einer zweiten lokalen Laufzeit — nur dort, wo sie läuft. */}
+                  {window.electronAPI.platform === 'win32' && <PolystrataSetupCard />}
 
                   {/* ── Cloud-Anbieter (Opt-in) ── */}
                   {!isLm && projectRagOn && (

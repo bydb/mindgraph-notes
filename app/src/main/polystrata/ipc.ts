@@ -1,0 +1,217 @@
+// Geführte PolyStrata-Einrichtung (Stufe 1): Rechner auslesen, PolyStrata laden, Setup starten.
+//
+// Die Entscheidungen (was passt, was fehlt, welche Angaben) stehen pur und getestet in
+// shared/polystrataSetup.ts. Hier nur, was den Rechner anfasst.
+//
+// SICHERHEIT:
+// - Kein Pfad, keine Adresse und kein Argument kommt aus dem Renderer. Ordner, Download-Adresse
+//   und Setup-Angaben sind fest bzw. werden hier aus der eigenen Messung berechnet.
+// - Geladen wird ein fest benannter PolyStrata-Stand (POLYSTRATA_TAG), nie „der neueste“.
+//   PolyStratas eigenes Setup prüft danach die Modelldateien gegen seine SHA-256-Liste.
+// - Das Setup läuft in einem SICHTBAREN Fenster: der Nutzer sieht, was installiert wird, und
+//   beendet den Server, indem er das Fenster schließt. Stilles Installieren ist Stufe 2.
+//
+// Handler werden erst in registerPolystrataIpc() angemeldet, nicht beim Import.
+import { ipcMain, net, type BrowserWindow, type IpcMainInvokeEvent } from 'electron'
+import { execFile, spawn } from 'child_process'
+import * as fs from 'fs'
+import * as os from 'os'
+import * as path from 'path'
+import {
+  assessPolystrata, parseNvidiaSmiGpus, polystrataCommandLine, polystrataSetupArgs,
+  POLYSTRATA_DEFAULT_PORT, POLYSTRATA_TAG, POLYSTRATA_ZIP_URL,
+  type PolystrataActionResult, type PolystrataFacts, type PolystrataProbeResult, type PolystrataProgress
+} from '../../shared/polystrataSetup'
+
+export interface PolystrataIpcDeps {
+  isTrustedSender: (event: IpcMainInvokeEvent) => boolean
+  getMainWindow: () => BrowserWindow | null
+}
+
+// Im Benutzerordner, nicht unter AppData: Die Modelldateien (12 GB und mehr) legt PolyStrata
+// als `PolyStrata-data` NEBEN seinen Programmordner — der Nutzer soll sie finden und löschen können.
+const baseDir = (): string => path.join(os.homedir(), 'PolyStrata')
+const programDir = (): string => path.join(baseDir(), 'app')
+const startScript = (): string => path.join(programDir(), 'START-HERE.bat')
+
+const SMI_ARGS = ['--query-gpu=name,memory.total,driver_version', '--format=csv,noheader,nounits']
+
+function run(file: string, args: string[], timeoutMs: number): Promise<string | null> {
+  return new Promise(resolve => {
+    execFile(file, args, { timeout: timeoutMs, windowsHide: true }, (err, stdout) => resolve(err ? null : String(stdout)))
+  })
+}
+
+/** Dieselben Fundorte wie im Speicherbild (noteAgent/memoryPicture.ts): ältere Treiber legen nvidia-smi nicht in den Suchpfad. */
+async function readGpus(): Promise<PolystrataFacts['gpus']> {
+  const candidates = process.platform === 'win32'
+    ? ['nvidia-smi.exe',
+       path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'nvidia-smi.exe'),
+       path.join(process.env.ProgramFiles || 'C:\\Program Files', 'NVIDIA Corporation', 'NVSMI', 'nvidia-smi.exe')]
+    : ['nvidia-smi', '/usr/bin/nvidia-smi']
+  for (const file of candidates) {
+    const gpus = parseNvidiaSmiGpus(await run(file, SMI_ARGS, 5000))
+    if (gpus) return gpus
+  }
+  return null
+}
+
+/** Freier Platz dort, wo der Installationsordner liegt bzw. liegen wird. */
+async function freeDiskBytes(): Promise<number | null> {
+  for (const dir of [baseDir(), os.homedir()]) {
+    try {
+      const s = await fs.promises.statfs(dir)
+      return Number(s.bavail) * Number(s.bsize)
+    } catch { /* Ordner gibt es noch nicht → nächsthöheren versuchen */ }
+  }
+  return null
+}
+
+async function readFacts(): Promise<PolystrataFacts> {
+  const [gpus, disk] = await Promise.all([readGpus(), freeDiskBytes()])
+  return { platform: process.platform, gpus, ramBytes: os.totalmem(), freeDiskBytes: disk }
+}
+
+async function readServer(): Promise<PolystrataProbeResult['server']> {
+  try {
+    const res = await fetch(`http://127.0.0.1:${POLYSTRATA_DEFAULT_PORT}/v1/models`, { signal: AbortSignal.timeout(3000) })
+    if (!res.ok) return { reachable: false, models: [] }
+    const json = await res.json() as { data?: Array<{ id?: unknown }> }
+    const models = (json.data ?? []).map(m => m.id).filter((id): id is string => typeof id === 'string' && id.length > 0)
+    return { reachable: true, models }
+  } catch {
+    return { reachable: false, models: [] }
+  }
+}
+
+let installing = false
+
+function sendProgress(deps: PolystrataIpcDeps, progress: PolystrataProgress): void {
+  const win = deps.getMainWindow()
+  if (win && !win.isDestroyed()) win.webContents.send('polystrata-install-progress', progress)
+}
+
+async function downloadZip(deps: PolystrataIpcDeps, target: string): Promise<void> {
+  const res = await net.fetch(POLYSTRATA_ZIP_URL)
+  if (!res.ok || !res.body) throw new Error(`Download fehlgeschlagen (${res.status}). Internetverbindung, Proxy oder Virenschutz prüfen.`)
+  const total = Number(res.headers.get('content-length')) || undefined
+  const out = fs.createWriteStream(target)
+  const reader = res.body.getReader()
+  let received = 0
+  let lastSent = 0
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      received += value.byteLength
+      if (!out.write(value)) await new Promise<void>(resolve => out.once('drain', () => resolve()))
+      if (Date.now() - lastSent > 400) {
+        lastSent = Date.now()
+        sendProgress(deps, { phase: 'download', receivedBytes: received, totalBytes: total })
+      }
+    }
+  } finally {
+    await new Promise<void>(resolve => out.end(() => resolve()))
+  }
+}
+
+/** Entpackt das Archiv und legt seinen einzigen Hauptordner (`PolyStrata-<tag>`) als `app` ab. */
+async function unpack(zipPath: string): Promise<void> {
+  const tmp = path.join(baseDir(), 'unpack-tmp')
+  await fs.promises.rm(tmp, { recursive: true, force: true })
+  const AdmZip = (await import('adm-zip')).default
+  const zip = new AdmZip(zipPath)
+  await new Promise<void>((resolve, reject) => {
+    zip.extractAllToAsync(tmp, true, false, err => (err ? reject(err) : resolve()))
+  })
+  const entries = (await fs.promises.readdir(tmp, { withFileTypes: true })).filter(e => e.isDirectory())
+  if (entries.length !== 1) throw new Error('Das geladene Archiv hat nicht den erwarteten Aufbau.')
+  const root = path.join(tmp, entries[0].name)
+  if (!fs.existsSync(path.join(root, 'START-HERE.bat')) || !fs.existsSync(path.join(root, 'terminal', 'setup.py'))) {
+    throw new Error('Im geladenen Archiv fehlt START-HERE.bat oder terminal/setup.py.')
+  }
+  await fs.promises.rm(programDir(), { recursive: true, force: true })
+  await fs.promises.rename(root, programDir())
+  await fs.promises.rm(tmp, { recursive: true, force: true })
+}
+
+/**
+ * START-HERE.bat in einem eigenen, sichtbaren Konsolenfenster. `detached` gibt dem Kind unter
+ * Windows ein eigenes Fenster und lässt es weiterlaufen, wenn MindGraph beendet wird — der
+ * Modellserver gehört dem Nutzer, nicht der App. `/k` hält das Fenster nach einem Fehler offen.
+ */
+function launchWindow(args: string[]): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const child = spawn('cmd.exe', ['/k', 'START-HERE.bat', ...args], {
+      cwd: programDir(), detached: true, stdio: 'ignore', windowsHide: false
+    })
+    child.once('error', reject)
+    child.once('spawn', () => { child.unref(); resolve() })
+  })
+}
+
+const notWindows = (): PolystrataActionResult => ({ ok: false, error: 'Die geführte Einrichtung gibt es nur unter Windows.' })
+const message = (err: unknown): string => (err instanceof Error ? err.message : String(err))
+
+export function registerPolystrataIpc(deps: PolystrataIpcDeps): void {
+  ipcMain.handle('polystrata-probe', async (event): Promise<PolystrataProbeResult | null> => {
+    if (!deps.isTrustedSender(event)) return null
+    const [facts, server] = await Promise.all([readFacts(), readServer()])
+    const assessment = assessPolystrata(facts)
+    return {
+      facts,
+      assessment,
+      installDir: baseDir(),
+      installed: fs.existsSync(startScript()),
+      command: assessment.plan ? polystrataCommandLine(assessment.plan) : null,
+      tag: POLYSTRATA_TAG,
+      port: POLYSTRATA_DEFAULT_PORT,
+      server
+    }
+  })
+
+  // Laden (falls noch nicht da) und Setup starten. Die Angaben rechnet der Main selbst aus der
+  // eigenen Messung — der Renderer löst nur aus.
+  ipcMain.handle('polystrata-install', async (event): Promise<PolystrataActionResult> => {
+    if (!deps.isTrustedSender(event)) return { ok: false, error: 'Nicht autorisierter Aufrufer' }
+    if (process.platform !== 'win32') return notWindows()
+    if (installing) return { ok: false, error: 'Die Einrichtung läuft bereits.' }
+    installing = true
+    try {
+      const { plan } = assessPolystrata(await readFacts())
+      if (!plan) return { ok: false, error: 'Dieser Rechner erfüllt die Voraussetzungen noch nicht. Bitte zuerst die Punkte aus Schritt 1 beheben.' }
+      if (!fs.existsSync(startScript())) {
+        await fs.promises.mkdir(baseDir(), { recursive: true })
+        const zipPath = path.join(baseDir(), 'polystrata-download.zip')
+        try {
+          await downloadZip(deps, zipPath)
+          sendProgress(deps, { phase: 'extract' })
+          await unpack(zipPath)
+        } finally {
+          await fs.promises.rm(zipPath, { force: true })
+        }
+      }
+      sendProgress(deps, { phase: 'launch' })
+      await launchWindow(polystrataSetupArgs(plan))
+      return { ok: true }
+    } catch (err) {
+      console.error('[PolyStrata] Einrichtung fehlgeschlagen:', err)
+      return { ok: false, error: message(err) }
+    } finally {
+      installing = false
+    }
+  })
+
+  // Bereits eingerichtet: nur den Server wieder starten (START-HERE.bat ohne Angaben).
+  ipcMain.handle('polystrata-start', async (event): Promise<PolystrataActionResult> => {
+    if (!deps.isTrustedSender(event)) return { ok: false, error: 'Nicht autorisierter Aufrufer' }
+    if (process.platform !== 'win32') return notWindows()
+    if (!fs.existsSync(startScript())) return { ok: false, error: 'PolyStrata ist noch nicht eingerichtet.' }
+    try {
+      await launchWindow([])
+      return { ok: true }
+    } catch (err) {
+      return { ok: false, error: message(err) }
+    }
+  })
+}

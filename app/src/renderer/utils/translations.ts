@@ -5,6 +5,7 @@ import * as agentCardI18n from './i18n/agentCard'
 import * as petrolChatI18n from './i18n/petrolChat'
 import * as workFocusI18n from './i18n/workFocus'
 import * as cloudSetupI18n from './i18n/cloudSetup'
+import * as polystrataI18n from './i18n/polystrata'
 
 type TranslationKey = keyof typeof translations.de
 
@@ -16,6 +17,7 @@ const translations = {
     ...petrolChatI18n.de,
     ...workFocusI18n.de,
     ...cloudSetupI18n.de,
+    ...polystrataI18n.de,
     // ── Einstellungen · Redesign 09/2026: geteilte Bausteine, Integrationen, KI-Tab, Modul-Tab ──
     'settings.ui.saved': 'Gespeichert',
     'settings.ui.remove': 'Entfernen',
@@ -3580,6 +3582,7 @@ const translations = {
     ...petrolChatI18n.en,
     ...workFocusI18n.en,
     ...cloudSetupI18n.en,
+    ...polystrataI18n.en,
     // ── Settings · Redesign 09/2026: shared building blocks, integrations, AI tab, modules tab ──
     'settings.ui.saved': 'Saved',
     'settings.ui.remove': 'Remove',
