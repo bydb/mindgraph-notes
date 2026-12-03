@@ -21,6 +21,7 @@ import { assertLocalOllamaModel } from '../llm/localOnlyGuard'
 import { loadEmailStore, saveEmailStore, mutateEmailStore, type EmailStoreData } from './store'
 import { buildImapOptions, type ImapEndpoint, type ImapSecret } from './connection'
 import { buildOutgoingMail, renderRawMessage, findMissingAttachments, renderBodyWithInlineImages, inlineImageTag, type OutgoingAttachment } from './outgoing'
+import { checkSendableFiles } from './sendableFiles'
 import { isInlineImageId, findBrokenInlineTokens, referencedInlineIds, COMPOSE_STAGE_MAX_BYTES, COMPOSE_STAGE_MAX_FILES, COMPOSE_STAGE_MAX_TOTAL_BYTES } from '../../shared/emailInlineImages'
 import { checkSignoff } from '../../shared/emailSignoff'
 import { sendViaGraph } from './graphSend'
@@ -2358,17 +2359,32 @@ AUSGABEFORMAT (NUR Schema — die <Platzhalter> NICHT abschreiben, sondern aus d
     })
     if (result.canceled || result.filePaths.length === 0) return []
 
+    // Gewählte Dateien SOFORT in die Anhang-Ablage kopieren (wie Weiterleitung und Einfügen).
+    // email-send nimmt seit dem Security-Audit (03.12.2026) nur noch Anhänge aus dieser Ablage:
+    // vorher konnte ein kompromittierter Renderer jeden Pfad (~/.ssh/…) als Anhang an eine
+    // beliebige Adresse schicken. Nebeneffekt: verschickt wird der Stand beim Hinzufügen.
+    const { randomUUID } = await import('crypto')
+    const dir = path.join(forwardStagingRoot(), randomUUID())
+    await fs.mkdir(dir, { recursive: true })
+    const usedNames = new Set<string>()
     const attachments: { path: string; filename: string; size: number }[] = []
     for (const filePath of result.filePaths) {
       try {
         const stat = await fs.stat(filePath)
-        attachments.push({
-          path: filePath,
-          filename: path.basename(filePath),
-          size: stat.size
-        })
+        if (!stat.isFile()) continue
+        const filename = path.basename(filePath)
+        let safe = filename.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').trim() || 'anhang'
+        if (usedNames.has(safe.toLowerCase())) {
+          const ext = path.extname(safe)
+          safe = `${path.basename(safe, ext)}-${usedNames.size + 1}${ext}`
+        }
+        usedNames.add(safe.toLowerCase())
+        const target = path.join(dir, safe)
+        await fs.copyFile(filePath, target)
+        attachments.push({ path: target, filename, size: stat.size })
       } catch { /* Datei nicht lesbar, ueberspringen */ }
     }
+    if (attachments.length === 0) await fs.rmdir(dir).catch(() => {})
     return attachments
   })
 
@@ -2678,6 +2694,10 @@ AUSGABEFORMAT (NUR Schema — die <Platzhalter> NICHT abschreiben, sondern aus d
     if (signoff.status === 'foreign') {
       return { success: false, error: `Die Mail ist mit „${signoff.found}“ unterschrieben, das Absenderkonto gehört ${composeData.account?.name}. Bitte die Unterschrift korrigieren.` }
     }
+    // Herkunft der Dateien prüfen, bevor irgendein Transportweg sie liest (Security-Audit).
+    const sendable = await checkSendableFiles(composeData.attachments, composeData.signatureImagePath, { stagingRoot: forwardStagingRoot, assertSafePath })
+    if ('error' in sendable) return { success: false, error: sendable.error }
+    composeData = { ...composeData, attachments: sendable.attachments, signatureImagePath: sendable.signatureImagePath }
     // ── Weiche zwischen den Transportwegen, VOR allem, was SMTP anfasst ──
     // Microsoft-Konten senden über Graph (SMTP ist im Mandanten meist gesperrt, ein Passwort
     // gibt es nicht). Auch die mitgeschickte account.id zählt: sonst liefe weiter unten der
