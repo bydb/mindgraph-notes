@@ -48,10 +48,12 @@ describe('Verfügbarkeit (fail-closed)', () => {
     const a = sandboxAvailability()
     if (process.platform === 'darwin') {
       expect(a.ok).toBe(true)
-      expect(sandboxedCommand('/p.sb', '/bin/bash', ['-c', 'x'])).toEqual({ executable: SANDBOX_EXEC, args: ['-f', '/p.sb', '/bin/bash', '-c', 'x'] })
+      expect(sandboxedCommand('(version 1)\n(deny default)\n', '/bin/bash', ['-c', 'x'])).toEqual({ executable: SANDBOX_EXEC, args: ['-p', '(version 1)\n(deny default)\n', '/bin/bash', '-c', 'x'] })
+      // Ein Dateipfad statt Profiltext wird abgewiesen — das Profil darf nie wieder als Datei laufen.
+      expect(() => sandboxedCommand('/p.sb', '/bin/bash', [])).toThrow(/SBPL/)
     } else {
       expect(a.ok).toBe(false)
-      expect(() => sandboxedCommand('/p.sb', '/bin/bash', [])).toThrow(/Schutz/)
+      expect(() => sandboxedCommand('(version 1)', '/bin/bash', [])).toThrow(/Schutz/)
     }
   })
 })
@@ -73,10 +75,9 @@ describe.skipIf(process.platform !== 'darwin')('Sandbox erzwingt die Grenzen (ma
     await fs.writeFile(secret, 'geheim')
     await fs.writeFile(path.join(attach, 'daten.csv'), 'a;b')
     await fs.writeFile(path.join(base, 'vault', '.mindgraph', 'emails.json'), '{}')
-    profile = path.join(base, 'sandbox.sb')
-    await fs.writeFile(profile, buildSandboxProfile({
+    profile = buildSandboxProfile({
       workDir: work, vaultPath: path.join(base, 'vault'), readPaths: [attach], network: false, extraReadPaths: [path.dirname(node)]
-    }))
+    })
   })
   afterEach(async () => { await fs.rm(base, { recursive: true, force: true }) })
 
@@ -131,7 +132,6 @@ describe.skipIf(process.platform !== 'darwin')('Sandbox erzwingt die Grenzen (ma
   })
 
   it('Selbsttest schlägt fehl, wenn das Profil nichts schützt', async () => {
-    await fs.writeFile(profile, '(version 1)\n(allow default)\n')
-    await expect(verifySandbox(profile, work)).rejects.toThrow(/Selbsttest/)
+    await expect(verifySandbox('(version 1)\n(allow default)\n', work)).rejects.toThrow(/Selbsttest/)
   })
 })

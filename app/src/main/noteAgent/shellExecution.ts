@@ -23,7 +23,8 @@ export interface ShellState {
   // Liegt AUSSERHALB des Arbeitsordners (dort nicht schreibbar): jeder Befehl startet
   // einen neuen sandbox-exec, der das Profil frisch liest — ein beschreibbares Profil
   // wäre nach dem ersten Befehl kein Schutz mehr.
-  profilePath: string
+  /** SBPL-Text, nur im Speicher des Main-Prozesses (nie als Datei, siehe sandboxedCommand). */
+  profile: string
   // Eigener Temp-Ordner im Arbeitsordner; die System-Temp-Orte sind gesperrt.
   tmpDir: string
   // Einmal beim Start ermittelt (probeShellEnvironment) und in den Prompt gesetzt —
@@ -71,13 +72,12 @@ export async function authorizeShell(
   for (const p of options.readPaths ?? []) readPaths.push(await fs.realpath(p))
   const tmpDir = path.join(cwd, 'tmp')
   await fs.mkdir(tmpDir, { recursive: true })
-  const profilePath = path.join(path.dirname(cwd), `sandbox-${run.runId}.sb`)
-  await fs.writeFile(profilePath, buildSandboxProfile({
+  const profile = buildSandboxProfile({
     workDir: cwd, vaultPath: run.vaultPath, readPaths, network: guardrails.network, extraReadPaths: options.extraReadPaths
-  }), { mode: 0o600 })
-  await verifySandbox(profilePath, cwd)
+  })
+  await verifySandbox(profile, cwd)
   assertActive(run)
-  run.shell = { cwd, commands: 0, guardrails, profilePath, tmpDir }
+  run.shell = { cwd, commands: 0, guardrails, profile, tmpDir }
 }
 
 function assertActive(run: AgentRun): void {
@@ -200,7 +200,7 @@ async function runShellProcess(run: AgentRun, shell: ShellState, command: string
     : ['--noprofile', '--norc', '-c', command]
   // Jeder Befehl läuft in der Sandbox — auch die Umgebungsprobe. Wirft, wenn es auf
   // dieser Plattform keinen Schutz gibt (dann hätte authorizeShell schon abgelehnt).
-  const { executable, args } = sandboxedCommand(shell.profilePath, baseExecutable, baseArgs)
+  const { executable, args } = sandboxedCommand(shell.profile, baseExecutable, baseArgs)
 
   return new Promise<ShellResult>((resolve, reject) => {
     const child = spawn(executable, args, {

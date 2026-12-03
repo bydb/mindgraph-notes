@@ -76,10 +76,17 @@ export function buildSandboxProfile(spec: SandboxSpec): string {
   return lines.filter(Boolean).join('\n') + '\n'
 }
 
-export function sandboxedCommand(profilePath: string, executable: string, args: string[]): { executable: string; args: string[] } {
+/**
+ * Das Profil geht als TEXT an sandbox-exec (`-p`), nie als Datei (Security-Audit 03.12.2026):
+ * vorher lag es unter <Vault>/.mindgraph/agent-staging/ und wurde bei jedem Befehl neu
+ * eingelesen — ein kompromittierter Renderer konnte es per write-file nach der Freigabe durch
+ * `(allow default)` ersetzen. Im Speicher des Main-Prozesses ist es nicht austauschbar.
+ */
+export function sandboxedCommand(profile: string, executable: string, args: string[]): { executable: string; args: string[] } {
   const avail = sandboxAvailability()
   if (!avail.ok) throw new Error(avail.reason)
-  return { executable: SANDBOX_EXEC, args: ['-f', profilePath, executable, ...args] }
+  if (!profile.startsWith('(version 1)')) throw new Error('Sandbox-Profil fehlt oder ist kein SBPL-Text')
+  return { executable: SANDBOX_EXEC, args: ['-p', profile, executable, ...args] }
 }
 
 /**
@@ -88,7 +95,7 @@ export function sandboxedCommand(profilePath: string, executable: string, args: 
  * fehl, gibt es keinen Shell-Lauf — ein Profil, das still nicht greift, wäre der
  * schlimmste Fall („geschützt" im Dialog, frei in Wirklichkeit).
  */
-export async function verifySandbox(profilePath: string, workDir: string): Promise<void> {
+export async function verifySandbox(profile: string, workDir: string): Promise<void> {
   const canaryDir = await fs.mkdtemp(path.join(tmpdir(), 'mindgraph-sandbox-canary-'))
   const canary = path.join(canaryDir, `canary-${randomBytes(6).toString('hex')}.txt`)
   await fs.writeFile(canary, 'darf nicht lesbar sein')
@@ -100,7 +107,7 @@ export async function verifySandbox(profilePath: string, workDir: string): Promi
     'echo "read=$r write=$w outside=$o"'
   ].join('\n')
   try {
-    const { executable, args } = sandboxedCommand(profilePath, '/bin/bash', ['--noprofile', '--norc', '-c', script])
+    const { executable, args } = sandboxedCommand(profile, '/bin/bash', ['--noprofile', '--norc', '-c', script])
     const out = await new Promise<string>((resolve, reject) => {
       const child = spawn(executable, args, { cwd: workDir, stdio: ['ignore', 'pipe', 'pipe'] })
       let stdout = ''

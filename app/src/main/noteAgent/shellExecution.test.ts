@@ -63,6 +63,15 @@ describe('Shell-Freigabe', () => {
     await expect(authorizeShell(run, async () => true, async () => { run.abort.abort(); return root })).rejects.toThrow(/Abgebrochen/)
     expect(run.shell).toBeUndefined()
   })
+  // Security-Audit 03.12.2026: das Profil lag als Datei neben dem Arbeitsordner (im Vault) und wurde
+  // je Befehl neu gelesen — per write-file austauschbar. Es darf nur noch im Speicher stehen.
+  it.skipIf(!sandboxed)('legt kein Sandbox-Profil als Datei ab und hält es im Speicher', async () => {
+    await allow()
+    expect(run.shell?.profile.startsWith('(version 1)')).toBe(true)
+    // Früher: <Arbeitsordner>/../sandbox-<runId>.sb
+    await expect(fs.access(path.join(path.dirname(run.shell!.cwd), `sandbox-${run.runId}.sb`))).rejects.toThrow()
+    expect((await fs.readdir(run.shell!.cwd)).filter(n => n.endsWith('.sb'))).toEqual([])
+  })
   it('erlaubt keine Shell im Webrecherche-Modus', async () => {
     run.web = {} as NonNullable<AgentRun['web']>
     const confirm = vi.fn(async () => true)

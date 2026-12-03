@@ -52,7 +52,7 @@ describe('Shell-Allowlist des Harness', () => {
   it('bietet sie erst mit Main-seitiger Freigabe an und nennt die erzwungenen Schutzgrenzen', async () => {
     mockChat.mockResolvedValue(noToolCalls)
     const agentRun = makeRun()
-    agentRun.shell = { cwd: '/tmp/work', commands: 0, guardrails: { readScope: 'attachments', network: false }, profilePath: '/tmp/sandbox.sb', tmpDir: '/tmp/work/tmp' }
+    agentRun.shell = { cwd: '/tmp/work', commands: 0, guardrails: { readScope: 'attachments', network: false }, profile: '(version 1)\n(allow default)\n', tmpDir: '/tmp/work/tmp' }
     await runNoteAgentLoop({ run: agentRun, noteContent: '', agentMemory: '', chatOptions: {} as never, onStep: () => {} })
     const names = mockChat.mock.calls[0][1].map((t: { name: string }) => t.name)
     expect(names).toContain('shell_execute')
