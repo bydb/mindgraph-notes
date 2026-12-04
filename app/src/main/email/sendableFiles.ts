@@ -9,6 +9,8 @@
  *  - Signaturbild aus einem freigegebenen Vault (assertSafePath) ODER genau die Datei, die
  *    email-select-signature-image anlegt: `<Vault>/.mindgraph/signature-image.<Bildendung>`.
  *    Die zweite Regel hält die Signatur auch nach einem Vault-Wechsel benutzbar.
+ *    Ein fehlendes oder nicht erlaubtes Signaturbild wird weggelassen (mit Hinweis), es sperrt
+ *    den Versand nicht.
  * Fehlende Dateien bleiben stehen — die bestehende Prüfung auf fehlende Anhänge meldet sie.
  */
 import * as fs from 'fs/promises'
@@ -34,7 +36,7 @@ export async function checkSendableFiles<A extends SendableAttachment>(
   attachments: A[] | undefined,
   signatureImagePath: string | undefined,
   deps: SendableFilesDeps
-): Promise<{ error: string } | { attachments: A[] | undefined; signatureImagePath: string | undefined }> {
+): Promise<{ error: string } | { attachments: A[] | undefined; signatureImagePath: string | undefined; signatureNotice?: string }> {
   let checked: A[] | undefined = attachments
   if (attachments !== undefined && attachments !== null) {
     if (!Array.isArray(attachments)) return { error: 'Ungültige Anhänge' }
@@ -53,21 +55,40 @@ export async function checkSendableFiles<A extends SendableAttachment>(
     }
   }
 
-  let signature = signatureImagePath
+  // Das Signaturbild sperrt den Versand nie: Eine Mail muss auch ohne Bild hinausgehen. Fehlt die
+  // gespeicherte Datei (Vault gewechselt, Datei gelöscht, Einstellungen von einem anderen Rechner)
+  // oder ist der Pfad nicht erlaubt, wird das Bild weggelassen — die Datei wird dann gar nicht
+  // gelesen, die Grenze aus dem Security-Audit bleibt also bestehen. Bis 04.12.2026 gab es hier
+  // einen Fehler „Bitte neu wählen“: wer einmal ein Bild gesetzt hatte, dessen Datei fehlte,
+  // konnte keine Mail mehr senden, ohne ein Bild hochzuladen.
+  let signature: string | undefined
+  let signatureNotice: string | undefined
   if (signatureImagePath) {
-    if (typeof signatureImagePath !== 'string') return { error: 'Ungültiges Signaturbild' }
-    try {
-      signature = await deps.assertSafePath(signatureImagePath, 'email-send-signature')
-    } catch {
+    const dropped = (reason: 'missing' | 'not-allowed'): void => {
+      signature = undefined
+      signatureNotice = reason === 'missing'
+        ? 'Mail gesendet, aber ohne Signaturbild: die Bilddatei wurde nicht gefunden. In den E-Mail-Einstellungen neu wählen oder entfernen.'
+        : 'Mail gesendet, aber ohne Signaturbild: die gespeicherte Bilddatei ist nicht erlaubt. In den E-Mail-Einstellungen neu wählen oder entfernen.'
+    }
+    if (typeof signatureImagePath !== 'string') {
+      dropped('not-allowed')
+    } else {
       let real: string | null = null
       try { real = await fs.realpath(signatureImagePath) } catch { /* fehlt */ }
-      const ok = real !== null
-        && SIGNATURE_FILE.test(path.basename(real))
-        && path.basename(path.dirname(real)) === '.mindgraph'
-        && (await fs.stat(real)).isFile()
-      if (!ok) return { error: 'Das Signaturbild ist nicht erlaubt. Bitte in den E-Mail-Einstellungen neu wählen.' }
-      signature = real as string
+      if (real === null) {
+        dropped('missing')
+      } else {
+        try {
+          signature = await deps.assertSafePath(signatureImagePath, 'email-send-signature')
+        } catch {
+          const ok = SIGNATURE_FILE.test(path.basename(real))
+            && path.basename(path.dirname(real)) === '.mindgraph'
+            && await fs.stat(real).then(st => st.isFile(), () => false)
+          if (ok) signature = real
+          else dropped('not-allowed')
+        }
+      }
     }
   }
-  return { attachments: checked, signatureImagePath: signature }
+  return { attachments: checked, signatureImagePath: signature, signatureNotice }
 }

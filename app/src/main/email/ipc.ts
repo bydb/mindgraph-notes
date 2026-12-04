@@ -2698,6 +2698,9 @@ AUSGABEFORMAT (NUR Schema — die <Platzhalter> NICHT abschreiben, sondern aus d
     const sendable = await checkSendableFiles(composeData.attachments, composeData.signatureImagePath, { stagingRoot: forwardStagingRoot, assertSafePath })
     if ('error' in sendable) return { success: false, error: sendable.error }
     composeData = { ...composeData, attachments: sendable.attachments, signatureImagePath: sendable.signatureImagePath }
+    // Weggelassenes Signaturbild: die Mail geht trotzdem, der Hinweis steht unter der Sendebestätigung.
+    const signatureNotice = sendable.signatureNotice
+    if (signatureNotice) console.warn('[Email] Signature image skipped for this send')
     // ── Weiche zwischen den Transportwegen, VOR allem, was SMTP anfasst ──
     // Microsoft-Konten senden über Graph (SMTP ist im Mandanten meist gesperrt, ein Passwort
     // gibt es nicht). Auch die mitgeschickte account.id zählt: sonst liefe weiter unten der
@@ -2727,6 +2730,7 @@ AUSGABEFORMAT (NUR Schema — die <Platzhalter> NICHT abschreiben, sondern aus d
         })
         if (result.success) console.log('[Email] Handed to Microsoft:', mailRef(result.messageId))
         else console.warn('[Email] Graph send not completed:', result.uncertain ? 'uncertain' : 'rejected')
+        if (result.success && signatureNotice) return { ...result, appendWarning: signatureNotice }
         return result
       } catch (error) {
         console.error('[Email] Graph send failed:', redactForLog(error))
@@ -2827,7 +2831,8 @@ AUSGABEFORMAT (NUR Schema — die <Platzhalter> NICHT abschreiben, sondern aus d
         appendWarning = 'Mail gesendet, aber IMAP-Daten fehlen — Kopie im Gesendet-Ordner uebersprungen.'
       }
 
-      return { success: true, messageId: info.messageId || explicitMessageId, appendWarning, sentMailbox, sentUid }
+      const sendWarning = [appendWarning, signatureNotice].filter(Boolean).join(' ') || undefined
+      return { success: true, messageId: info.messageId || explicitMessageId, appendWarning: sendWarning, sentMailbox, sentUid }
     } catch (error) {
       console.error('[Email] Send failed:', redactForLog(error))
       return { success: false, error: error instanceof Error ? error.message : 'Senden fehlgeschlagen' }

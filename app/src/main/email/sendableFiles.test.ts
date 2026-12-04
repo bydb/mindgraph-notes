@@ -68,9 +68,35 @@ describe('checkSendableFiles', () => {
     expect('error' in await checkSendableFiles(undefined, path.join(vault, '.mindgraph', 'signature-image.jpg'), deps())).toBe(false)
     expect('error' in await checkSendableFiles(undefined, path.join(otherVault, '.mindgraph', 'signature-image.png'), deps())).toBe(false)
   })
-  it('Signaturbild: andere Dateien außerhalb des Vaults werden abgewiesen', async () => {
-    expect('error' in await checkSendableFiles(undefined, path.join(outside, 'id_dummy'), deps())).toBe(true)
-    expect('error' in await checkSendableFiles(undefined, path.join(otherVault, '.mindgraph', 'emails.json'), deps())).toBe(true)
-    expect('error' in await checkSendableFiles(undefined, path.join(outside, 'signature-image.png'), deps())).toBe(true)
+  it('Signaturbild: andere Dateien außerhalb des Vaults gehen nicht mit, die Mail aber schon', async () => {
+    for (const p of [path.join(outside, 'id_dummy'), path.join(otherVault, '.mindgraph', 'emails.json'), path.join(outside, 'signature-image.png')]) {
+      const r = await checkSendableFiles(undefined, p, deps())
+      expect('error' in r).toBe(false)
+      if ('error' in r) continue
+      expect(r.signatureImagePath).toBeUndefined()
+      expect(r.signatureNotice).toMatch(/ohne Signaturbild/)
+    }
+  })
+  it('Signaturbild: eine fehlende Datei sperrt den Versand nicht', async () => {
+    const r = await checkSendableFiles(undefined, path.join(vault, '.mindgraph', 'signature-image-gibt-es-nicht.png'), deps())
+    expect('error' in r).toBe(false)
+    if ('error' in r) return
+    expect(r.signatureImagePath).toBeUndefined()
+    expect(r.signatureNotice).toMatch(/nicht gefunden/)
+  })
+  it('Signaturbild: ohne gespeicherten Pfad kein Hinweis', async () => {
+    for (const p of [undefined, '']) {
+      const r = await checkSendableFiles(undefined, p, deps())
+      expect(r).toMatchObject({ signatureImagePath: undefined })
+      expect('signatureNotice' in r && r.signatureNotice).toBeFalsy()
+    }
+  })
+  it('Signaturbild: ein erlaubtes Bild geht ohne Hinweis mit', async () => {
+    await fs.writeFile(path.join(vault, '.mindgraph', 'signature-image.jpg'), 'JPG')
+    const r = await checkSendableFiles(undefined, path.join(vault, '.mindgraph', 'signature-image.jpg'), deps())
+    expect('error' in r).toBe(false)
+    if ('error' in r) return
+    expect(r.signatureImagePath).toBeTruthy()
+    expect(r.signatureNotice).toBeUndefined()
   })
 })
