@@ -134,6 +134,9 @@ Neuer IPC-Handler: `ipcMain.handle()` + `contextBridge.exposeInMainWorld()` in `
 ### Modals
 Boolean-State in uiStore, `if (!open) return null` im Component.
 
+### Rückfragen (`confirm`/`alert`)
+Electron beschriftet `window.confirm` fest mit „OK“/„Cancel“. `renderer/main.tsx` leitet `confirm`/`alert` deshalb an den Main um (`main/jsDialogs.ts`, synchroner IPC, Knöpfe aus `shared/jsDialogLabels.ts` in der App-Sprache). Im Code weiter einfach `window.confirm(text)` schreiben; weitere Fenster mit eigenem Einstiegspunkt brauchen dieselbe Umleitung.
+
 ### Übersetzungen
 Dot-notation Keys in `translations.ts`, `useTranslation()` Hook.
 

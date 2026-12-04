@@ -125,6 +125,7 @@ import { starterVaultSources } from './starterVaultSources'
 import { listCloudModels, chat as llmChat, chatWithTools, streamCloudChat, catalogContextLength, catalogImageInput, type ChatOptions as LlmChatOptions, type CloudChatBackend, type ChatMessage } from './llm/chatClient'
 import { resolveContextWindow } from '../shared/contextBudget'
 import { registerEmailIpc } from './email/ipc'
+import { registerJsDialogIpc } from './jsDialogs'
 import { registerTerminalIpc, killTerminal } from './terminal/ipc'
 import { registerVaultImportIpc } from './vaultImport/ipc'
 import { registerVaultRagIpc } from './rag/ipc'
@@ -1962,6 +1963,9 @@ function recordReferenceChanges(before: Record<string, unknown>, after: Record<s
     }
   }).catch(() => undefined)
 }
+
+// Rückfragen des Renderers (confirm/alert) mit Knöpfen in der App-Sprache
+registerJsDialogIpc({ getLanguage: () => currentLanguage })
 
 // Sprache für Main-Process-Dialoge setzen (vom Renderer bei Sprachwechsel aufgerufen)
 ipcMain.handle('set-main-language', (_event, lang: string) => {

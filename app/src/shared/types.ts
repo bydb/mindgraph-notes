@@ -778,6 +778,9 @@ export interface ElectronAPI {
   clearUiSecret: (group: 'readwise' | 'languageTool') => Promise<boolean>;
   pruneUISettingsKeys: (keys: string[]) => Promise<boolean>;
   setMainLanguage: (lang: string) => Promise<boolean>;
+  /** window.confirm über den Main, damit „Abbrechen“ in der App-Sprache steht. */
+  confirmSync: (message: string) => boolean;
+  alertSync: (message: string) => void;
   clipboardWriteText: (text: string) => Promise<boolean>;
   clipboardReadText: () => Promise<string>;
 

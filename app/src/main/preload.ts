@@ -13,6 +13,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   clearUiSecret: (group: 'readwise' | 'languageTool') => ipcRenderer.invoke('ui-secret-clear', group),
   pruneUISettingsKeys: (keys: string[]) => ipcRenderer.invoke('prune-ui-settings-keys', keys),
   setMainLanguage: (lang: string) => ipcRenderer.invoke('set-main-language', lang),
+  // Rückfragen mit Knöpfen in der App-Sprache (Electron beschriftet confirm() fest englisch)
+  confirmSync: (message: string): boolean => ipcRenderer.sendSync('js-dialog-confirm', message) === true,
+  alertSync: (message: string): void => { ipcRenderer.sendSync('js-dialog-alert', message) },
 
   // Clipboard über Electron, robuster als navigator.clipboard in separaten Fenstern
   clipboardWriteText: (text: string) => ipcRenderer.invoke('clipboard-write-text', text),

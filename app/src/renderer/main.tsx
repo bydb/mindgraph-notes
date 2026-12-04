@@ -14,6 +14,14 @@ ensurePluginWorkflowActions()
 // §6, F06): initial syncen + auf Lifecycle-Pushes abonnieren. Mount der Editoren bleibt lazy (Tab-Öffnen).
 initExternalRenderers()
 
+// Rückfragen über den Main: Electron beschriftet window.confirm fest mit „OK“/„Cancel“, auch in der
+// deutschen Oberfläche. Der Main zeigt dieselbe Rückfrage mit „Abbrechen“ (shared/jsDialogLabels.ts).
+// Fehlt die Brücke (Tests, altes Preload), bleibt das eingebaute Verhalten.
+if (typeof window.electronAPI?.confirmSync === 'function') {
+  window.confirm = (message?: string) => window.electronAPI.confirmSync(message === undefined ? '' : String(message))
+  window.alert = (message?: unknown) => { window.electronAPI.alertSync(message === undefined ? '' : String(message)) }
+}
+
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     <App />
