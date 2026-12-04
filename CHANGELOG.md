@@ -2,6 +2,18 @@
 
 Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert.
 
+## [1.4.21] - 2026-12-04
+
+**Der Chat im Agent-Tab beantwortet Fragen jetzt auch aus Ihren eigenen Notizen, mit Quellenangaben.** Schalten Sie im Chat „Notizen“ ein, sucht die App zu jeder Frage passende Stellen in Ihrem Vault und nennt unter der Antwort, aus welchen Notizen sie stammt. Außerdem behoben: Ein fehlendes Signaturbild verhindert den Mailversand nicht mehr.
+
+### Hintergrund
+
+- **Notizen im Chat:** Der Schalter gilt für das ganze Gespräch und setzt den Vault-Index voraus (Einstellungen → KI & Modelle → Vault-Index). Gesucht wird immer auf Ihrem Rechner; an das Antwortmodell gehen bis zu acht Auszüge. Findet die Suche nichts Passendes, wird kein Modell gefragt, und Sie können die Frage ohne Notizen beantworten lassen. Die Websuche ruht, solange „Notizen“ eingeschaltet ist.
+- **Anbieter im Netz:** Läuft der Chat über einen Cloud-Anbieter, gehen Auszüge aus Ihren Notizen nur mit der eigenen Freigabe „Notizen im Chat“ hinaus (Einstellungen → Cloud-Anbieter). Ein Widerruf gilt sofort.
+- **Folgefragen (experimentell, standardmäßig aus):** Eine Nachfrage wie „und wann war das?“ kann die App vor der Suche so umformulieren, dass sie für sich steht. Die umformulierte Frage steht sichtbar unter Ihrer eigenen. Kleine lokale Modelle formulieren dabei gelegentlich ungeschickt um; deshalb ist der Schalter zunächst aus.
+- **Signaturbild:** Seit Version 1.4.20 brach der Versand mit „Bitte neu wählen“ ab, wenn in den E-Mail-Einstellungen ein Signaturbild hinterlegt war, dessen Datei fehlte, etwa nach einem Vault-Wechsel. Jetzt geht die Mail ohne das Bild hinaus, und unter der Sendebestätigung steht ein Hinweis.
+- **Kleinigkeiten:** Rückfragen der App zeigen „Abbrechen“ statt „Cancel“. Die Suche in den Einstellungen findet „Vault-Index“ und „Folgefragen“.
+
 ## [1.4.20] - 2026-12-03
 
 **Dieses Update schließt mehrere Sicherheitslücken, die eine Sicherheitsprüfung der App gefunden hat. Installieren Sie es zügig.** Dateien außerhalb Ihrer Vaults bleiben jetzt auch dann geschützt, wenn fremder Code in die App-Oberfläche gelangt, etwa über eine präparierte Notiz. Das integrierte Terminal fragt vor dem ersten Öffnen nach, und die Sandbox des Agenten lässt keine Daten mehr über den Browser hinaus.
