@@ -8,10 +8,26 @@
 export interface ParsedCard { front: string; back: string; topic: string }
 
 function tryJson(s: string): unknown {
+  // Erst unverändert (Codex F20): die Aufräumschritte unten greifen auch IN Textwerten — eine
+  // gültige Karte mit „,]“ im Text hätte sonst ihr Komma verloren.
   try {
-    return JSON.parse(s.replace(/,\s*]/g, ']').replace(/,\s*}/g, '}'))
+    return JSON.parse(s)
   } catch {
-    return undefined
+    // weiter mit den Reparaturen
+  }
+  const cleaned = s.replace(/,\s*]/g, ']').replace(/,\s*}/g, '}')
+  try {
+    return JSON.parse(cleaned)
+  } catch {
+    // Kleine lokale Modelle verlieren gelegentlich das öffnende Anführungszeichen eines Schlüssels:
+    // `{"front":"…",back":"…"}` (real: qwen3.5:4b, 04.12.2026 — jede Karte war inhaltlich richtig,
+    // gelesen wurde keine). Repariert werden NUR die drei bekannten Schlüssel an einer
+    // Schlüsselposition (nach `{` oder `,`), und nur als zweiter Versuch.
+    try {
+      return JSON.parse(cleaned.replace(/([{,]\s*)(front|back|topic)"\s*:/g, '$1"$2":'))
+    } catch {
+      return undefined
+    }
   }
 }
 

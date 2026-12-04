@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react'
-import { useUIStore, AI_LANGUAGES, MODULE_CATEGORIES, type ModuleCategory, type ModuleDescriptor } from '../../stores/uiStore'
+import { useUIStore, setPetrolVaultFollowUpDurable, AI_LANGUAGES, MODULE_CATEGORIES, type ModuleCategory, type ModuleDescriptor } from '../../stores/uiStore'
 import { MODULES, isModuleEnabled, setModuleEnabled, useIsModuleEnabled, isPluginModule, pluginIdsForModule } from '../../utils/modules'
 import { PluginSlot, getSettingsSections } from '../../plugins/slots'
 import { SETTINGS_SECTION_SLOT } from '@mindgraph/plugin-api'
@@ -1025,6 +1025,8 @@ export const Settings: React.FC<SettingsProps> = ({ isOpen, onClose, initialTab,
   const searchWebResearchEnabled = useIsModuleEnabled('web-research')
   const petrolWebLoop = useUIStore(s => s.petrolWebLoop)
   const setPetrolWebLoop = useUIStore(s => s.setPetrolWebLoop)
+  const petrolVaultFollowUp = useUIStore(s => s.petrolVaultFollowUp)
+  const petrolVaultSaving = useUIStore(s => s.petrolVaultFollowUpSaving)
   const petrolWebCheckMarks = useUIStore(s => s.petrolWebCheckMarks)
   const petrolChatRetentionDays = useUIStore(s => s.petrolChatRetentionDays)
   const setPetrolChatRetentionDays = useUIStore(s => s.setPetrolChatRetentionDays)
@@ -1822,6 +1824,9 @@ export const Settings: React.FC<SettingsProps> = ({ isOpen, onClose, initialTab,
                       <Card anchor="ai-vault-index">
                         <p className="sui-intro">{t('settings.vaultIndex.subtitle')}</p>
                         <VaultIndexSection />
+                        <Row label={t('petrolChat.vaultFollowUpLabel')} hint={t('petrolChat.vaultFollowUpHint')}>
+                          <Toggle checked={petrolVaultFollowUp} disabled={petrolVaultSaving} onChange={v => { void setPetrolVaultFollowUpDurable(v) }} ariaLabel={t('petrolChat.vaultFollowUpLabel')} />
+                        </Row>
                       </Card>
                     </>
                   )}

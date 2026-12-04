@@ -24,7 +24,7 @@ import { create } from 'zustand'
 import type { AgentTabMode } from '../../shared/workFocus'
 import type { CloudProviderId } from '../../shared/llmBackend'
 import type { WebFetchFailure, WebSource } from '../../shared/webChat'
-import { asksAboutOldWebSources, completedTurns, HISTORY_LIMIT, lastVisibleAnswerIsWeb, webTopicQuestions } from '../utils/chatHistory'
+import { asksAboutOldWebSources, completedTurns, HISTORY_LIMIT, inModelHistory, lastVisibleAnswerIsWeb, webTopicQuestions } from '../utils/chatHistory'
 import { planImageHistory, type ChatImage } from '../../shared/chatImages'
 import type { PetrolChatMessage, PetrolChatStorageMode, PetrolChatStorageState, PetrolConvResult } from '../../shared/petrolChat'
 import { useUIStore } from './uiStore'
@@ -69,6 +69,12 @@ export interface PetrolChatScope {
   cloudProvider: CloudProviderId | null
   /** Globus für die nächste Nachricht; geht nach jedem Senden aus. */
   webArmed: boolean
+  /**
+   * Schalter „Notizen“: Fragen dieses Gesprächs gehen an die eigenen Notizen (Vault-Index). Je
+   * Gespräch, beginnt immer aus und wird nicht über Gespräche hinweg gemerkt (Nutzerentscheidung
+   * 04.12.2026). Solange er an ist, pausiert die Websuche — Notizen und Web nie im selben Wechsel.
+   */
+  vaultArmed: boolean
   /** Suchwörter im Feld; null = noch nicht bearbeitet (Vorschlag = Frage). */
   webQuery: string | null
   /** „Gründlich suchen“ für die nächste Webfrage; geht nach jedem Senden aus (eine Wahl je Frage, R1). */
@@ -102,6 +108,8 @@ export interface PetrolSendOptions {
   web?: { query: string; deep?: boolean; auto?: boolean; verify?: boolean }
   /** Gesetzt = Nachfrage aus eingefrorenen Auszügen, ohne neue Suche. */
   followUp?: { snapshotId: string }
+  /** Frage an die eigenen Notizen (Schalter „Notizen“). Schließt Websuche, Nachfrage und Bilder aus. */
+  vault?: boolean
   /** Bilder dieser Frage (Entwurf oder „Erneut senden“). Nicht mit Websuche/Nachfrage. */
   images?: ChatImage[]
   /** Offener Vault — das Gespräch hängt fest daran (Rev. 9 Punkt 26). */
@@ -118,6 +126,8 @@ interface PetrolChatState {
   setDraftImages: (id: string, images: ChatImage[]) => void
   setModel: (id: string, patch: Partial<Pick<PetrolChatScope, 'localModel' | 'cloudProvider'>>) => void
   setWeb: (id: string, patch: Partial<Pick<PetrolChatScope, 'webArmed' | 'webQuery' | 'webDeep'>>) => void
+  /** Schalter „Notizen“ für dieses Gespräch. An hebt eine vorgemerkte Web-Nachfrage auf. */
+  setVaultArmed: (id: string, on: boolean) => void
   /** Fragt den Main, welche Snapshots dieses Gesprächs noch abrufbar sind, und merkt sich die übrigen. */
   checkSnapshots: (id: string) => Promise<void>
   /** „Hiermit weiterfragen“: Kennung setzen oder aufheben. Schaltet den Globus aus. */
@@ -150,6 +160,7 @@ function freshScope(): PetrolChatScope {
     localModel: '',
     cloudProvider: null,
     webArmed: useUIStore.getState().petrolWebSticky === true,
+    vaultArmed: false,
     webQuery: null,
     webDeep: false,
     followUp: null,
@@ -295,6 +306,7 @@ export const usePetrolChatStore = create<PetrolChatState>((set, get) => {
     setDraftImages: (id, images) => patch(id, { draftImages: images }),
     setModel: (id, p) => patch(id, p),
     setWeb: (id, p) => patch(id, { ...p, ...(p.webArmed ? { followUp: null } : {}) }),
+    setVaultArmed: (id, on) => patch(id, { vaultArmed: on, ...(on ? { followUp: null, webQuery: null } : {}) }),
     checkSnapshots: async id => {
       const sc = get().scopes[id]
       if (!sc) return
@@ -334,9 +346,13 @@ export const usePetrolChatStore = create<PetrolChatState>((set, get) => {
         if (get().activeScope || opening.has(id)) return
       }
       const gen = generation(id)
-      const web = opts.web
-      const follow = opts.followUp
+      // Notiz-Frage: eine eigene Art. Websuche, Nachfrage und Bilder gibt es dabei nicht — auch
+      // wenn ein Aufrufer sie mitschickt (Notizen und Web nie im selben Wechsel).
+      const vaultQ = opts.vault === true
+      const web = vaultQ ? undefined : opts.web
+      const follow = vaultQ ? undefined : opts.followUp
       const images = opts.images ?? []
+      if (vaultQ && images.length) return
       // Bild und Websuche gehen nicht zusammen (Rev. 7 Punkt 22); die Oberfläche sperrt das schon.
       if (images.length && (web || follow)) return
       ensureListener()
@@ -362,7 +378,10 @@ export const usePetrolChatStore = create<PetrolChatState>((set, get) => {
         }
         if (!o.ok) {
           const before0 = get().scope(id).messages
-          patch(id, { messages: [...before0, { role: 'user', content: question, at: Date.now() }, { role: 'assistant', content: o.error, error: true, at: Date.now() + 1 }], draft: '' })
+          // Auch hier trägt eine Notiz-Frage ihre Herkunft (Codex F13): sonst schickte „Erneut
+          // senden“ sie als normale Chat-Frage — still aus Modellwissen oder über die Websuche.
+          const mark = vaultQ ? { origin: 'vault' as const } : {}
+          patch(id, { messages: [...before0, { role: 'user', content: question, ...mark, at: Date.now() }, { role: 'assistant', content: o.error, error: true, ...mark, at: Date.now() + 1 }], draft: '' })
           return
         }
         conv = { id: o.id, vault }
@@ -377,10 +396,10 @@ export const usePetrolChatStore = create<PetrolChatState>((set, get) => {
       // Nur Anzeige: dieselben Regeln wie im Main, damit Stopp-Hinweise und „feste Antwort“ sofort
       // stimmen. Was ans Modell geht, entscheidet der Main (Rev. 4).
       const webTopics = webTopicQuestions(before)
-      const appNote = !web && !follow && !images.length && webTopics.length > 0 && asksAboutOldWebSources(question, { topics: webTopics.map(q => q.text), lastAnswerWasWeb: lastVisibleAnswerIsWeb(before) })
+      const appNote = !vaultQ && !web && !follow && !images.length && webTopics.length > 0 && asksAboutOldWebSources(question, { topics: webTopics.map(q => q.text), lastAnswerWasWeb: lastVisibleAnswerIsWeb(before) })
       let dropped = 0
-      if (!web && !follow && !appNote) {
-        const withImages = completedTurns(before).filter(m => m.origin !== 'web').slice(-HISTORY_LIMIT)
+      if (!vaultQ && !web && !follow && !appNote) {
+        const withImages = completedTurns(before).filter(inModelHistory).slice(-HISTORY_LIMIT)
           .map(m => ({ role: m.role, content: m.content, imageIds: m.images?.map(i => i.id) ?? [] }))
         withImages.push({ role: 'user', content: question, imageIds: images.map(i => i.id) })
         const plan = planImageHistory(withImages, new Set(withImages.flatMap(m => m.imageIds)))
@@ -388,7 +407,9 @@ export const usePetrolChatStore = create<PetrolChatState>((set, get) => {
       }
       const questionAt = Date.now()
       patch(id, {
-        messages: [...before, follow
+        messages: [...before, vaultQ
+          ? { role: 'user', content: question, origin: 'vault', at: questionAt }
+          : follow
           ? { role: 'user', content: question, origin: 'web', followUp: true, followUpSnapshotId: follow.snapshotId, at: questionAt }
           // Automatische Websuche: ob gesucht wird, steht erst nach der Entscheidung im Main fest —
           // bis dahin keine Web-Marke an der Frage.
@@ -396,7 +417,7 @@ export const usePetrolChatStore = create<PetrolChatState>((set, get) => {
             ? { role: 'user', content: question, origin: 'web', ...(web.deep ? { webDeep: true } : { webQuery: web.query }), at: questionAt }
             : { role: 'user', content: question, ...(images.length ? { images } : {}), at: questionAt }],
         streaming: appNote ? null : '',
-        active: appNote ? null : { ...opts.run, ...(!web && !follow && webTopics.length ? { webTopics: webTopics.length } : {}), ...(dropped ? { imagesDropped: dropped } : {}) },
+        active: appNote ? null : { ...opts.run, ...(!vaultQ && !web && !follow && webTopics.length ? { webTopics: webTopics.length } : {}), ...(dropped ? { imagesDropped: dropped } : {}) },
         draft: '',
         // Der Globus bleibt, wie er ist (Nutzerwunsch 28.10.2026: sonst musste man ihn bei jeder
         // Frage neu anklicken). Suchfeld und Schalter „gründlich“ starten beim nächsten Mal neu.
@@ -411,7 +432,7 @@ export const usePetrolChatStore = create<PetrolChatState>((set, get) => {
         res = await window.electronAPI.petrolConvSend(vault, conv.id, {
           requestId: req,
           question,
-          kind: follow ? 'follow-up' : web ? 'web' : 'chat',
+          kind: vaultQ ? 'vault' : follow ? 'follow-up' : web ? 'web' : 'chat',
           ...(web ? { web: { query: web.query, ...(web.deep ? { deep: true } : {}), ...(web.auto ? { auto: true } : {}), ...(web.verify ? { verify: true } : {}) } } : {}),
           ...(follow ? { followUpSnapshotId: follow.snapshotId } : {}),
           ...(images.length ? { images } : {}),
@@ -438,7 +459,7 @@ export const usePetrolChatStore = create<PetrolChatState>((set, get) => {
       if (!sc) return
       if (!res.ok) {
         // Der Main hat die Frage gar nicht angenommen (Prüfung) — Fehler sichtbar an der Frage.
-        patch(id, { messages: [...sc.messages, { role: 'assistant', content: res.error, error: true, ...(web || follow ? { origin: 'web' as const } : {}), at: Date.now() }], streaming: null, active: null, webProgress: null })
+        patch(id, { messages: [...sc.messages, { role: 'assistant', content: res.error, error: true, ...(vaultQ ? { origin: 'vault' as const } : web || follow ? { origin: 'web' as const } : {}), at: Date.now() }], streaming: null, active: null, webProgress: null })
         return
       }
       const messages = withLocalImageBytes(res.messages, sc.messages, images)
@@ -463,6 +484,9 @@ export const usePetrolChatStore = create<PetrolChatState>((set, get) => {
       const before = last && last !== lastRaw ? [...sc.messages.slice(0, -1), last] : sc.messages
       const webMark: Partial<PetrolChatMessage> = last?.origin === 'web'
         ? { origin: 'web', webPartial: sc.webProgress?.sources ? { sources: sc.webProgress.sources, failures: sc.webProgress.failures ?? [], notFetched: sc.webProgress.notFetched ?? 0 } : undefined }
+        // Ein gestoppter Notiz-Wechsel behält seine Herkunft (Codex F06) — sonst gälte das
+        // Bruchstück bis zur Antwort des Main als normale Antwort.
+        : last?.origin === 'vault' ? { origin: 'vault' }
         : {
             ...(sc.active?.webTopics ? { webTopicsUsed: sc.active.webTopics } : {}),
             ...(sc.active?.imagesDropped ? { imagesDropped: sc.active.imagesDropped } : {})
@@ -500,7 +524,7 @@ export const usePetrolChatStore = create<PetrolChatState>((set, get) => {
       if (get().activeScope === id) { currentRequest = null; set({ activeScope: null }) }
       closeConv(sc?.conv ?? null)
       // Neues Gespräch startet wie ein neuer Tab mit dem gemerkten Globus (Codex F06).
-      patch(id, { conv: null, messages: [], goneSnapshots: [], streaming: null, active: null, draft: '', webProgress: null, webArmed: useUIStore.getState().petrolWebSticky === true, webQuery: null, webDeep: false, followUp: null })
+      patch(id, { conv: null, messages: [], goneSnapshots: [], streaming: null, active: null, draft: '', webProgress: null, webArmed: useUIStore.getState().petrolWebSticky === true, vaultArmed: false, webQuery: null, webDeep: false, followUp: null })
     },
 
     dispose: id => {
@@ -546,7 +570,7 @@ export const usePetrolChatStore = create<PetrolChatState>((set, get) => {
         if (!o.ok) return o.error
         closeConv(get().scope(id).conv)
         // Geladene Antworten werden nie still als Nachfrage vorgemerkt (Rev. 9 Punkt 28).
-        patch(id, { conv: { id: o.id, vault: vaultPath }, storage: o.storage, messages: o.messages, goneSnapshots: [], streaming: null, active: null, webProgress: null, followUp: null })
+        patch(id, { conv: { id: o.id, vault: vaultPath }, storage: o.storage, messages: o.messages, goneSnapshots: [], streaming: null, active: null, webProgress: null, followUp: null, vaultArmed: false })
         return null
       } finally {
         if (openingOwner.get(id) === gen) { opening.delete(id); openingOwner.delete(id) }

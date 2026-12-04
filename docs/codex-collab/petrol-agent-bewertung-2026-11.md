@@ -326,7 +326,7 @@ Aus dem, was ich beim Prüfen gesehen habe — jeweils mit Angabe, wie sicher ic
   - **Teil 1: befürwortet.** Petrol-Chat und Vault-Wissen sollen zusammenkommen. Damit ändert sich die Zusage „Liest keine Notizen von selbst“; sie muss in Statuszeile und Main-Durchsetzung mitgezogen werden. Noch nicht festgelegt (Claudes Bedingungen aus der Stellungnahme, vom Nutzer weder bestätigt noch abgelehnt): Schalter je Nachricht oder je Gespräch, eigene Cloud-Zustimmung, kein Vault-Zugriff und Websuche im selben Wechsel, Speicherung von Vault-Auszügen im Verlauf.
   - **Teil 2: der Agent soll Bilder lesen dürfen.** Das löst die Entscheidung vom 02.11.2026 (F36, nur lokal erkannter Text) für die Zeit nach 1.2 ab. Noch nicht festgelegt: der Weg (Claudes Vorschlag: einzelner Beschreibungsaufruf mit Textergebnis statt Bild in der Schleife) und ob das auch für Cloud-Modelle gilt (dann mit eigener Zustimmung wie im Chat).
   - Beides ist eine Richtungsentscheidung, kein Bauauftrag: je ein eigener Plan mit Prüfung steht aus.
-  - Plan zu Teil 2 (Entwurf 1): `agent-bilder-sehen.md`. Plan zu Teil 1 steht noch aus.
+  - Plan zu Teil 2 (Entwurf 1): `agent-bilder-sehen.md`. Plan zu Teil 1 (Entwurf 1, 04.12.2026): `petrol-chat-vault-wissen.md`.
 - **Offen beim Nutzer:** Reihenfolge freigeben; bei F05 die oben genannten offenen Einzelheiten.
 - **Offen für Antigravity/Codex:** Gegenrede zu F03 (Messvorbehalt) und zu den Bedingungen für F04; Nachprüfung von Punkt 3 unter „Was in der Liste fehlt“.
 

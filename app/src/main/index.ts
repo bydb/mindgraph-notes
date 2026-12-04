@@ -127,6 +127,7 @@ import { resolveContextWindow } from '../shared/contextBudget'
 import { registerEmailIpc } from './email/ipc'
 import { registerTerminalIpc, killTerminal } from './terminal/ipc'
 import { registerVaultImportIpc } from './vaultImport/ipc'
+import { registerVaultRagIpc } from './rag/ipc'
 import { registerPolystrataIpc } from './polystrata/ipc'
 import { registerUpdateIpc } from './update/ipc'
 import { registerNoteAgentIpc, classifyAgentRoute } from './noteAgent/ipc'
@@ -137,11 +138,14 @@ import { gatherWebSources, defaultWebGatherDeps } from './llm/petrolWebChat'
 import { runDeepResearch, type DeepResult } from './llm/petrolDeepSearch'
 import { LOOP_LIMITS, runLoopResearch } from './llm/petrolWebLoop'
 import { DEEP_LIMITS, checkQuestionTerms, maxPagesForPlace } from '../shared/webChatDeep'
-import { isEmailDraftCloudAllowed, type CloudProviderSettings } from '../shared/llmBackend'
+import { isEmailDraftCloudAllowed, isPetrolVaultCloudAllowed, CLOUD_PROVIDER_META, shortenCloudModelId, type CloudProviderSettings } from '../shared/llmBackend'
 import { friendlyOllamaError, ollamaErrorDetail } from '../shared/ollamaError'
 import { WEB_CHAT_CHARS_PER_TOKEN, freezeWebSourcesToFit, stripStrayThink, petrolCloudAllowed, type QueueEntry, type WebDeepInfo, sentenceExtras, webChatCharBudget, webChatWideLimits, type WebChatWideLimits, webChatNumCtx, contextLengthFromShow, WEB_CHAT_MAX_SOURCES, WEB_CHAT_SOURCES_MAX, type WebChatProvenance, type WebChatResult, type PetrolWebRequest, type WebFetchFailure, type WebSkippedHit, type WebSource } from '../shared/webChat'
 import { WebSnapshotStore, sanitizeScopeId, sanitizeSnapshotId } from './llm/petrolWebSnapshots'
-import { PetrolConversations, parseSendRequest, withoutImageBytes, type RouteRunInput, type RouteRunResult, type TurnTap, type WebProgressEvent } from './petrolChats/conversation'
+import { PetrolConversations, parseSendRequest, withoutImageBytes, type RouteRunInput, type RouteRunResult, type TurnTap, type VaultRunInput, type VaultRunResult, type WebProgressEvent } from './petrolChats/conversation'
+import { runVaultTurn, sendVaultToCloud } from './petrolChats/vaultTurn'
+import { followUpHistoryIfEnabled } from '../shared/vaultFollowUp'
+import { chatAnswerCardSource, chatCardSourceLabel } from '../shared/chatFlashcards'
 import { buildRouteMessages, parseRouteReply, resolveRoute } from './llm/petrolRoute'
 import { parseFlashcardReply } from '../shared/flashcardParse'
 import { petrolChatStorage } from './petrolChats/electronCrypto'
@@ -197,13 +201,10 @@ import { registerNoteSkillsIpc } from './noteAgent/skillsIpc'
 import { rememberRemoteOllamaModels } from '../shared/modelCompatibility'
 import { OllamaCapabilityResolver, parseOllamaModels } from './ollamaCapabilities'
 import { VaultRagManager } from './rag/vaultRagManager'
-import { locateSource, type SourceRef } from './rag/vaultRetrieve'
 import { wrapIpcWithOllamaActivity, withOllamaActivity } from './rag/ollamaActivity'
 import { resolveLocalModel, describeLocalModelError } from './rag/localModel'
-import type { VaultQueryFilters } from '../shared/rag/vaultIndex'
 import { analyzeCitations } from '../shared/rag/citations'
 import { canonicalizeAllowingMissing, resolveInsideBase } from './safePath'
-import { buildVaultPrompt } from './rag/vaultPrompt'
 import { createHostFactory, type HostServices } from './plugins/host'
 import * as nativeServices from './plugins/nativeServices'
 import { buildKeyring, RESERVED_PLUGIN_IDS } from './plugins/runtime/keyring'
@@ -6346,6 +6347,78 @@ async function runPetrolRoute(i: RouteRunInput): Promise<RouteRunResult> {
   }
 }
 
+/**
+ * Notiz-Wechsel des Petrol-Chats (main/petrolChats/vaultTurn.ts): Frage an die eigenen Notizen
+ * über den Vault-Index. Hier nur die Verdrahtung — Abbruch über dieselbe Kennung wie jede
+ * Petrol-Anfrage, Textstücke auf dem Kanal des Chats, Modellaufruf über den Weg der Webantwort
+ * (Ollama mit `num_ctx`, Cloud über den Anbieter). Die Regeln stehen in vaultTurn.ts.
+ */
+/** Freigabe 'petrol-vault' — jedes Mal frisch von der Platte; nicht lesbar heißt nicht freigegeben. */
+async function petrolVaultCloudAllowedNow(cloud: { model: string; provider: 'openrouter' | 'llmbase' }): Promise<boolean> {
+  try {
+    const ui = await loadUISettings()
+    return isPetrolVaultCloudAllowed(cloud, ui.ollama as { openrouter?: CloudProviderSettings; llmbase?: CloudProviderSettings } | undefined)
+  } catch {
+    return false
+  }
+}
+
+async function runPetrolVault(event: IpcMainInvokeEvent, i: VaultRunInput): Promise<VaultRunResult> {
+  const claimed = claimPetrolRequest(event.sender.id, 'petrol', i.requestId)
+  if (claimed === 'duplicate') return { success: false, error: 'Diese Anfrage läuft bereits.' }
+  if (!claimed) return { success: false, error: 'Anfrage ohne Kennung.' }
+  const onDestroyed = () => claimed.controller.abort()
+  event.sender.once('destroyed', onDestroyed)
+  const mgr = getVaultRagManager()
+  try {
+    return await runVaultTurn(
+      // Folgefragen eigenständig machen (Stufe 3): nur mit ausdrücklich eingeschaltetem Schalter
+      // (Opt-in, Codex F17/F21). Der Main liest ihn selbst; fehlt er oder sind die Einstellungen
+      // nicht lesbar, gibt es keinen Verlauf.
+      { vault: i.vault, question: i.question, model: i.model, backend: i.backend, cloud: i.cloud, history: followUpHistoryIfEnabled(await loadUISettings().catch(() => null), i.history) },
+      claimed.controller.signal,
+      delta => { if (!event.sender.isDestroyed()) event.sender.send('petrol-chat-chunk', { requestId: i.requestId, delta }) },
+      {
+        isQueryable: vault => mgr.isQueryable(vault),
+        // Die Einbettung der Frage rechnet immer lokal — auch wenn die Antwort über die Cloud geht.
+        query: (vault, question, signal) => withOllamaActivity('vault-query', () => mgr.query(vault, question, undefined, { signal })),
+        // Jedes Mal frisch von der Platte: die Freigabe kann zwischen Suche und Versand entzogen werden.
+        cloudAllowed: petrolVaultCloudAllowedNow,
+        resolveLocal: async model => (await resolveLocalModel(model, { fresh: true })).name,
+        describeError: describeLocalModelError,
+        stream: async (route, messages, signal, onDelta) => {
+          if (route.kind === 'cloud') {
+            // Erst den Schlüssel laden, DANN die Freigabe noch einmal lesen, dann senden (Codex
+            // F14): vorher lag das Laden des Schlüssels zwischen letzter Prüfung und Versand.
+            // Danach folgt bis zum Netzaufruf nur noch die allgemeine Cloud-Sperre des Transports.
+            return sendVaultToCloud({
+              resolveKey: () => resolveCloudChatOptions(route.cloud),
+              allowed: () => petrolVaultCloudAllowedNow(route.cloud),
+              aborted: () => signal.aborted,
+              send: resolved => streamCloudChat(messages, { backend: resolved.backend, apiKey: resolved.key, model: resolved.model, signal: AbortSignal.any([signal, AbortSignal.timeout(300_000)]), telemetryModule: 'chat', disableMiddleOut: true }, onDelta)
+            })
+          }
+          // Ollama bekommt immer num_ctx: ohne schneidet es einen langen Prompt still VORNE ab —
+          // dort stehen die Regeln. Derselbe Wert wie bei Webantworten (mindestens 8192).
+          const totalChars = messages.reduce((n, m) => n + m.content.length, 0)
+          const numCtx = webChatNumCtx(totalChars, await ollamaContextLength(route.model))
+          return withOllamaActivity('petrol-vault-chat', () =>
+            streamPetrolWebModel({ model: route.model, backend: 'ollama', cloud: null } as unknown as PetrolWebParams, messages, signal, onDelta, numCtx, true))
+        },
+        routeLabel: route => route.kind === 'cloud'
+          ? `${CLOUD_PROVIDER_META[route.cloud.provider].label} · ${shortenCloudModelId(route.cloud.model)}`
+          : route.model,
+        sanitize: sanitizeUntrustedText,
+        language: async () => currentLanguage,
+        log: msg => console.warn(msg)
+      }
+    )
+  } finally {
+    releasePetrolRequest(claimed)
+    if (!event.sender.isDestroyed()) event.sender.removeListener('destroyed', onDestroyed)
+  }
+}
+
 /** Laufende Gesprächsanfragen → ihr IPC-Ereignis. Schlüssel Fenster + Kennung (F82). */
 const petrolConvEvents = new Map<string, IpcMainInvokeEvent>()
 const petrolConvKey = (senderId: number, requestId: string) => `${senderId}:${requestId}`
@@ -6370,6 +6443,11 @@ function petrolConversations(): PetrolConversations {
       if (!ev) return { success: false, error: 'Anfrage ist keinem Fenster zugeordnet.' }
       const { senderId: _sender, ...params } = i
       return runPetrolWeb(tappedEvent(ev, tap), params as unknown as PetrolWebParams) as Promise<{ success: boolean; result?: WebChatResult; error?: string }>
+    },
+    runVault: async (i, tap) => {
+      const ev = petrolConvEvents.get(petrolConvKey(i.senderId, i.requestId))
+      if (!ev) return { success: false, error: 'Anfrage ist keinem Fenster zugeordnet.' }
+      return runPetrolVault(tappedEvent(ev, tap), i)
     },
     route: (i) => runPetrolRoute(i),
     abort: (senderId, requestId) => {
@@ -6573,6 +6651,21 @@ ipcMain.handle('petrol-conv-send', async (event, vaultPath: unknown, id: unknown
     return r.ok ? { ...r, messages: withoutImageBytes(r.messages) } : r
   } finally {
     petrolConvEvents.delete(evKey)
+  }
+})
+
+/**
+ * Schalter „Notizen“: Ist der Vault-Index dieses Vaults abfragbar (Modul an, Index eingeschaltet
+ * und vorhanden, Embedding-Modell lokal)? Nur die günstige Vorprüfung für die Anzeige — jede
+ * Notiz-Frage prüft im Main erneut (`runVaultTurn`).
+ */
+ipcMain.handle('petrol-vault-ready', async (event, vaultPath: unknown) => {
+  if (!isTrustedSender(event)) return false
+  try {
+    const vault = await petrolChatVault(vaultPath)
+    return vault ? await getVaultRagManager().isQueryable(vault) : false
+  } catch {
+    return false
   }
 })
 
@@ -7854,267 +7947,14 @@ ipcMain.handle('project-rag-answer', wrapIpcWithOllamaActivity('project-rag-answ
   }
 }))
 
+// Vault-Index (Einstellungen, Aufbau, Abfrage, Antwort): main/rag/ipc.ts
+registerVaultRagIpc({ assertApprovedVault, assertSafePath, getVaultRagManager, loadUISettings, sanitizeUntrustedText, ollamaApiUrl: OLLAMA_API_URL })
+
 // Semantisches Re-Ranking ambiger Projekt-Kandidaten (Mail→Projekt).
 // WICHTIG: Das deterministische Gate (gateProjectMatch) bleibt die Quelle der
 // Wahrheit — dieser Handler ordnet NUR die UI-Kandidatenliste um, er ordnet NIE
 // autonom zu. Nutzt ausschließlich BEREITS gebaute Indizes (kein Auto-Build →
 // kein Ollama-Sturm beim Mail-Klick). Query wird genau EINMAL eingebettet.
-// ─── Vault-RAG (Phase 1): Opt-in, Index-Aufbau, Abfrage ───────────────────────
-// Konfiguration ist Vault-Eigenschaft (vault-settings.json), Build und Staging sind
-// gerätelokal. Alle Handler prüfen den Vault-Root; Modelle werden Main-seitig aus
-// den UI-Einstellungen gelesen und an der Embedding-Grenze auf „lokal" geprüft.
-
-ipcMain.handle('vault-rag-status', async (_event, vaultPath: string) => {
-  try {
-    assertApprovedVault(vaultPath, 'vault-rag-status')
-    return { success: true, status: await getVaultRagManager().getStatus(vaultPath) }
-  } catch (err) {
-    return { success: false, error: err instanceof Error ? err.message : String(err) }
-  }
-})
-
-ipcMain.handle('vault-rag-config-set', async (_event, vaultPath: string, patch: { enabled?: boolean; excludeFolders?: string[] }) => {
-  try {
-    assertApprovedVault(vaultPath, 'vault-rag-config-set')
-    const safePatch: { enabled?: boolean; excludeFolders?: string[] } = {}
-    if (typeof patch?.enabled === 'boolean') safePatch.enabled = patch.enabled
-    if (Array.isArray(patch?.excludeFolders)) safePatch.excludeFolders = patch.excludeFolders.filter((x): x is string => typeof x === 'string').slice(0, 200)
-    return { success: true, config: await getVaultRagManager().setConfig(vaultPath, safePatch) }
-  } catch (err) {
-    return { success: false, error: err instanceof Error ? err.message : String(err) }
-  }
-})
-
-ipcMain.handle('vault-rag-estimate', async (_event, vaultPath: string) => {
-  try {
-    assertApprovedVault(vaultPath, 'vault-rag-estimate')
-    return { success: true, estimate: await getVaultRagManager().estimate(vaultPath) }
-  } catch (err) {
-    return { success: false, error: err instanceof Error ? err.message : String(err) }
-  }
-})
-
-ipcMain.handle('vault-rag-build', async (_event, vaultPath: string) => {
-  try {
-    assertApprovedVault(vaultPath, 'vault-rag-build')
-    const res = await getVaultRagManager().startBuild(vaultPath, 'full')
-    return res.ok ? { success: true, jobId: res.jobId } : { success: false, error: res.error, jobId: res.jobId }
-  } catch (err) {
-    return { success: false, error: err instanceof Error ? err.message : String(err) }
-  }
-})
-
-ipcMain.handle('vault-rag-build-control', async (_event, vaultPath: string, action: 'pause' | 'resume' | 'cancel') => {
-  try {
-    assertApprovedVault(vaultPath, 'vault-rag-build-control')
-    const m = getVaultRagManager()
-    const ok = action === 'pause' ? m.pause(vaultPath) : action === 'resume' ? m.resume(vaultPath) : await m.cancel(vaultPath)
-    return { success: ok, error: ok ? undefined : 'Kein laufender Index-Aufbau' }
-  } catch (err) {
-    return { success: false, error: err instanceof Error ? err.message : String(err) }
-  }
-})
-
-ipcMain.handle('vault-rag-query', async (_event, vaultPath: string, query: string, filters: VaultQueryFilters | undefined, opts: { topK?: number; minScore?: number; perFileCap?: number } | undefined, requestId: string) => {
-  try {
-    assertApprovedVault(vaultPath, 'vault-rag-query')
-    if (typeof query !== 'string' || !query.trim()) return { success: false, requestId, error: 'Leere Frage' }
-    const safeOpts = {
-      topK: typeof opts?.topK === 'number' ? Math.max(1, Math.min(20, Math.floor(opts.topK))) : undefined,
-      minScore: typeof opts?.minScore === 'number' ? Math.max(0, Math.min(1, opts.minScore)) : undefined,
-      perFileCap: typeof opts?.perFileCap === 'number' ? Math.max(1, Math.min(10, Math.floor(opts.perFileCap))) : undefined
-    }
-    const result = await withOllamaActivity('vault-query', () => getVaultRagManager().query(vaultPath, query.slice(0, 2000), filters, safeOpts))
-    return { success: true, requestId, ...result }
-  } catch (err) {
-    return { success: false, requestId, error: describeLocalModelError(err) }
-  }
-})
-
-// ─── Vault-RAG (Phase 2, klein): Antwort mit Nummern-Zitaten + Zitatprüfung ────
-// Chat-Modell kommt Main-seitig aus ui-settings.json (Override `vault-rag`, sonst
-// selectedModel) und muss nachweislich lokal sein — der Vault enthält Mail-Notizen.
-// Jedes Ereignis trägt die requestId; Abbruch über eigenen IPC mit AbortController.
-
-const vaultAnswerControllers = new Map<string, AbortController>()
-
-async function resolveVaultChatModel(): Promise<string> {
-  const ui = await loadUISettings().catch(() => ({} as Record<string, unknown>))
-  const ollama = ui.ollama as { selectedModel?: string; moduleModelOverrides?: Record<string, string> } | undefined
-  return ollama?.moduleModelOverrides?.['vault-rag'] || ollama?.selectedModel || ''
-}
-
-ipcMain.handle('vault-rag-answer', async (event, vaultPath: string, query: string, requestId: string, language: 'de' | 'en' = 'de') => {
-  const sendDone = (payload: Record<string, unknown>) => {
-    if (!event.sender.isDestroyed()) event.sender.send('vault-rag-answer-done', { requestId, ...payload })
-  }
-  // Lauf VOR dem ersten await registrieren, an Sender + ID gebunden (Codex F29): Abbruch
-  // greift damit schon während Modellauflösung und Retrieval; Duplikate werden abgelehnt;
-  // ein zerstörtes Fenster beendet den Lauf.
-  if (typeof requestId !== 'string' || !requestId) return { success: false, error: 'requestId fehlt' }
-  const runKey = `${event.sender.id}:${requestId}`
-  if (vaultAnswerControllers.has(runKey)) return { success: false, requestId, error: 'requestId bereits in Gebrauch' }
-  const controller = new AbortController()
-  vaultAnswerControllers.set(runKey, controller)
-  const onDestroyed = () => controller.abort()
-  event.sender.once('destroyed', onDestroyed)
-  const cleanup = () => {
-    vaultAnswerControllers.delete(runKey)
-    if (!event.sender.isDestroyed()) event.sender.removeListener('destroyed', onDestroyed)
-  }
-  try {
-    assertApprovedVault(vaultPath, 'vault-rag-answer')
-    if (typeof query !== 'string' || !query.trim()) {
-      sendDone({ kind: 'error', error: 'Leere Frage' })
-      return { success: false, requestId, error: 'Leere Frage' }
-    }
-    let chatModel: string
-    try {
-      chatModel = (await resolveLocalModel(await resolveVaultChatModel())).name
-    } catch (err) {
-      const error = describeLocalModelError(err)
-      sendDone({ kind: 'error', error })
-      return { success: false, requestId, error }
-    }
-    if (controller.signal.aborted) {
-      sendDone({ kind: 'cancelled' })
-      return { success: false, requestId, error: 'abgebrochen' }
-    }
-
-    return await withOllamaActivity('vault-answer', async () => {
-      const retrieval = await getVaultRagManager().query(vaultPath, query.slice(0, 2000), undefined, { signal: controller.signal })
-      if (controller.signal.aborted) {
-        sendDone({ kind: 'cancelled' })
-        return { success: false, requestId, error: 'abgebrochen' }
-      }
-      if (retrieval.belowFloor) {
-        sendDone({ kind: 'not-found', bestScore: retrieval.bestScore, excludeMismatch: retrieval.excludeMismatch, model: chatModel })
-        return { success: true, requestId, kind: 'not-found' }
-      }
-      if (retrieval.noFreshSource || retrieval.hits.length === 0) {
-        sendDone({ kind: 'no-fresh-source', staleFiles: retrieval.staleFiles, excludeMismatch: retrieval.excludeMismatch, model: chatModel })
-        return { success: true, requestId, kind: 'no-fresh-source' }
-      }
-
-      const systemPrompt = buildVaultPrompt(retrieval.hits, language, sanitizeUntrustedText)
-      // Frisch prüfen unmittelbar vor dem Senden (Codex F35), nicht nur vor dem Retrieval.
-      try {
-        await resolveLocalModel(chatModel, { fresh: true })
-      } catch (err) {
-        const error = describeLocalModelError(err)
-        sendDone({ kind: 'error', error })
-        return { success: false, requestId, error }
-      }
-      const timeout = setTimeout(() => controller.abort(), 300000)
-      const startedAt = Date.now()
-      let firstTokenMs: number | undefined
-      let full = ''
-      try {
-        const response = await fetch(`${OLLAMA_API_URL}/api/chat`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            model: chatModel,
-            messages: [
-              { role: 'system', content: systemPrompt },
-              { role: 'user', content: query }
-            ],
-            stream: true,
-            think: false
-          }),
-          signal: controller.signal
-        })
-        if (!response.ok || !response.body) {
-          const error = friendlyOllamaError(response.status, await response.text().catch(() => ''), chatModel)
-          sendDone({ kind: 'error', error })
-          return { success: false, requestId, error }
-        }
-        const reader = response.body.getReader()
-        const decoder = new TextDecoder()
-        let buffer = ''
-        for (;;) {
-          const { done, value } = await reader.read()
-          if (done) break
-          buffer += decoder.decode(value, { stream: true })
-          const lines = buffer.split('\n')
-          buffer = lines.pop() || ''
-          for (const line of lines) {
-            const t = line.trim()
-            if (!t) continue
-            try {
-              const json = JSON.parse(t) as { message?: { content?: string }; done?: boolean } & OllamaTimings
-              if (json.message?.content) {
-                if (firstTokenMs === undefined) firstTokenMs = Date.now() - startedAt
-                full += json.message.content
-                if (!event.sender.isDestroyed()) event.sender.send('vault-rag-answer-chunk', { requestId, chunk: json.message.content })
-              }
-              if (json.done) {
-                recordLlmRun(fromOllamaResponse(json, { module: 'vault-rag', model: chatModel, wallMs: Date.now() - startedAt, at: startedAt, firstTokenMs }))
-              }
-            } catch {
-              // ungültige JSON-Zeile ignorieren
-            }
-          }
-        }
-      } catch (err) {
-        if (controller.signal.aborted) {
-          sendDone({ kind: 'cancelled' })
-          return { success: false, requestId, error: 'abgebrochen' }
-        }
-        throw err
-      } finally {
-        clearTimeout(timeout)
-      }
-
-      // Prüfer, Anzeige und Export arbeiten auf demselben normalisierten Text: LF-Zeilenenden
-      // (markdown-it-Zeilenkarten) und keine Private-Use-Zeichen (Marker der Anzeige, F25).
-      const answerText = full.replace(/\r\n?/g, '\n').replace(/[\uE000-\uF8FF]/g, '')
-      const report = analyzeCitations(answerText, retrieval.hits.map((h) => h.text), {
-        sourceTitles: retrieval.hits.flatMap((h) => [h.heading, h.fileRel.split('/').pop()?.replace(/\.md$/i, '') ?? ''])
-      })
-      sendDone({
-        kind: 'answer',
-        answer: answerText,
-        hits: retrieval.hits,
-        report,
-        excludeMismatch: retrieval.excludeMismatch,
-        model: chatModel
-      })
-      return { success: true, requestId, kind: 'answer' }
-    })
-  } catch (err) {
-    if (controller.signal.aborted) {
-      sendDone({ kind: 'cancelled' })
-      return { success: false, requestId, error: 'abgebrochen' }
-    }
-    const error = describeLocalModelError(err)
-    sendDone({ kind: 'error', error })
-    return { success: false, requestId, error }
-  } finally {
-    cleanup()
-  }
-})
-
-// Quellenklick (F28): Frischeprüfung im Main, nie stiller Sprung auf alte Offsets.
-ipcMain.handle('vault-rag-locate-source', async (_event, vaultPath: string, ref: SourceRef) => {
-  try {
-    assertApprovedVault(vaultPath, 'vault-rag-locate-source')
-    if (!ref || typeof ref.fileRel !== 'string' || typeof ref.sourceHash !== 'string' || typeof ref.chunkHash !== 'string') {
-      return { success: false, error: 'Ungültige Quellenreferenz' }
-    }
-    return { success: true, result: await locateSource(vaultPath, ref, assertSafePath) }
-  } catch (err) {
-    return { success: false, error: err instanceof Error ? err.message : String(err) }
-  }
-})
-
-ipcMain.handle('vault-rag-answer-cancel', async (event, requestId: string) => {
-  // Nur der eigene Sender darf seine Läufe abbrechen.
-  const c = vaultAnswerControllers.get(`${event.sender.id}:${requestId}`)
-  if (!c) return { success: false }
-  c.abort()
-  return { success: true }
-})
 
 ipcMain.handle('project-rag-rerank-candidates', async (_event, vaultPath: string, queryText: string, candidateFolderRels: string[], embedModel: string) => {
   try {
@@ -9537,7 +9377,9 @@ async function quizLlmComplete(
   systemPrompt: string,
   userMessage: string,
   cloud: { model: string; provider?: string } | null | undefined,
-  opts: { temperature: number; maxTokens: number }
+  opts: { temperature: number; maxTokens: number },
+  /** Prüfung nach der Schlüsselauflösung, unmittelbar vor JEDEM Cloud-Sendeversuch (wirft = nichts geht hinaus). */
+  beforeCloudSend?: () => Promise<void>
 ): Promise<string> {
   if (cloud?.model) {
     const cloudResolved = await resolveCloudChatOptions(cloud)
@@ -9549,7 +9391,9 @@ async function quizLlmComplete(
         { role: 'system', content: systemPrompt },
         { role: 'user', content: userMessage }
       ],
-      { ...cloudResolved.chatOptions, telemetryModule: 'quiz', temperature: opts.temperature, maxTokens: opts.maxTokens, responseFormat: 'json' }
+      // `beforeEachSend`: die Freigabe wird vor JEDEM Sendeversuch gelesen, auch vor der
+      // Wiederholung nach einem Verbindungsabbruch (Codex F16).
+      { ...cloudResolved.chatOptions, telemetryModule: 'quiz', temperature: opts.temperature, maxTokens: opts.maxTokens, responseFormat: 'json', beforeEachSend: beforeCloudSend }
     )
     return result.text.replace(/<think>[\s\S]*?<\/think>/g, '').trim()
   }
@@ -10000,7 +9844,50 @@ Do NOT use <think> tags or internal reasoning. Output the JSON immediately.`
 // Prompt (Atomaritätsprinzip / "minimum information"). BEWUSST getrennt vom Quiz:
 // Quiz-Fragen dürfen komplex/anwendungsorientiert sein, Karteikarten müssen atomar,
 // kurz und einzeln abfragbar sein. Routet wie das Quiz über OpenRouter/Ollama.
-ipcMain.handle('flashcards-generate', async (_event, model: string, content: string, count: number, sourcePath: string, cloud?: { model: string } | null) => {
+ipcMain.handle('flashcards-generate', (_event, model: string, content: string, count: number, sourcePath: string, cloud?: { model: string } | null) =>
+  generateFlashcards(model, content, count, sourcePath, cloud))
+
+/**
+ * Lernkarten aus einer Antwort des Petrol-Chats, über den Main (petrol-chat-vault-wissen.md,
+ * Stufe 2, Codex F04). Der Text kommt aus dem Gespräch im Main, nicht aus dem Renderer. Für eine
+ * Notiz-Antwort gilt dieselbe Grenze wie für den Notiz-Wechsel selbst: lokal nur ein nachweislich
+ * lokales Ollama-Modell, Cloud nur mit der Freigabe 'petrol-vault' — der Weg, über den die Antwort
+ * entstand, ist KEINE Erlaubnis für einen späteren Kartenaufruf über einen anderen Weg.
+ */
+ipcMain.handle('petrol-conv-flashcards', async (event, vaultPath: unknown, id: unknown, at: unknown, raw: unknown) => {
+  if (!isTrustedSender(event)) return { success: false, error: PETROL_CONV_UNTRUSTED.error }
+  let vault: string | null
+  try { vault = await petrolChatVault(vaultPath) } catch { return { success: false, error: PETROL_CONV_BAD_VAULT.error } }
+  const r = (raw ?? {}) as { model?: unknown; backend?: unknown; cloud?: { model?: unknown; provider?: unknown } | null }
+  const src = petrolConversations().answerForCards(event.sender.id, vault, id, at)
+  if ('error' in src) return { success: false, error: src.error }
+  const cloud = r.cloud && typeof r.cloud.model === 'string' && r.cloud.model.trim()
+    ? { model: r.cloud.model, provider: (r.cloud.provider === 'llmbase' ? 'llmbase' : 'openrouter') as 'openrouter' | 'llmbase' }
+    : null
+  let model = typeof r.model === 'string' ? r.model : ''
+  if (src.noteContent) {
+    if (cloud) {
+      const ui = await loadUISettings().catch(() => ({} as Record<string, unknown>))
+      if (!isPetrolVaultCloudAllowed(cloud, ui.ollama as { openrouter?: CloudProviderSettings; llmbase?: CloudProviderSettings } | undefined)) {
+        return { success: false, error: 'Diese Antwort stammt aus deinen Notizen. Für Lernkarten über diesen Cloud-Anbieter fehlt die Freigabe „Notizen im Chat“ (Einstellungen → KI & Modelle → Cloud-Anbieter). Es wurde nichts gesendet.' }
+      }
+    } else if (r.backend === 'lm-studio') {
+      return { success: false, error: 'Diese Antwort stammt aus deinen Notizen. Lernkarten daraus gehen nur mit einem Ollama-Modell oder einem freigegebenen Cloud-Anbieter.' }
+    } else {
+      try { model = (await resolveLocalModel(model, { fresh: true })).name } catch (err) { return { success: false, error: describeLocalModelError(err) } }
+    }
+  } else if (!cloud && r.backend === 'lm-studio') {
+    return { success: false, error: 'Lernkarten gehen nicht über LM Studio.' }
+  }
+  const NOT_ALLOWED = 'Diese Antwort stammt aus deinen Notizen. Für Lernkarten über diesen Cloud-Anbieter fehlt die Freigabe „Notizen im Chat“ (Einstellungen → KI & Modelle → Cloud-Anbieter). Es wurde nichts gesendet.'
+  // Notiz-Antwort über Cloud: die Freigabe ein zweites Mal NACH der Schlüsselauflösung (Codex F14).
+  const guard = src.noteContent && cloud
+    ? async () => { if (!(await petrolVaultCloudAllowedNow(cloud))) throw new Error(NOT_ALLOWED) }
+    : undefined
+  return generateFlashcards(model, chatAnswerCardSource(src.question, src.answer), 12, chatCardSourceLabel(src.question), cloud, guard)
+})
+
+async function generateFlashcards(model: string, content: string, count: number, sourcePath: string, cloud?: { model: string; provider?: string } | null, beforeCloudSend?: () => Promise<void>) {
   console.log(`[Flashcards] Generating up to ${count} cards for: ${sourcePath} (${cloud?.model ? `openrouter/${cloud.model}` : model})`)
   try {
     const maxContentLength = 25000
@@ -10026,7 +9913,7 @@ Create as many atomic cards as the text genuinely supports, but at most ${count}
 
     const userMessage = `Create high-quality atomic flashcards (at most ${count}) from this text:\n\n${trimmedContent}`
 
-    const responseText = await quizLlmComplete(model, systemPrompt, userMessage, cloud, { temperature: 0.4, maxTokens: 4000 })
+    const responseText = await quizLlmComplete(model, systemPrompt, userMessage, cloud, { temperature: 0.4, maxTokens: 4000 }, beforeCloudSend)
 
     // Array, {"cards": [...]} (JSON-Modus der Cloud-Anbieter erzwingt ein Objekt) oder Einzelkarte.
     const cleanCards = parseFlashcardReply(responseText, count)
@@ -10043,7 +9930,7 @@ Create as many atomic cards as the text genuinely supports, but at most ${count}
     console.error('[Flashcards] Failed to generate:', errorMsg)
     return { success: false, error: errorMsg }
   }
-})
+}
 
 // Learning Progress speichern
 ipcMain.handle('save-learning-progress', async (_event, vaultPath: string, progress: object) => {

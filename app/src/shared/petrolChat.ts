@@ -7,6 +7,51 @@
 
 import type { WebChatResult, WebFetchFailure, WebSource } from './webChat'
 import type { ChatImage, ChatImageDelivery } from './chatImages'
+import type { CitationReport } from './rag/citations'
+
+/**
+ * Quelle einer Notiz-Antwort: ein Treffer aus dem Vault-Index. `excerpt` ist der Auszug, den das
+ * Modell sah — nur zur Laufzeit; gespeichert wird er nicht (wie bei Webquellen). Die Prüfsummen
+ * tragen den Quellenklick (`vault-rag-locate-source` prüft die Frische).
+ */
+export interface VaultChatSource {
+  n: number
+  fileRel: string
+  heading: string
+  sourceHash: string
+  chunkHash: string
+  sourceStart: number
+  sourceEnd: number
+  startLine: number
+  score: number
+  excerpt: string
+}
+
+/**
+ * Ergebnis eines Notiz-Wechsels (docs/codex-collab/petrol-chat-vault-wissen.md). Drei Ausgänge
+ * ohne Modellaufruf, je mit eigener Meldung (F08): `not-found` (nichts über der Schwelle),
+ * `no-fresh-source` (Notizen seit dem Indexieren geändert), `unavailable` (Index nicht abfragbar
+ * oder Abfrage gescheitert — `error` nennt den Grund).
+ */
+export interface VaultChatResult {
+  kind: 'answer' | 'not-found' | 'no-fresh-source' | 'unavailable'
+  answer?: string
+  sources: VaultChatSource[]
+  report?: CitationReport
+  /** Wohin die Auszüge gingen — vom Main eingestuft, nie vom Renderer übernommen. */
+  route: 'local' | 'cloud'
+  routeLabel: string
+  error?: string
+  /** Nur `no-fresh-source`: so viele Notizen haben sich seit dem Indexieren geändert. */
+  staleFiles?: number
+  /** Die Ausschlussliste wurde seit dem Indexieren geändert (neu freigegebene Ordner fehlen noch). */
+  excludeMismatch?: boolean
+  /**
+   * Folgefrage (Stufe 3): die eigenständig umgeschriebene Frage, mit der gesucht und geantwortet
+   * wurde. Fehlt, wenn die getippte Frage galt. Steht sichtbar unter der Frage („Gesucht als“).
+   */
+  query?: string
+}
 
 export interface PetrolChatMessage {
   role: 'user' | 'assistant'
@@ -17,8 +62,13 @@ export interface PetrolChatMessage {
   stopped?: boolean
   /** Fehlertext statt Antwort — geht nie in den Verlauf für das Modell. */
   error?: boolean
-  /** Webwechsel (Frage mit Globus + Webantwort): nie im Modellverlauf. */
-  origin?: 'web'
+  /**
+   * Herkunft des Wechsels. 'web': Frage mit Globus + Webantwort. 'vault': Frage an die eigenen
+   * Notizen + Antwort aus dem Vault-Index — trägt Notizinhalt. Beide gehen nie in den
+   * Modellverlauf eines anderen Wechsels; für 'vault' gilt das an JEDEM Abfluss
+   * (`shared/chatHistory.ts`, `carriesNoteContent`). Wird gespeichert.
+   */
+  origin?: 'web' | 'vault'
   /**
    * Nur Frage: die Suchwörter, die tatsächlich gesendet wurden. Bei automatischer Websuche die
    * eigenständig umgeschriebene Frage, mit der recherchiert wurde (auch bei „gründlich“).
@@ -39,6 +89,8 @@ export interface PetrolChatMessage {
   wasFollowUp?: boolean
   /** Nur Antwort: Ergebnis aus dem Main (Quellen, Prüfbericht, Provenienz). */
   web?: WebChatResult
+  /** Nur Antwort eines Notiz-Wechsels: Ergebnis aus dem Main (Quellen, Prüfbericht, Weg). */
+  vault?: VaultChatResult
   /**
    * Nur geladene Antwort: hatte eingefrorene Auszüge (`web.snapshotId`), die nach dem Laden nicht
    * mehr da sind (Rev. 3 Punkt 9). Der Knopf zeigt deaktiviert „Seiten nicht mehr da“.
@@ -86,7 +138,11 @@ export interface PetrolChatMessage {
 export interface PetrolConvSendRequest {
   requestId: string
   question: string
-  kind: 'chat' | 'web' | 'follow-up'
+  /**
+   * 'vault': Frage an die eigenen Notizen (Schalter „Notizen“). Eine Anfrage hat genau EINE Art —
+   * Notizen und Websuche im selben Wechsel gibt es damit im Vertrag nicht.
+   */
+  kind: 'chat' | 'web' | 'follow-up' | 'vault'
   /**
    * `auto`: die App entscheidet vor der Antwort, ob gesucht wird, und schreibt die Frage für die
    * Recherche eigenständig um (main/llm/petrolRoute.ts). `verify`: Knopf „Im Web prüfen“ — Suche

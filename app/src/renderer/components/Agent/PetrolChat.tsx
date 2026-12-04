@@ -7,6 +7,11 @@
 // Cloud wie im Notiz-Chat (Nutzerentscheidung 23.10.2026): dasselbe Opt-in
 // ('notes-chat'), der Weg steht sichtbar unter der Eingabe.
 //
+// Notizen (docs/codex-collab/petrol-chat-vault-wissen.md): Schalter je Gespräch, Standard aus.
+// An = Fragen gehen an die eigenen Notizen (Vault-Index), die Websuche pausiert, und die
+// Fußzeile nennt statt der Zusage den Empfänger der Auszüge. Notiz-Antworten laufen über die
+// Anzeige ohne Modell-Links und Bilder und verlassen ihren Wechsel an keiner Stelle.
+//
 // Websuche (Stufe 1b, docs/codex-collab/chat-websuche.md): Globus pro Nachricht, nur mit
 // Modul `web-research`. Die Suchwörter stehen sichtbar im Feld und gehen exakt so raus;
 // die Datenwege stehen VOR dem Senden da (F11). Ziel: geringe Halluzination.
@@ -14,7 +19,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import MarkdownIt from 'markdown-it'
 import { chatCodeBlockPlugin, handleChatCodeCopy, type ChatCodeEnv } from '../../utils/chatCodeBlock'
-import { setChatImageConsentDurable, useUIStore } from '../../stores/uiStore'
+import { setChatImageConsentDurable, setPetrolVaultCloudDurable, useUIStore } from '../../stores/uiStore'
 import { useNotesStore, createNoteFromFile } from '../../stores/notesStore'
 import { useNoteAgentStore } from '../../stores/noteAgentStore'
 import { snapshotIdsIn, usePetrolChatStore, type PetrolChatMessage, type PetrolSendOptions } from '../../stores/petrolChatStore'
@@ -25,7 +30,7 @@ import { sanitizeHtml } from '../../utils/sanitize'
 import { writeClipboardText } from '../../utils/clipboard'
 import { reserveFreeNoteName } from '../../utils/noteFileName'
 import { ModelPicker } from '../Shared/ModelPicker'
-import { cloudRoutesForFeature, cloudProviderForSentinel, defaultCloudRoute } from '../../../shared/llmBackend'
+import { canUseCloudForFeature, cloudRoutesForFeature, cloudProviderForSentinel, defaultCloudRoute } from '../../../shared/llmBackend'
 import { setAiProvenanceInContent } from '../../../shared/aiProvenance'
 import { VAULT_CHAT_ANSWER_TYPE } from '../../../shared/rag/indexPolicy'
 import type { AgentRoute } from '../../../shared/agentRoute'
@@ -34,7 +39,8 @@ import { buildChatHandover, formatHandoverTranscript } from '../../utils/chatHan
 import { isQueryTooLong, isWebResearchConfigComplete, normalizeQuery, WEB_QUERY_MAX_CHARS, WEB_SEARCH_PROVIDER_META } from '../../../shared/webResearch'
 import { applyPreviousTopic, asksForDeeperSearch, asksForMorePages, offerPreviousTopic, previousWebQuestion } from '../../../shared/webChatDeep'
 import { followUpQuery, isAcknowledgement, lastSentWebQuery, looksConversational, offerSearchWords, withWebFootnotes, WEB_CHAT_QUERY_SOFT_MAX, type WebChatProvenance } from '../../../shared/webChat'
-import { webTopicQuestions } from '../../utils/chatHistory'
+import { carriesNoteContent, webTopicQuestions } from '../../utils/chatHistory'
+import { VaultAnswer, VaultRouteLine } from './PetrolVaultAnswer'
 import { WebAnswerText, WebBrowserOnlyLinks, WebCheck, WebDeepLine, WebMarkLegend, WebProvenanceLine, WebSkippedLine, WebSourceList, WebSourcesFold, WebUnfetchedHits, webFlagLabel } from './PetrolWebAnswer'
 import { chatModelsOnly } from '../../../shared/chatModels'
 import { CHAT_IMAGE_MAX_PER_MESSAGE, type ChatImage } from '../../../shared/chatImages'
@@ -169,7 +175,22 @@ export function PetrolChat({ tabId, onSwitchToTask }: Props) {
     isWebResearchConfigComplete({ provider: 'searxng', searxngUrl: webConfig.searxngUrl })
   )
   const webProvider = webConfig ? WEB_SEARCH_PROVIDER_META[webConfig.provider].label : ''
-  const webOn = !!scope?.webArmed && webModule && webConfigured
+  // Schalter „Notizen“ (je Gespräch). Ist er an, pausiert die Websuche: Notizen und Web nie im
+  // selben Wechsel — sonst könnte Notizinhalt in eine Suchanfrage wandern.
+  const ragModule = useIsModuleEnabled('project-rag')
+  const vaultOn = !!scope?.vaultArmed && !!vaultPath
+  const [vaultReady, setVaultReady] = useState<boolean | null>(null)
+  const [vaultHint, setVaultHint] = useState<'setup' | 'off' | 'retry' | 'consent-failed' | null>(null)
+  useEffect(() => {
+    if (!vaultPath) { setVaultReady(false); return }
+    let cancelled = false
+    const check = () => { void window.electronAPI.petrolVaultReady(vaultPath).then(r => { if (!cancelled) setVaultReady(r === true) }).catch(() => { if (!cancelled) setVaultReady(false) }) }
+    check()
+    window.addEventListener('focus', check)
+    return () => { cancelled = true; window.removeEventListener('focus', check) }
+  }, [vaultPath, ragModule, vaultOn])
+  const webArmedOn = !!scope?.webArmed && webModule && webConfigured
+  const webOn = webArmedOn && !vaultOn
   // „Gründlich“ (chat-gruendliche-suche.md): Modell plant die Suche, eine Wahl je Frage (R1).
   // Recherche-Schleife (experimentell): läuft im Main über den gründlichen Weg; keine Wahl
   // schnell/gründlich, keine Satz- oder Themenhinweise — das Modell versteht den Zusammenhang selbst.
@@ -210,7 +231,7 @@ export function PetrolChat({ tabId, onSwitchToTask }: Props) {
     ? [...messages].reverse().find(m => m.role === 'assistant' && m.web?.snapshotId === followUpId)
     : undefined
   const followUpSources = followUpMsg?.web?.sources ?? []
-  const followUpActive = !!followUpId && !webOn
+  const followUpActive = !!followUpId && !webOn && !vaultOn
   // Thema früherer Webfragen, das bei der nächsten Nachricht mitgeht (Weg 1) — gleiche Auswahl wie im Store.
   const webTopicCount = webTopicQuestions(messages).length
   const takePreviousQuery = () => {
@@ -321,7 +342,8 @@ export function PetrolChat({ tabId, onSwitchToTask }: Props) {
   }
   const imageProviderLabel = activeCloudRoute ? (activeCloudRoute.provider === 'llmbase' ? 'LLMBase' : 'OpenRouter') : ''
   const imageNeedsConsent = !!activeCloudRoute && (imageConsent?.[activeCloudRoute.provider] ?? 0) < CHAT_IMAGE_CLOUD_CONSENT_VERSION
-  const imageBlock: 'web' | 'lmstudio' | 'consent' | null = !draftImages.length ? null
+  const imageBlock: 'web' | 'vault' | 'lmstudio' | 'consent' | null = !draftImages.length ? null
+    : vaultOn ? 'vault'
     : webOn ? 'web'
       : !activeCloudRoute && ollama.backend === 'lm-studio' ? 'lmstudio'
         : imageNeedsConsent ? 'consent' : null
@@ -396,6 +418,31 @@ export function PetrolChat({ tabId, onSwitchToTask }: Props) {
   const followUpMissing = followUpActive && !followUpMsg
   const followUpWaits = followUpActive && !routeSettled
 
+  // Notizen an: was vor dem Senden fehlt. Der Main prüft alles erneut — das hier ist die Anzeige,
+  // damit niemand eine Frage abschickt, die dann nur abgelehnt wird.
+  const vaultRouteLabel = activeCloudRoute ? activeCloudRoute.label : t('petrolChat.vaultRouteLocalShort', { model })
+  const vaultCloudOk = !activeCloudRoute || canUseCloudForFeature('petrol-vault', ollama[activeCloudRoute.provider])
+  const vaultFollowUpSaving = useUIStore(s => s.petrolVaultFollowUpSaving)
+  const vaultBlock: 'setup' | 'lmstudio' | 'consent' | 'saving' | null = !vaultOn ? null
+    // Der Schalter für Folgefragen wird gerade gespeichert: bis dahin keine Frage an die Notizen —
+    // der Main läse sonst noch den alten Stand (Codex F17).
+    : vaultFollowUpSaving ? 'saving'
+    : vaultReady === false ? 'setup'
+    : !activeCloudRoute && ollama.backend === 'lm-studio' ? 'lmstudio'
+    : !vaultCloudOk ? 'consent' : null
+  const toggleVault = () => {
+    if (vaultOn) {
+      chat().setVaultArmed(tabId, false)
+      // Der Preis der Trennregel, gesagt statt verschwiegen: der normale Chat kennt die
+      // Notiz-Antworten nicht.
+      setVaultHint(messages.some(carriesNoteContent) ? 'off' : null)
+      return
+    }
+    if (!ragModule || vaultReady === false) { setVaultHint('setup'); return }
+    setVaultHint(null)
+    chat().setVaultArmed(tabId, true)
+  }
+
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -422,7 +469,7 @@ export function PetrolChat({ tabId, onSwitchToTask }: Props) {
   // „Im Web prüfen“ unter einer Antwort ohne Websuche: die App sucht zu den Angaben der letzten
   // Antwort (Suche erzwungen, Recherche-Schleife bzw. gründlich) und bestätigt oder korrigiert sie.
   const verifyInWeb = () => {
-    if (busy || busyElsewhere || !hasModel || ocrRun || !webModule || !webConfigured || webWaitsForRoute) return
+    if (busy || busyElsewhere || !hasModel || ocrRun || !webModule || !webConfigured || webWaitsForRoute || vaultOn) return
     stickToBottom.current = true
     const q = t('petrolChat.verifyQuestion')
     void chat().send(tabId, q, { ...sendOpts(), web: { query: q, deep: true, verify: true }, vaultPath })
@@ -437,6 +484,26 @@ export function PetrolChat({ tabId, onSwitchToTask }: Props) {
     // „Erneut senden“ einer gescheiterten Websuche sucht wieder, solange der Globus an ist — der
     // Globus bleibt seit 28.10.2026 an, sonst käme unter sichtbarem Globus eine Antwort ohne Seiten
     // (Codex F03). Ohne Globus geht die Wiederholung ohne Web.
+    // Notiz-Frage: neu getippt bei eingeschaltetem Schalter (reine Bestätigungen wie „Danke“
+    // gehen als normaler Chat), oder „Erneut senden“ einer Notiz-Frage. Die Wiederholung richtet
+    // sich nach der HERKUNFT der Frage, nicht nach dem aktuellen Schalter (Codex F12): ist
+    // „Notizen“ inzwischen aus, wird nicht still als Chat oder Websuche gesendet.
+    const retryVault = text !== undefined && retryOf?.origin === 'vault'
+    if (retryVault && !vaultOn) { setVaultHint('retry'); return }
+    // Auch „Erneut senden“ wartet auf das bestätigte Speichern des Folgefragen-Schalters.
+    if (retryVault && useUIStore.getState().petrolVaultFollowUpSaving) return
+    const asVault = retryVault || (text === undefined && vaultOn && !isAcknowledgement(question))
+    if (asVault) {
+      // Direkt aus dem Store, nicht aus dem letzten Render: die Sperre kann gerade erst gesetzt sein.
+      if (vaultBlock || draftImages.length || useUIStore.getState().petrolVaultFollowUpSaving) return
+      const keepDraft = text !== undefined ? draft : ''
+      stickToBottom.current = true
+      setVaultHint(null)
+      void chat().send(tabId, question, { ...sendOpts(), vault: true, vaultPath })
+      if (keepDraft) chat().setDraft(tabId, keepDraft)
+      return
+    }
+    if (text === undefined) setVaultHint(null)
     const retryWeb = text !== undefined && webOn && retryOf?.origin === 'web' && !retryOf.followUp
     // Reine Bestätigungen („Danke“) lösen bei dauerhaftem Globus keine Suche aus (Codex F07).
     const withWeb = (text === undefined && webOn && !isAcknowledgement(question)) || retryWeb
@@ -465,6 +532,16 @@ export function PetrolChat({ tabId, onSwitchToTask }: Props) {
     if (text === undefined && images.length) { chat().setDraftImages(tabId, []); setImageError(null) }
   }
 
+  // „Ohne Notizen beantworten“ unter der Meldung „nichts gefunden“: dieselbe Frage als normaler
+  // Wechsel — ausdrücklich per Klick, nie von selbst (Codex F08).
+  const answerWithoutNotes = (question: string) => {
+    if (busy || busyElsewhere || !hasModel || ocrRun || !question.trim()) return
+    const keepDraft = draft
+    stickToBottom.current = true
+    void chat().send(tabId, question, { ...sendOpts(), vaultPath })
+    if (keepDraft) chat().setDraft(tabId, keepDraft)
+  }
+
   const applyChip = (text: string) => {
     chat().setDraft(tabId, text)
     requestAnimationFrame(() => {
@@ -488,6 +565,12 @@ export function PetrolChat({ tabId, onSwitchToTask }: Props) {
   const exportText = (msg: PetrolChatMessage): string => {
     // Antwort mit Thema aus früherer Webfrage (Codex F09): die Einschränkung reist mit, sonst
     // wirkt der Text in Kopie oder Notiz wie eine belegte Fortsetzung der Webantwort.
+    if (msg.vault?.kind === 'answer') {
+      const used = new Set(msg.vault.report?.usedSources ?? [])
+      const cited = msg.vault.sources.filter(s => used.has(s.n))
+      const list = (cited.length ? cited : msg.vault.sources).map(s => `- [${s.n}] [[${s.fileRel.replace(/\.md$/i, '')}]]${s.heading ? ` › ${s.heading}` : ''}`)
+      return list.length ? `${msg.content}\n\n**${t('petrolChat.vaultExportSources')}**\n${list.join('\n')}` : msg.content
+    }
     if (!msg.web?.report || !msg.web.answer) return msg.webTopicsUsed ? `${msg.content}\n\n> ${t('petrolChat.topicOnlyExport')}` : msg.content
     const fid = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`
     const { report, extras } = msg.web
@@ -529,7 +612,7 @@ export function PetrolChat({ tabId, onSwitchToTask }: Props) {
       const folder = notesRootFolder.trim().replace(/^\/+|\/+$/g, '')
       if (folder) await window.electronAPI.ensureDir(`${vault}/${folder}`)
       const relFor = (name: string) => (folder ? `${folder}/${name}` : name)
-      const frontmatter = `---\ntitle: "${safeTitle.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"\ncreated: ${d.toISOString()}\nki-typ: ${VAULT_CHAT_ANSWER_TYPE}\n${msg.web ? 'ki-quellen: web\n' : ''}---\n\n`
+      const frontmatter = `---\ntitle: "${safeTitle.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"\ncreated: ${d.toISOString()}\nki-typ: ${VAULT_CHAT_ANSWER_TYPE}\n${msg.web ? 'ki-quellen: web\n' : msg.vault ? 'ki-quellen: notizen\n' : ''}---\n\n`
       const quote = question ? `\n\n---\n> [!quote] KI-generiert\n> **Frage:** *${question.replace(/\s+/g, ' ').slice(0, 300)}*\n> **Modell:** ${msg.model || '?'}` : ''
       let content = `${frontmatter}${exportText(msg)}${quote}\n`
       if (msg.model) content = setAiProvenanceInContent(content, msg.model, d.toISOString().slice(0, 10))
@@ -596,6 +679,7 @@ export function PetrolChat({ tabId, onSwitchToTask }: Props) {
       user: t('petrolChat.handoverUser'),
       petrol: t('petrolChat.handoverPetrol'),
       webAnswer: t('petrolChat.handoverWebAnswer'),
+      vaultAnswer: t('petrolChat.handoverVaultAnswer'),
       omitted: t('petrolChat.handoverOmitted'),
       clippedMark: t('petrolChat.handoverAnswerClipped'),
       topicOnly: t('petrolChat.handoverTopicOnly'),
@@ -644,7 +728,7 @@ export function PetrolChat({ tabId, onSwitchToTask }: Props) {
   // Dauer = Antwort fertig (msg.at) minus Frage gesendet (since) — wie „Dauer: 17 Sek.“ bei Codex.
   // Antwort ohne Websuche, solange die Websuche verfügbar ist: das steht an der Antwort, damit eine
   // Zahl aus dem Modellgedächtnis nicht wie eine nachgeschlagene aussieht (Nutzer, 07.11.2026).
-  const noWebAnswer = (msg: PetrolChatMessage) => webModule && msg.role === 'assistant' && msg.origin !== 'web' && !msg.error && !msg.appNote && !!msg.content.trim()
+  const noWebAnswer = (msg: PetrolChatMessage) => webModule && msg.role === 'assistant' && !msg.origin && !msg.error && !msg.appNote && !!msg.content.trim()
   const lastAnswer = [...messages].reverse().find(m => m.role === 'assistant')
   const answerFoot = (msg: PetrolChatMessage, since?: number) => (
     <div className="petrol-turn-foot">
@@ -654,7 +738,7 @@ export function PetrolChat({ tabId, onSwitchToTask }: Props) {
       {/* Ein gestopptes Web-Bruchstück ist ungeprüft (F23): nicht kopieren, nicht speichern,
           nicht in einen Auftrag übernehmen — sonst landet ein erfundener Halbsatz im Vault.
           Ohne Antworttext (Websuche ohne lesbare Seite) bleibt nur „neu recherchieren“. */}
-      {!(msg.origin === 'web' && msg.stopped) && <div className="petrol-turn-actions">
+      {!(msg.origin && msg.stopped) && <div className="petrol-turn-actions">
         {msg.content.trim() && <button type="button" className="agent-card-btn" onClick={() => void copy(msg)}>{copiedAt === msg.at ? t('petrolChat.copied') : t('petrolChat.copy')}</button>}
         {vaultPath && msg.content.trim() && <button type="button" className="agent-card-btn" onClick={() => void saveAsNote(msg)}>{savedAt === msg.at ? t('petrolChat.saved') : t('petrolChat.saveNote')}</button>}
         {(msg.web?.snapshotId || msg.hadSnapshot) && msg.web?.kind === 'answer' && !msg.stopped && (
@@ -670,11 +754,14 @@ export function PetrolChat({ tabId, onSwitchToTask }: Props) {
             }}
           >{t('petrolChat.askWithSources')}</button>
         )}
-        {noWebAnswer(msg) && webConfigured && msg === lastAnswer && (
+        {/* Nicht, solange „Notizen“ an ist: die Websuche pausiert dann — ein Knopf, der doch sucht, widerspräche der Zeile darüber. */}
+        {noWebAnswer(msg) && webConfigured && msg === lastAnswer && !vaultOn && (
           <button type="button" className="agent-card-btn" title={t('petrolChat.verifyInWebTitle')} onClick={verifyInWeb} disabled={busy || busyElsewhere || !hasModel || webWaitsForRoute}>{t('petrolChat.verifyInWeb')}</button>
         )}
-        {flashcardsModule && learningChat && vaultPath && msg.content.trim() && !msg.error && !msg.stopped && (
-          <button type="button" className="agent-card-btn" title={t('petrolChat.cardsTitleHint')} aria-expanded={cardsFor === msg.at} onClick={() => setCardsFor(cardsFor === msg.at ? null : msg.at)}>{t('petrolChat.cardsButton')}</button>
+        {/* Unter Notiz-Antworten laufen Lernkarten über den Main (`viaMain`): er nimmt den Text aus dem
+            Gespräch und prüft die Freigabe selbst — der GERADE eingestellte Modellweg entscheidet nicht (Codex F04). */}
+        {flashcardsModule && learningChat && vaultPath && msg.content.trim() && !msg.error && !msg.stopped && (!carriesNoteContent(msg) || (!!convId && !msg.restored)) && (
+          <button type="button" className="agent-card-btn" title={t('petrolChat.cardsTitleHint')} aria-expanded={cardsFor === msg.at} disabled={carriesNoteContent(msg) && vaultFollowUpSaving} onClick={() => { if (carriesNoteContent(msg) && useUIStore.getState().petrolVaultFollowUpSaving) return; setCardsFor(cardsFor === msg.at ? null : msg.at) }}>{t('petrolChat.cardsButton')}</button>
         )}
         {msg.origin !== 'web' ? (
           <button type="button" className="agent-card-btn is-accent" aria-expanded={makeFor === msg.at} onClick={() => openMake(msg)}>{t('petrolChat.makeTask')}</button>
@@ -691,6 +778,7 @@ export function PetrolChat({ tabId, onSwitchToTask }: Props) {
           backend={ollama.backend === 'lm-studio' ? 'lm-studio' : 'ollama'}
           cloud={activeCloudRoute ? { model: activeCloudRoute.model, provider: activeCloudRoute.provider === 'llmbase' ? 'llmbase' : 'openrouter' } : null}
           vaultPath={vaultPath}
+          viaMain={carriesNoteContent(msg) && convId ? { convId, at: msg.at } : undefined}
           onClose={() => setCardsFor(null)}
         />
       )}
@@ -708,7 +796,7 @@ export function PetrolChat({ tabId, onSwitchToTask }: Props) {
       )}
       {makeFor === msg.at && (() => {
         const wish = makeWish.trim()
-        const webTurns = handoverFor(msg).webTurns
+        const { webTurns, vaultTurns } = handoverFor(msg)
         return (
           <div className="petrol-turn-confirm petrol-handover" role="group" aria-label={t('petrolChat.makeTask')}>
             <span>
@@ -721,6 +809,7 @@ export function PetrolChat({ tabId, onSwitchToTask }: Props) {
             </label>
             {wish.length > 0 && wish.length < 25 && <span className="petrol-handover-note">{t('petrolChat.makeWishShort')}</span>}
             {webTurns > 0 && <span className="petrol-handover-note">{t('petrolChat.makeWebTurns', { n: webTurns })}</span>}
+            {vaultTurns > 0 && <span className="petrol-handover-note">{t('petrolChat.makeVaultTurns', { n: vaultTurns })}</span>}
             {webModule && <span className="petrol-handover-note">{t('petrolChat.makeCheckExplain')}</span>}
             <div className="petrol-turn-actions">
               <button type="button" className="agent-card-btn" onClick={() => setMakeFor(null)}>{t('petrolChat.makeTaskCancel')}</button>
@@ -769,6 +858,10 @@ export function PetrolChat({ tabId, onSwitchToTask }: Props) {
                       {turn.question.origin === 'web' && turn.question.webQuery && turn.question.webQuery !== turn.question.content.trim() && (
                         <span className="petrol-turn-webq">{t(turn.question.webDeep ? 'petrolChat.webRoutedLabel' : 'petrolChat.webQueryLabel')}: {turn.question.webQuery}</span>
                       )}
+                      {/* Folgefrage an die Notizen: gesucht und geantwortet wurde mit der eigenständigen Fassung — sichtbar, nicht still. */}
+                      {turn.answer?.vault?.query && turn.answer.vault.query !== turn.question.content.trim() && (
+                        <span className="petrol-turn-webq">{t('petrolChat.vaultQueryLabel')}: {turn.answer.vault.query}</span>
+                      )}
                       {!!turn.question.webSentQueries?.length && (
                         <span className="petrol-turn-webq">{t('petrolChat.webDeepSentUntilStop', { queries: turn.question.webSentQueries.map(q => `„${q}“`).join(', ') })}</span>
                       )}
@@ -799,6 +892,7 @@ export function PetrolChat({ tabId, onSwitchToTask }: Props) {
                     {turn.question.followUp
                       ? <span className="petrol-turn-webbadge">{t('petrolChat.followUpBadge')}</span>
                       : turn.question.webDeep ? <span className="petrol-turn-webbadge">{t('petrolChat.webDeepBadge')}</span>
+                      : turn.question.origin === 'vault' ? <span className="petrol-turn-webbadge">{t('petrolChat.vaultBadge')}</span>
                       : turn.question.origin === 'web' && turn.question.webQuery && <span className="petrol-turn-webbadge">{t('petrolChat.webBadge')}</span>}
                     {turn.question.stopped && <span className="petrol-turn-flag">{t('petrolChat.stopped')}</span>}
                   </div>
@@ -830,6 +924,37 @@ export function PetrolChat({ tabId, onSwitchToTask }: Props) {
                       <div className="petrol-web-muted">{t('petrolChat.notRefetched', { date: fetchedSpan(turn.answer.web.sources) })}</div>
                     )}
                     {turn.answer.web && <div className="petrol-web-block"><WebSkippedLine skipped={turn.answer.web.skipped} /><WebProvenanceLine p={turn.answer.web.provenance} /></div>}
+                  </>
+                ) : turn.answer?.vault && turn.answer.vault.kind !== 'answer' ? (
+                  // Notiz-Wechsel ohne Antwort: drei getrennte Meldungen der App, kein Modell wurde
+                  // gefragt — und keine stille Antwort aus Modellwissen (Codex F08).
+                  <div className="petrol-web-block petrol-vault-notice">
+                    <div className="petrol-turn-a petrol-web-appnote">
+                      {turn.answer.vault.kind === 'not-found' ? t('petrolChat.vaultNotFound')
+                        : turn.answer.vault.kind === 'no-fresh-source' ? t('petrolChat.vaultNoFresh', { n: turn.answer.vault.staleFiles ?? 0 })
+                        : t('petrolChat.vaultUnavailable', { error: turn.answer.vault.error ?? '' })}
+                    </div>
+                    <div className="petrol-turn-actions">
+                      {turn.answer.vault.kind === 'not-found' && turn.question && (
+                        <button type="button" className="agent-card-btn" title={t('petrolChat.vaultAnswerWithoutTitle')} onClick={() => answerWithoutNotes(turn.question!.content)} disabled={busy || busyElsewhere || !hasModel}>
+                          {t('petrolChat.vaultAnswerWithout')}
+                        </button>
+                      )}
+                      {turn.answer.vault.kind === 'unavailable' && (
+                        <button type="button" className="agent-card-btn" onClick={() => openSettingsAt('ai', 'ai-vault-index')}>{t('petrolChat.vaultSetupGo')}</button>
+                      )}
+                    </div>
+                    {turn.answer.vault.excludeMismatch && <div className="petrol-web-muted">{t('petrolChat.vaultExcludeMismatch')}</div>}
+                    {/* Auch ohne Antwort: bei „nichts gefunden“ ging nichts an ein Modell — die Zeile sagt, wohin es gegangen WÄRE, nur bei einer Antwort. */}
+                    {turn.answer.vault.kind === 'unavailable' && turn.answer.vault.route === 'cloud' && <VaultRouteLine vault={turn.answer.vault} />}
+                  </div>
+                ) : turn.answer?.origin === 'vault' ? (
+                  // Antwort (oder gestopptes Bruchstück) aus den Notizen: Anzeige ohne Modell-Links
+                  // und Bilder, darunter die Quellen der App.
+                  <>
+                    <VaultAnswer msg={turn.answer} vaultPath={vaultPath} marks={checkMarks} />
+                    {!turn.answer.vault && turn.answer.stopped && <div className="petrol-web-block"><div className="petrol-web-muted">{t('petrolChat.webStoppedNoCheck')}</div></div>}
+                    {answerFoot(turn.answer, turn.question?.at)}
                   </>
                 ) : turn.answer?.web?.kind === 'nothing-readable' ? (
                   <>
@@ -896,6 +1021,15 @@ export function PetrolChat({ tabId, onSwitchToTask }: Props) {
                       <div className="petrol-web-block"><div className="petrol-web-muted">{t('petrolChat.imageNotChecked')}</div></div>
                     )}
                     {answerFoot(turn.answer, turn.question?.at)}
+                  </>
+                ) : isLive && turn.question?.origin === 'vault' ? (
+                  <>
+                    <LiveStatus since={turn.question.at} text={streaming ? t('petrolChat.writing') : `${t('petrolChat.vaultSearching')} …`} />
+                    {/* Auch im Einlaufen die Anzeige ohne Modell-Links und Bilder (Codex F05). */}
+                    {streaming && <WebAnswerText answer={streaming} anchor={`petrol-live-${tabId}`} />}
+                    <div className="petrol-turn-foot">
+                      <span className="petrol-turn-model">{active?.label ?? ''}</span>
+                    </div>
                   </>
                 ) : isLive && webProgress ? (
                   <>
@@ -987,7 +1121,8 @@ export function PetrolChat({ tabId, onSwitchToTask }: Props) {
         {(!!draftImages.length || imageError) && !busy && (
           <div className="petrol-web-line">
             {imageError && <span className="petrol-web-line-warn">{imageError}</span>}
-            {imageBlock === 'web' ? <span className="petrol-web-line-warn">{t('petrolChat.imageNoWeb')}</span>
+            {imageBlock === 'vault' ? <span className="petrol-web-line-warn">{t('petrolChat.vaultNoImages')}</span>
+              : imageBlock === 'web' ? <span className="petrol-web-line-warn">{t('petrolChat.imageNoWeb')}</span>
               : imageBlock === 'lmstudio' ? <span className="petrol-web-line-warn">{t('petrolChat.imageNoLmStudio')}</span>
                 : imageBlock === 'consent' ? (
                   <>
@@ -1052,11 +1187,11 @@ export function PetrolChat({ tabId, onSwitchToTask }: Props) {
           {webModule && !busy && (
             <button
               type="button"
-              className={`petrol-chat-globe ${webOn ? 'is-on' : ''}`}
+              className={`petrol-chat-globe ${webOn ? 'is-on' : ''} ${vaultOn && webArmedOn ? 'is-paused' : ''}`}
               aria-pressed={webOn}
-              aria-label={webConfigured ? t(webOn ? 'petrolChat.webToggleOn' : 'petrolChat.webToggle') : t('petrolChat.webSetup')}
-              title={webConfigured ? t(webOn ? 'petrolChat.webToggleOn' : 'petrolChat.webToggle') : t('petrolChat.webSetup')}
-              disabled={busyElsewhere}
+              aria-label={vaultOn ? t('petrolChat.vaultWebPaused') : webConfigured ? t(webOn ? 'petrolChat.webToggleOn' : 'petrolChat.webToggle') : t('petrolChat.webSetup')}
+              title={vaultOn ? t('petrolChat.vaultWebPaused') : webConfigured ? t(webOn ? 'petrolChat.webToggleOn' : 'petrolChat.webToggle') : t('petrolChat.webSetup')}
+              disabled={busyElsewhere || vaultOn}
               onClick={() => {
                 if (!webConfigured) { openSettingsAt('ai', 'ai-webresearch'); return }
                 chat().setWeb(tabId, { webArmed: !webOn, webQuery: null })
@@ -1064,6 +1199,21 @@ export function PetrolChat({ tabId, onSwitchToTask }: Props) {
               }}
             >
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="9" /><path d="M3 12h18" /><path d="M12 3a14 14 0 0 1 0 18a14 14 0 0 1 0-18z" /></svg>
+            </button>
+          )}
+          {/* Schalter „Notizen“: je Gespräch, beginnt aus. Fehlt der Index, zeigt der Klick den einen
+              fehlenden Schritt statt einen Schalter, der dann nichts findet. */}
+          {vaultPath && !busy && (
+            <button
+              type="button"
+              className={`petrol-chat-globe petrol-chat-notes ${vaultOn ? 'is-on' : ''}`}
+              aria-pressed={vaultOn}
+              aria-label={t(vaultOn ? 'petrolChat.vaultToggleOn' : 'petrolChat.vaultToggle')}
+              title={t(vaultOn ? 'petrolChat.vaultToggleOn' : 'petrolChat.vaultToggle')}
+              disabled={busyElsewhere}
+              onClick={toggleVault}
+            >
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><path d="M6 3h9l4 4v14H6z" /><path d="M15 3v4h4" /><path d="M9 12h7M9 16h5" /></svg>
             </button>
           )}
           {/* Themenangebot direkt neben Senden (Nutzer, 26.10.2026): als graue Zeile über dem Feld wurde es
@@ -1084,7 +1234,7 @@ export function PetrolChat({ tabId, onSwitchToTask }: Props) {
               <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2" /></svg>
             </button>
           ) : (
-            <button type="button" className="petrol-chat-send" onClick={() => send()} disabled={!draft.trim() || busyElsewhere || !hasModel || !!imageBlock || !!ocrRun || (imageConsentSaving && (draftImages.length > 0 || historyHasImages)) || (webOn && (!!webQueryProblem || webWaitsForRoute)) || followUpWaits || followUpMissing} aria-label={webWaitsForRoute || followUpWaits ? t('petrolChat.webSendChecking') : t('petrolChat.send')} title={webWaitsForRoute || followUpWaits ? t('petrolChat.webSendChecking') : t('petrolChat.send')}>
+            <button type="button" className="petrol-chat-send" onClick={() => send()} disabled={!draft.trim() || busyElsewhere || !hasModel || !!imageBlock || !!vaultBlock || !!ocrRun || (imageConsentSaving && (draftImages.length > 0 || historyHasImages)) || (webOn && (!!webQueryProblem || webWaitsForRoute)) || followUpWaits || followUpMissing} aria-label={webWaitsForRoute || followUpWaits ? t('petrolChat.webSendChecking') : t('petrolChat.send')} title={webWaitsForRoute || followUpWaits ? t('petrolChat.webSendChecking') : t('petrolChat.send')}>
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><path d="M12 19V5M5 12l7-7 7 7" /></svg>
             </button>
           )}
@@ -1093,6 +1243,43 @@ export function PetrolChat({ tabId, onSwitchToTask }: Props) {
             „nimmt viel Platz weg“). Sie nennt alle Datenwege (F11). Das Suchfeld erscheint nur zum
             Ändern oder wenn die Frage für eine Suche zu lang ist (F08: gesendet wird exakt der
             sichtbare Text, nichts wird still gekürzt). */}
+        {/* Notizen an: EINE Zeile mit Datenweg vor dem Senden — was gesucht wird und wohin die
+            Auszüge gehen. Fehlt etwas (Index, Freigabe, Modellweg), steht es hier mit dem Schritt. */}
+        {vaultOn && !busy && (
+          <div className={`petrol-web-line${activeCloudRoute && !vaultBlock ? ' petrol-vault-out' : ''}`} role="status">
+            {vaultBlock === 'setup' ? (
+              <>
+                <span className="petrol-web-line-warn">{t(ragModule ? 'petrolChat.vaultSetupNeeded' : 'petrolChat.vaultSetupModule')}</span>
+                <button type="button" className="agent-card-link-btn is-strong" onClick={() => (ragModule ? openSettingsAt('ai', 'ai-vault-index') : openSettingsAt('modules', 'project-rag'))}>{t(ragModule ? 'petrolChat.vaultSetupGo' : 'petrolChat.vaultSetupModuleGo')}</button>
+              </>
+            ) : vaultBlock === 'saving' ? (
+              <span>{t('petrolChat.vaultSettingSaving')}</span>
+            ) : vaultBlock === 'lmstudio' ? (
+              <span className="petrol-web-line-warn">{t('petrolChat.vaultNoLmStudio')}</span>
+            ) : vaultBlock === 'consent' && activeCloudRoute ? (
+              <>
+                <span>{t('petrolChat.vaultConsentAsk', { provider: CLOUD_LABELS[activeCloudRoute.provider] ?? activeCloudRoute.label })}</span>
+                <button type="button" className="agent-card-link-btn is-strong" onClick={() => { void setPetrolVaultCloudDurable(activeCloudRoute.provider, true).then(ok => setVaultHint(ok ? null : 'consent-failed')) }}>
+                  {t('petrolChat.vaultConsentGrant', { provider: CLOUD_LABELS[activeCloudRoute.provider] ?? activeCloudRoute.label })}
+                </button>
+              </>
+            ) : (
+              <span>{t(webArmedOn ? 'petrolChat.vaultLine' : 'petrolChat.vaultLineNoWeb', { route: vaultRouteLabel })}</span>
+            )}
+          </div>
+        )}
+        {vaultHint && !busy && (
+          <div className={`petrol-chat-note${vaultHint === 'off' ? '' : ' is-warn'}`} role="status">
+            {vaultHint === 'setup' ? (
+              <>
+                {t(ragModule ? 'petrolChat.vaultSetupNeeded' : 'petrolChat.vaultSetupModule')}{' '}
+                <button type="button" className="agent-card-link-btn is-strong" onClick={() => (ragModule ? openSettingsAt('ai', 'ai-vault-index') : openSettingsAt('modules', 'project-rag'))}>{t(ragModule ? 'petrolChat.vaultSetupGo' : 'petrolChat.vaultSetupModuleGo')}</button>
+              </>
+            ) : vaultHint === 'off' ? t('petrolChat.vaultOffHint')
+              : vaultHint === 'retry' ? t('petrolChat.vaultRetryOff')
+              : t('petrolChat.vaultConsentFailed')}
+          </div>
+        )}
         {webDeep && !busy && (
           <div className="petrol-web-line">
             {/* Ein Satz mit Empfänger der Suchanfragen; die vollständige Fassung (Grenzen, Seitenabruf, Modellweg)
@@ -1181,7 +1368,7 @@ export function PetrolChat({ tabId, onSwitchToTask }: Props) {
             <button type="button" className="agent-card-link-btn" onClick={() => chat().setFollowUp(tabId, null)}>{t('petrolChat.followUpDismiss')}</button>
           </div>
         )}
-        {!webOn && !followUpActive && !busy && previousWebQuery && draft.trim() && (
+        {!webOn && !vaultOn && !followUpActive && !busy && previousWebQuery && draft.trim() && (
           <div className="petrol-chat-note">
             {webTopicCount > 0
               ? t('petrolChat.webTopicsGoAlong', { n: webTopicCount, route: topicRouteText })
@@ -1205,8 +1392,10 @@ export function PetrolChat({ tabId, onSwitchToTask }: Props) {
         <span className="petrol-chat-foot-left">
         {/* Schmal blendet CSS die Tastenhilfe aus (sonst bricht die Zeile um); sie bleibt als Tooltip. */}
         <span title={t('petrolChat.sendKeys')}>
-          {(!webOn || busy || webQueryOpen || webWaitsForRoute) && <span className="petrol-chat-foot-keys">{webWaitsForRoute ? t('petrolChat.webSendChecking') : t('petrolChat.sendKeys')} · </span>}
-          {t('petrolChat.noNotes')}
+          {/* Notizen an: die Zeile nennt den Empfänger der Auszüge — die Tastenhilfe weicht, sonst bricht sie um (bleibt als Tooltip). */}
+          {!vaultOn && (!webOn || busy || webQueryOpen || webWaitsForRoute) && <span className="petrol-chat-foot-keys">{webWaitsForRoute ? t('petrolChat.webSendChecking') : t('petrolChat.sendKeys')} · </span>}
+          {/* Die Zusage gilt nur, solange „Notizen“ aus ist — an steht hier der Empfänger der Auszüge. */}
+          {vaultOn && !vaultBlock ? <span className={activeCloudRoute ? 'petrol-vault-out' : ''}>{t('petrolChat.vaultOnFoot', { route: vaultRouteLabel })}</span> : t('petrolChat.noNotes')}
         </span>
         <span className="petrol-chat-foot-actions">
           {notSaved && <span className="petrol-chat-notsaved" title={t(storageState === 'failed' ? 'petrolChat.historySaveFailed' : storageState === 'memory' ? 'petrolChat.historyNoVault' : storageState === 'basic-text' ? 'petrolChat.historyBasicText' : 'petrolChat.historyNoKey')}>{t('petrolChat.notSaved')}</span>}

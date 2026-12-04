@@ -19,4 +19,20 @@ describe('parseFlashcardReply', () => {
     expect(parseFlashcardReply(JSON.stringify({ cards: [{ front: '', back: 'x' }, card] }), 12)).toEqual([card])
     expect(parseFlashcardReply('keine Karten heute', 12)).toEqual([])
   })
+  it('fehlendes Anführungszeichen vor einem bekannten Schlüssel wird repariert (real: qwen3.5:4b)', () => {
+    const raw = '{"cards":[{"front":"Wann ist der Umzug des Serverraums geplant?",back":"14. März 2027","topic":"Serverraum-Umzug"},{"front":"Wie hoch ist das Budget?",back":"48.500 Euro",topic":"Budget"}]}'
+    expect(parseFlashcardReply(raw, 12)).toEqual([
+      { front: 'Wann ist der Umzug des Serverraums geplant?', back: '14. März 2027', topic: 'Serverraum-Umzug' },
+      { front: 'Wie hoch ist das Budget?', back: '48.500 Euro', topic: 'Budget' }
+    ])
+  })
+
+  it('die Reparatur fasst Text in Werten nicht an', () => {
+    const raw = '{"cards":[{"front":"Was bedeutet: {a, back\\": b}?","back":"Ein Beispiel, back\\": so","topic":"t"}]}'
+    expect(parseFlashcardReply(raw, 12)[0].back).toBe('Ein Beispiel, back": so')
+  })
+  it('gültige Karten mit „,]“ oder „,}“ im Text bleiben unverändert (Codex F20)', () => {
+    const raw = JSON.stringify({ cards: [{ front: 'Wie lautet das Token ,] in JSON?', back: 'Zeichenfolge ,}', topic: 'JSON' }] })
+    expect(parseFlashcardReply(raw, 12)).toEqual([{ front: 'Wie lautet das Token ,] in JSON?', back: 'Zeichenfolge ,}', topic: 'JSON' }])
+  })
 })

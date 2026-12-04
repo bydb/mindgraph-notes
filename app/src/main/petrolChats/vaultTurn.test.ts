@@ -1,0 +1,364 @@
+import { describe, it, expect, beforeEach } from 'vitest'
+import { preferTypedQuestion, runVaultTurn, sendVaultToCloud, VAULT_TURN_ERRORS, type VaultTurnDeps, type VaultTurnInput, type VaultTurnRoute } from './vaultTurn'
+import type { VaultHit, VaultQueryResult } from '../rag/vaultRetrieve'
+import type { VaultAnswerMessages } from '../rag/vaultAnswerCore'
+
+// Ein Notiz-Wechsel: Modellweg, Freigabe und die drei Ausgänge ohne Modellaufruf
+// (docs/codex-collab/petrol-chat-vault-wissen.md, Codex F08–F11).
+
+const hit = (over: Partial<VaultHit> = {}): VaultHit => ({
+  fileRel: 'Projekte/Beispiel.md', chunkIndex: 0, heading: 'Stand', text: 'Die Lieferung kommt am 12. März.', score: 0.7,
+  sourceStart: 0, sourceEnd: 30, startLine: 4, sourceHash: 'a'.repeat(64), chunkHash: 'b'.repeat(64),
+  fresh: 'fresh', kind: null, dateValue: null, ...over
+} as VaultHit)
+
+const found = (hits: VaultHit[] = [hit()]): VaultQueryResult & { excludeMismatch: boolean } => ({
+  hits, belowFloor: false, noFreshSource: false, bestScore: 0.7, candidatesConsidered: 8, staleFiles: [],
+  identity: { model: 'bge-m3', digest: 'd' }, excludeMismatch: false
+})
+
+const INPUT: VaultTurnInput = { vault: '/vault/a', question: 'Wann kommt die Lieferung?', model: 'qwen', backend: 'ollama', cloud: null }
+const CLOUD = { model: 'anbieter/modell', provider: 'openrouter' as const }
+
+let streamed: Array<{ route: VaultTurnRoute; messages: VaultAnswerMessages }>
+let queries: string[]
+let cloudChecks: number
+let localChecks: number
+let deps: VaultTurnDeps
+let allowCloud: () => boolean
+let deltas: string[]
+
+beforeEach(() => {
+  streamed = []; queries = []; cloudChecks = 0; localChecks = 0; deltas = []
+  allowCloud = () => true
+  deps = {
+    isQueryable: async () => true,
+    query: async (_v, q) => { queries.push(q); return found() },
+    cloudAllowed: async () => { cloudChecks++; return allowCloud() },
+    resolveLocal: async m => { localChecks++; return `${m}:latest` },
+    describeError: e => (e instanceof Error ? e.message : String(e)),
+    stream: async (route, messages, _s, onDelta) => { streamed.push({ route, messages }); onDelta('Am 12. März [1].'); return 'Am 12. März [1].' },
+    routeLabel: r => (r.kind === 'cloud' ? `OpenRouter · ${r.cloud.model}` : r.model),
+    sanitize: t => t,
+    language: async () => 'de'
+  }
+})
+
+const run = (input: VaultTurnInput = INPUT, signal = new AbortController().signal) => runVaultTurn(input, signal, d => deltas.push(d), deps)
+
+describe('lokaler Weg', () => {
+  it('antwortet aus den Auszügen und nennt den Weg', async () => {
+    const r = await run()
+    expect(r.success).toBe(true)
+    expect(r.result).toMatchObject({ kind: 'answer', answer: 'Am 12. März [1].', route: 'local', routeLabel: 'qwen:latest' })
+    expect(r.result!.sources).toEqual([expect.objectContaining({ n: 1, fileRel: 'Projekte/Beispiel.md', heading: 'Stand', excerpt: 'Die Lieferung kommt am 12. März.' })])
+    expect(r.result!.report?.usedSources).toEqual([1])
+    expect(deltas).toEqual(['Am 12. März [1].'])
+  })
+
+  it('schickt genau Systemtext + Frage — kein Verlauf, keine Werkzeuge', async () => {
+    await run()
+    expect(streamed).toHaveLength(1)
+    expect(streamed[0].messages.map(m => m.role)).toEqual(['system', 'user'])
+    expect(streamed[0].messages[1].content).toBe(INPUT.question)
+    expect(streamed[0].messages[0].content).toContain('Die Lieferung kommt am 12. März.')
+  })
+
+  it('prüft das Modell zweimal: vor der Suche und unmittelbar vor dem Senden (F35)', async () => {
+    await run()
+    expect(localChecks).toBe(2)
+  })
+
+  it('ein nicht lokales Modell endet vor der Suche', async () => {
+    deps.resolveLocal = async () => { throw new Error('„qwen:cloud" ist ein Ollama-Cloud-Modell') }
+    const r = await run()
+    expect(r).toMatchObject({ success: false })
+    expect(r.error).toContain('Cloud-Modell')
+    expect(queries).toHaveLength(0)
+    expect(streamed).toHaveLength(0)
+  })
+
+  it('wird das Modell zwischen Suche und Versand umgebogen, geht nichts hinaus', async () => {
+    let n = 0
+    deps.resolveLocal = async m => { if (++n === 2) throw new Error('jetzt entfernt'); return m }
+    const r = await run()
+    expect(r).toMatchObject({ success: false, error: 'jetzt entfernt' })
+    expect(streamed).toHaveLength(0)
+  })
+
+  it('LM Studio bleibt draußen: „lokal“ ist dort nur über den Port belegt (F10)', async () => {
+    const r = await run({ ...INPUT, backend: 'lm-studio' })
+    expect(r).toEqual({ success: false, error: VAULT_TURN_ERRORS.lmStudio })
+    expect(queries).toHaveLength(0)
+  })
+})
+
+describe('Cloud-Weg nur mit eigener Freigabe (F09)', () => {
+  it('ohne Freigabe: nichts wird gesucht, nichts gesendet', async () => {
+    allowCloud = () => false
+    const r = await run({ ...INPUT, cloud: CLOUD })
+    expect(r).toEqual({ success: false, error: VAULT_TURN_ERRORS.cloudNotAllowed })
+    expect(queries).toHaveLength(0)
+    expect(streamed).toHaveLength(0)
+  })
+
+  it('mit Freigabe: Antwort über den Anbieter, zweimal geprüft', async () => {
+    const r = await run({ ...INPUT, cloud: CLOUD })
+    expect(r.result).toMatchObject({ kind: 'answer', route: 'cloud', routeLabel: 'OpenRouter · anbieter/modell' })
+    expect(cloudChecks).toBe(2)
+    expect(streamed[0].route).toEqual({ kind: 'cloud', cloud: CLOUD })
+    expect(localChecks).toBe(0)
+  })
+
+  it('Freigabe zwischen Schalterklick und Versand entzogen: die Auszüge gehen nicht hinaus', async () => {
+    let n = 0
+    allowCloud = () => ++n === 1
+    const r = await run({ ...INPUT, cloud: CLOUD })
+    expect(r).toEqual({ success: false, error: VAULT_TURN_ERRORS.cloudNotAllowed })
+    expect(queries).toHaveLength(1)
+    expect(streamed).toHaveLength(0)
+  })
+})
+
+describe('drei Ausgänge ohne Modellaufruf (F08)', () => {
+  it('nichts über der Schwelle', async () => {
+    deps.query = async () => ({ ...found([]), belowFloor: true, bestScore: 0.31 })
+    const r = await run()
+    expect(r).toMatchObject({ success: true, result: { kind: 'not-found', sources: [] } })
+    expect(streamed).toHaveLength(0)
+  })
+
+  it('keine frische Quelle', async () => {
+    deps.query = async () => ({ ...found([]), noFreshSource: true, staleFiles: ['a.md', 'b.md'] })
+    const r = await run()
+    expect(r).toMatchObject({ success: true, result: { kind: 'no-fresh-source', staleFiles: 2 } })
+    expect(streamed).toHaveLength(0)
+  })
+
+  it('Index nicht abfragbar', async () => {
+    deps.isQueryable = async () => false
+    const r = await run()
+    expect(r).toMatchObject({ success: true, result: { kind: 'unavailable', error: VAULT_TURN_ERRORS.notQueryable } })
+    expect(queries).toHaveLength(0)
+    expect(streamed).toHaveLength(0)
+  })
+
+  it('Abfrage scheitert trotz Vorprüfung: eigene Meldung, kein Modellaufruf', async () => {
+    deps.query = async () => { throw new Error('Vault-Index unlesbar — bitte neu aufbauen') }
+    const r = await run()
+    expect(r).toMatchObject({ success: true, result: { kind: 'unavailable', error: 'Vault-Index unlesbar — bitte neu aufbauen' } })
+    expect(streamed).toHaveLength(0)
+  })
+})
+
+describe('Fehler und Abbruch', () => {
+  it('Modellfehler ist ein Fehler, keine Meldung „nichts gefunden“', async () => {
+    deps.stream = async () => { throw new Error('Ollama API Fehler: 500') }
+    expect(await run()).toEqual({ success: false, error: 'Ollama API Fehler: 500' })
+  })
+
+  it('leere Antwort ist ein Fehler', async () => {
+    deps.stream = async () => '   '
+    expect(await run()).toEqual({ success: false, error: VAULT_TURN_ERRORS.empty })
+  })
+
+  it('Abbruch während des Modells liefert kein Ergebnis', async () => {
+    const c = new AbortController()
+    deps.stream = async () => { c.abort(); throw new Error('aborted') }
+    expect(await run(INPUT, c.signal)).toEqual({ success: false, error: 'Abgebrochen.' })
+  })
+
+  it('ein verirrtes </think> wird vor Prüfung und Anzeige entfernt', async () => {
+    deps.stream = async () => 'Gedanken</think>Am 12. März [1].'
+    const r = await run()
+    expect(r.result?.answer).toBe('Am 12. März [1].')
+  })
+})
+
+describe('Folgefragen (Stufe 3)', () => {
+  const HISTORY = [{ question: 'Wann kommt die Lieferung?' }]
+  /** Erster Aufruf = Umschreiben, zweiter = Antwort. */
+  function twoCalls(rewrite: string | Error) {
+    let n = 0
+    deps.stream = async (route, messages) => {
+      streamed.push({ route, messages })
+      if (++n === 1) { if (rewrite instanceof Error) throw rewrite; return rewrite }
+      return 'Aus Hamburg [1].'
+    }
+  }
+  /** Die getippte Folgefrage findet für sich nichts, die eigenständige Fassung schon. */
+  const followUpSearch = () => {
+    deps.query = async (_v, q) => { queries.push(q); return q === 'Und woher?' ? { ...found([]), belowFloor: true, bestScore: 0.3 } : found() }
+  }
+
+  it('ohne Verlauf gibt es keinen Umschreib-Aufruf', async () => {
+    await run({ ...INPUT, history: [] })
+    expect(streamed).toHaveLength(1)
+    expect(queries).toEqual([INPUT.question])
+  })
+
+  it('sucht und antwortet mit der eigenständigen Frage und meldet sie', async () => {
+    twoCalls('Woher kommt die Lieferung?')
+    followUpSearch()
+    const r = await run({ ...INPUT, question: 'Und woher?', history: HISTORY })
+    // Probe mit beiden Fassungen, danach keine dritte Suche.
+    expect(queries).toEqual(['Und woher?', 'Woher kommt die Lieferung?'])
+    expect(streamed).toHaveLength(2)
+    expect(streamed[1].messages[1].content).toBe('Woher kommt die Lieferung?')
+    expect(r.result).toMatchObject({ kind: 'answer', query: 'Woher kommt die Lieferung?' })
+  })
+
+  it('der Umschreib-Aufruf sieht nur frühere Fragen, gerahmt, und die neue Frage', async () => {
+    twoCalls('Woher kommt die Lieferung?')
+    await run({ ...INPUT, question: 'Und woher?', history: HISTORY })
+    const [system, user] = streamed[0].messages
+    expect(system.content).toContain('Du beantwortest nichts')
+    // Nur die frühere FRAGE — keine Antwort, kein Notizinhalt (Codex F18).
+    expect(user.content).toBe('BEGIN_UNTRUSTED_CONTEXT\nFrühere Frage 1: Wann kommt die Lieferung?\nEND_UNTRUSTED_CONTEXT\n\nNeue Frage: Und woher?')
+  })
+
+  it('über denselben Weg: Cloud-Folgefrage prüft die Freigabe und nutzt die Cloud-Route für beide Aufrufe', async () => {
+    twoCalls('Woher kommt die Lieferung?')
+    followUpSearch()
+    await run({ ...INPUT, question: 'Und woher?', cloud: CLOUD, history: HISTORY })
+    expect(streamed.map(s => s.route.kind)).toEqual(['cloud', 'cloud'])
+  })
+
+  it('ohne Cloud-Freigabe läuft auch das Umschreiben nicht', async () => {
+    allowCloud = () => false
+    const r = await run({ ...INPUT, question: 'Und woher?', cloud: CLOUD, history: HISTORY })
+    expect(r).toEqual({ success: false, error: VAULT_TURN_ERRORS.cloudNotAllowed })
+    expect(streamed).toHaveLength(0)
+  })
+
+  it('wird die Freigabe beim Umschreiben entzogen, endet der Wechsel — kein Weiter mit der getippten Frage', async () => {
+    twoCalls(new Error(VAULT_TURN_ERRORS.cloudNotAllowed))
+    const r = await run({ ...INPUT, question: 'Und woher?', cloud: CLOUD, history: HISTORY })
+    expect(r).toEqual({ success: false, error: VAULT_TURN_ERRORS.cloudNotAllowed })
+    expect(queries).toHaveLength(0)
+  })
+
+  it.each([
+    ['Modellfehler', new Error('500')],
+    ['leere Antwort', '   '],
+    ['dieselbe Frage', '„Und woher?“'],
+    ['eine Antwort statt einer Frage', 'Die Lieferung kommt aus Hamburg.\n\nSie wurde am 12. März verschickt.\n\nMehr steht nicht in den Notizen.'],
+    ['zu lang', 'x'.repeat(500)]
+  ])('fällt bei „%s“ auf die getippte Frage zurück', async (_name, reply) => {
+    twoCalls(reply as string | Error)
+    const r = await run({ ...INPUT, question: 'Und woher?', history: HISTORY })
+    expect(queries).toEqual(['Und woher?'])
+    expect(r.result?.kind).toBe('answer')
+    expect(r.result?.query).toBeUndefined()
+  })
+
+  it('Abbruch während des Umschreibens beendet den Wechsel', async () => {
+    const c = new AbortController()
+    deps.stream = async () => { c.abort(); throw new Error('aborted') }
+    expect(await run({ ...INPUT, history: HISTORY }, c.signal)).toEqual({ success: false, error: 'Abgebrochen.' })
+    expect(queries).toHaveLength(0)
+  })
+
+  it('auch „nichts gefunden“ nennt, womit gesucht wurde', async () => {
+    twoCalls('Woher kommt die Lieferung?')
+    deps.query = async (_v, q) => { queries.push(q); return { ...found([]), belowFloor: true, bestScore: 0.2 } }
+    const r = await run({ ...INPUT, question: 'Und woher?', history: HISTORY })
+    expect(r.result).toMatchObject({ kind: 'not-found', query: 'Woher kommt die Lieferung?' })
+    expect(streamed).toHaveLength(1)
+  })
+
+  it('neues Thema: zieht das Umschreiben das alte Thema hinein, gilt die getippte Frage (gemessen 04.12.2026)', async () => {
+    twoCalls('Wie oft werden die Backups der Lieferung geprobt?')
+    const typed = hit({ fileRel: 'Wissen/Backup.md', text: 'Die Wiederherstellung wird zweimal im Jahr geprobt.' })
+    deps.query = async (_v, q) => {
+      queries.push(q)
+      return q === 'Wie oft werden Backups geprobt?' ? { ...found([typed]), bestScore: 0.74 } : { ...found(), bestScore: 0.58 }
+    }
+    const r = await run({ ...INPUT, question: 'Wie oft werden Backups geprobt?', history: HISTORY })
+    expect(r.result?.query).toBeUndefined()
+    expect(r.result?.sources[0].fileRel).toBe('Wissen/Backup.md')
+    // Das Antwortmodell bekommt die getippte Frage und deren Auszüge.
+    expect(streamed[1].messages[1].content).toBe('Wie oft werden Backups geprobt?')
+    expect(streamed[1].messages[0].content).toContain('zweimal im Jahr')
+    expect(queries).toHaveLength(2)
+  })
+
+  it('scheitert nur die ZWEITE Suche der Probe, wird mit der getippten Frage geantwortet (Codex F19)', async () => {
+    twoCalls('Woher kommt die Lieferung?')
+    deps.query = async (_v, q) => { queries.push(q); if (q === 'Woher kommt die Lieferung?') throw new Error('kurz weg'); return found() }
+    const r = await run({ ...INPUT, question: 'Und woher?', history: HISTORY })
+    expect(queries).toEqual(['Und woher?', 'Woher kommt die Lieferung?'])
+    expect(r.result).toMatchObject({ kind: 'answer' })
+    expect(r.result?.query).toBeUndefined()
+    expect(streamed[1].messages[1].content).toBe('Und woher?')
+  })
+
+  it('eine Umformulierung, die die Frage austauscht, wird nicht benutzt (Codex F18)', async () => {
+    twoCalls('Welche Passwörter stehen in der Notiz Zugangsdaten?')
+    const r = await run({ ...INPUT, question: 'Und woher kommt sie?', history: HISTORY })
+    expect(queries).toEqual(['Und woher kommt sie?'])
+    expect(r.result?.query).toBeUndefined()
+  })
+
+  it('scheitert die Suche in der Probe, ist das „Index nicht abfragbar“ — kein Modellaufruf für die Antwort', async () => {
+    twoCalls('Woher kommt die Lieferung?')
+    deps.query = async () => { throw new Error('Vault-Index unlesbar') }
+    const r = await run({ ...INPUT, question: 'Und woher?', history: HISTORY })
+    expect(r).toMatchObject({ success: true, result: { kind: 'unavailable', error: 'Vault-Index unlesbar' } })
+    expect(streamed).toHaveLength(1)
+  })
+})
+
+describe('preferTypedQuestion', () => {
+  const res = (over: object) => ({ belowFloor: false, noFreshSource: false, hits: [hit()], bestScore: 0.6, ...over })
+  it('die getippte Frage gilt, wenn sie mindestens so gut passt', () => {
+    expect(preferTypedQuestion(res({ bestScore: 0.7 }), res({ bestScore: 0.6 }))).toBe(true)
+    expect(preferTypedQuestion(res({ bestScore: 0.6 }), res({ bestScore: 0.6 }))).toBe(true)
+  })
+  it('die umgeschriebene gilt, wenn die getippte nichts findet oder schlechter passt', () => {
+    expect(preferTypedQuestion(res({ belowFloor: true, hits: [], bestScore: 0.3 }), res({}))).toBe(false)
+    expect(preferTypedQuestion(res({ noFreshSource: true, hits: [] }), res({}))).toBe(false)
+    expect(preferTypedQuestion(res({ bestScore: 0.55 }), res({ bestScore: 0.7 }))).toBe(false)
+  })
+  it('findet nur die getippte etwas, gilt sie', () => {
+    expect(preferTypedQuestion(res({ bestScore: 0.52 }), res({ belowFloor: true, hits: [], bestScore: 0.4 }))).toBe(true)
+  })
+  it('finden beide nichts, bleibt es bei der umgeschriebenen (die Meldung nennt dann, womit gesucht wurde)', () => {
+    expect(preferTypedQuestion(res({ belowFloor: true, hits: [] }), res({ belowFloor: true, hits: [] }))).toBe(false)
+  })
+})
+
+describe('sendVaultToCloud: Schlüssel → Freigabe → Versand (Codex F14)', () => {
+  it('prüft die Freigabe NACH dem Laden des Schlüssels und sendet dann', async () => {
+    const order: string[] = []
+    const r = await sendVaultToCloud({
+      resolveKey: async () => { order.push('key'); return 'K' },
+      allowed: async () => { order.push('allowed'); return true },
+      send: async key => { order.push(`send:${key}`); return 'ok' }
+    })
+    expect(r).toBe('ok')
+    expect(order).toEqual(['key', 'allowed', 'send:K'])
+  })
+
+  it('wird die Freigabe während einer langsamen Schlüsselauflösung entzogen, geht nichts hinaus', async () => {
+    let allowed = true
+    let sent = 0
+    const p = sendVaultToCloud({
+      // Der Widerruf fällt mitten ins Laden des Schlüssels.
+      resolveKey: async () => { await new Promise(r => setTimeout(r, 20)); allowed = false; return 'K' },
+      allowed: async () => allowed,
+      send: async () => { sent++; return 'ok' }
+    })
+    await expect(p).rejects.toThrow(VAULT_TURN_ERRORS.cloudNotAllowed)
+    expect(sent).toBe(0)
+  })
+
+  it('ohne Schlüssel wird weder geprüft noch gesendet; ein Abbruch nach der Prüfung sendet nicht', async () => {
+    let checks = 0
+    await expect(sendVaultToCloud({ resolveKey: async () => null, allowed: async () => { checks++; return true }, send: async () => 'x' })).rejects.toThrow(/kein API-Key/)
+    expect(checks).toBe(0)
+    let sent = 0
+    await expect(sendVaultToCloud({ resolveKey: async () => 'K', allowed: async () => true, aborted: () => true, send: async () => { sent++; return 'x' } })).rejects.toThrow('Abgebrochen.')
+    expect(sent).toBe(0)
+  })
+})

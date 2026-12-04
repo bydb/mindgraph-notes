@@ -280,3 +280,39 @@ describe('LLMBase: 503 model_temporarily_unavailable', () => {
     await expect(call(LLMBASE)).rejects.toThrow(/LLMBase API 503: Wartung/)
   })
 })
+
+// Prüfung vor JEDEM Sendeversuch (petrol-chat-vault-wissen.md, Codex F16): Lernkarten aus
+// Notiz-Antworten hängen hier die Freigabe 'petrol-vault' ein. Ohne sie ging der schon gebaute
+// Request nach einem Verbindungsabbruch 1,5 s später erneut hinaus — auch nach einem Widerruf.
+describe('chatFetch — beforeEachSend', () => {
+  it('läuft vor dem ersten Versuch UND vor der Wiederholung', async () => {
+    const net = arm(a => (a === 1 ? netError('net::ERR_NETWORK_IO_SUSPENDED') : okResponse('zweiter Versuch')))
+    let checks = 0
+    vi.useFakeTimers()
+    const p = chat(MSGS, { ...OPTS, beforeEachSend: async () => { checks++ } })
+    await vi.advanceTimersByTimeAsync(CHAT_RETRY_DELAY_MS + 10)
+    expect((await p).text).toBe('zweiter Versuch')
+    expect(checks).toBe(2)
+    expect(net.attempts()).toBe(2)
+  })
+
+  it('wird die Freigabe in der Wiederholungspause entzogen, gibt es keinen zweiten Versand', async () => {
+    const net = arm(() => netError('net::ERR_NETWORK_IO_SUSPENDED'))
+    let allowed = true
+    vi.useFakeTimers()
+    const p = chat(MSGS, { ...OPTS, beforeEachSend: async () => { if (!allowed) throw new Error('nicht mehr freigegeben') } })
+    const settled = p.then(() => 'ok', e => (e as Error).message)
+    // Erster Versuch scheitert am Netz; in der Pause wird widerrufen.
+    await vi.advanceTimersByTimeAsync(10)
+    allowed = false
+    await vi.advanceTimersByTimeAsync(CHAT_RETRY_DELAY_MS + 10)
+    expect(await settled).toBe('nicht mehr freigegeben')
+    expect(net.attempts()).toBe(1)
+  })
+
+  it('wirft sie schon vor dem ersten Versuch, geht gar nichts hinaus', async () => {
+    const net = arm(() => okResponse())
+    await expect(chat(MSGS, { ...OPTS, beforeEachSend: async () => { throw new Error('gesperrt') } })).rejects.toThrow('gesperrt')
+    expect(net.attempts()).toBe(0)
+  })
+})

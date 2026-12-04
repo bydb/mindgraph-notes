@@ -11,14 +11,37 @@ export interface HistoryMessage {
   role: 'user' | 'assistant'
   content: string
   /** 'web': Webwechsel im Petrol-Chat — Frage UND Antwort bleiben dem Modell verborgen (F09). */
-  origin?: 'vault-rag' | 'web'
+  origin?: 'vault-rag' | 'web' | 'vault'
+}
+
+/**
+ * Trägt diese Nachricht Notizinhalt (Auszüge oder eine daraus entstandene Antwort)? 'vault' ist
+ * der Notiz-Wechsel im Petrol-Chat, 'vault-rag' der Modus „Vault“ im Notiz-Chat.
+ *
+ * DIE eine Stelle für die Trennregel (docs/codex-collab/petrol-chat-vault-wissen.md, Punkt 3):
+ * Notizinhalt erreicht ein Modell nur im Notiz-Wechsel selbst. Jeder Abfluss aus dem Gespräch —
+ * Modellverlauf (Text und Bild), Gegenstand von „Im Web prüfen“, Übergabe an den Auftrag,
+ * Lernkarten, Wiederholung — fragt diese Funktion, statt einen eigenen Filter zu führen. Die
+ * Codex-Prüfung fand sechs Einzelfilter, von denen jeder nur 'web' kannte (F01–F04, F07, F12).
+ */
+export function carriesNoteContent(m: { origin?: string }): boolean {
+  return m.origin === 'vault' || m.origin === 'vault-rag'
+}
+
+/**
+ * Gehört die Nachricht in den Modellverlauf eines normalen Wechsels? Nur Nachrichten ohne
+ * Herkunft: Webwechsel bleiben draußen (F09, ohne die Seiten könnte das Modell nur raten),
+ * Notiz-Wechsel wegen der Trennregel.
+ */
+export function inModelHistory(m: { origin?: string }): boolean {
+  return m.origin === undefined || m.origin === null
 }
 
 export const HISTORY_LIMIT = 10
 
 export function chatHistoryForModel<T extends HistoryMessage>(messages: readonly T[], limit = HISTORY_LIMIT): Array<{ role: 'user' | 'assistant'; content: string }> {
   return messages
-    .filter((m) => m.origin !== 'vault-rag' && m.origin !== 'web')
+    .filter(inModelHistory)
     .slice(-limit)
     .map((m) => ({ role: m.role, content: m.content }))
 }

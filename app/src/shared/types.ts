@@ -1164,6 +1164,10 @@ export interface ElectronAPI {
   petrolConvOpen: (vaultPath: string | null, id: string | null) => Promise<import('./petrolChat').PetrolConvOpenResult>;
   petrolConvSend: (vaultPath: string | null, id: string, req: import('./petrolChat').PetrolConvSendRequest) => Promise<import('./petrolChat').PetrolConvResult>;
   petrolConvStop: (vaultPath: string | null, id: string) => Promise<import('./petrolChat').PetrolConvResult>;
+  /** Lernkarten aus einer Antwort des Gesprächs, Text und Freigabe prüft der Main (Notiz-Antworten: nur lokal oder mit 'petrol-vault'). */
+  petrolConvFlashcards: (vaultPath: string | null, id: string, at: number, opts: { model: string; backend: 'ollama' | 'lm-studio'; cloud: { model: string; provider: 'openrouter' | 'llmbase' } | null }) => Promise<{ success: boolean; cards?: Array<{ front: string; back: string; topic: string }>; error?: string }>;
+  /** Schalter „Notizen“: ist der Vault-Index dieses Vaults abfragbar? Nur Anzeige, der Main prüft je Frage erneut. */
+  petrolVaultReady: (vaultPath: string | null) => Promise<boolean>;
   petrolConvClose: (id: string) => Promise<boolean>;
   petrolConvList: (vaultPath: string | null) => Promise<import('./petrolChat').PetrolConvListResult>;
   petrolConvImage: (vaultPath: string | null, id: string, imageId: string) => Promise<string | null>;

@@ -70,9 +70,14 @@ export function cloudProviderForSentinel(value: string | null | undefined): Clou
 // war bis 28.10.2026 im Main hart auf lokal gesperrt. Auf 8-GB-Rechnern ohne Grafikkarte
 // fror der lokale Entwurf das System ein, und der Nutzer hatte keinen Ausweg. Jetzt Opt-in
 // wie alle anderen; der Main prüft die Freigabe selbst (`isEmailDraftCloudAllowed`).
-export type CloudFeatureId = 'notes-chat' | 'note-edit' | 'quiz' | 'note-agent' | 'email-draft'
+//
+// 'petrol-vault' (12/2026, petrol-chat-vault-wissen.md Punkt 2): Fragen an die eigenen Notizen im
+// Petrol-Chat. Eigene Freigabe, getrennt von 'notes-chat' — wer dem Chat die Cloud für
+// Alltagsfragen erlaubt hat, hat damit keine Auszüge aus Notizen und abgelegten E-Mails Dritter
+// freigegeben. Der Main prüft sie selbst (`isPetrolVaultCloudAllowed`).
+export type CloudFeatureId = 'notes-chat' | 'note-edit' | 'quiz' | 'note-agent' | 'email-draft' | 'petrol-vault'
 
-export const CLOUD_CAPABLE_FEATURES: CloudFeatureId[] = ['notes-chat', 'note-edit', 'quiz', 'note-agent', 'email-draft']
+export const CLOUD_CAPABLE_FEATURES: CloudFeatureId[] = ['notes-chat', 'note-edit', 'quiz', 'note-agent', 'email-draft', 'petrol-vault']
 
 // Die Provider-Settings (Teil von uiStore.ollama.openrouter bzw. uiStore.ollama.llmbase).
 // EINE Form für beide Provider — divergiert nicht.
@@ -138,6 +143,22 @@ export function isEmailDraftCloudAllowed(
   const id: CloudProviderId = cloud?.provider === 'llmbase' ? 'llmbase' : 'openrouter'
   const settings = providers?.[id]
   if (!canUseCloudForFeature('email-draft', settings)) return false
+  return settings!.model.trim() === model
+}
+
+// Main-seitige Prüfung für Fragen an die Notizen im Petrol-Chat: Cloud nur, wenn der Nutzer
+// 'petrol-vault' beim angefragten Anbieter freigegeben hat UND genau dessen eingestelltes Modell
+// angefragt wird. Die Chat-Freigabe 'notes-chat' genügt NICHT (Codex F09). `providers` stammt aus
+// ui-settings.json (vom Main frisch gelesen), nie aus dem Renderer.
+export function isPetrolVaultCloudAllowed(
+  cloud: { model?: string; provider?: string } | null | undefined,
+  providers: { openrouter?: CloudProviderSettings; llmbase?: CloudProviderSettings } | undefined
+): boolean {
+  const model = cloud?.model?.trim()
+  if (!model) return false
+  const id: CloudProviderId = cloud?.provider === 'llmbase' ? 'llmbase' : 'openrouter'
+  const settings = providers?.[id]
+  if (!canUseCloudForFeature('petrol-vault', settings)) return false
   return settings!.model.trim() === model
 }
 

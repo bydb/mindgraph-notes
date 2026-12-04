@@ -18,12 +18,17 @@ interface Props {
   backend: 'ollama' | 'lm-studio'
   cloud: { model: string; provider: 'openrouter' | 'llmbase' } | null
   vaultPath: string
+  /**
+   * Antwort aus den eigenen Notizen: Kartentext und Freigabe kommen dann aus dem Main
+   * (`petrol-conv-flashcards`) — nicht aus diesem Fenster und nicht nach dem gerade gewählten Weg.
+   */
+  viaMain?: { convId: string; at: number }
   onClose: () => void
 }
 
 type Draft = { front: string; back: string; topic: string; keep: boolean }
 
-export const PetrolChatFlashcards: React.FC<Props> = ({ question, answer, model, backend, cloud, vaultPath, onClose }) => {
+export const PetrolChatFlashcards: React.FC<Props> = ({ question, answer, model, backend, cloud, vaultPath, viaMain, onClose }) => {
   const { t } = useTranslation()
   const [phase, setPhase] = useState<'loading' | 'preview' | 'saving' | 'saved' | 'error'>('loading')
   const [cards, setCards] = useState<Draft[]>([])
@@ -44,7 +49,10 @@ export const PetrolChatFlashcards: React.FC<Props> = ({ question, answer, model,
       return
     }
     const source = chatAnswerCardSource(question, answer)
-    window.electronAPI.flashcardsGenerate(model, source, MAX_CARDS, chatCardSourceLabel(question), cloud)
+    const request = viaMain
+      ? window.electronAPI.petrolConvFlashcards(vaultPath, viaMain.convId, viaMain.at, { model, backend, cloud })
+      : window.electronAPI.flashcardsGenerate(model, source, MAX_CARDS, chatCardSourceLabel(question), cloud)
+    request
       .then((r) => {
         if (!alive.current) return
         if (r.success && r.cards?.length) {

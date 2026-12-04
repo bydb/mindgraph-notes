@@ -412,3 +412,64 @@ describe('Codex Runde 10 (F86, F87, F90, F91)', () => {
     petrolConvImage.mockReset()
   })
 })
+
+describe('Notiz-Fragen (Schalter „Notizen“, petrol-chat-vault-wissen.md)', () => {
+  it('schickt kind vault — ohne Websuche und Nachfrage, auch wenn ein Aufrufer sie mitgibt', async () => {
+    void state().send(ID, 'Wo liegt das Inventar?', { ...OPTS, vault: true, web: { query: 'geheim', auto: true }, followUp: { snapshotId: 'f'.repeat(32) } })
+    await flush()
+    const [, , req] = sendArg()
+    expect(req.kind).toBe('vault')
+    expect(req.web).toBeUndefined()
+    expect(req.followUpSnapshotId).toBeUndefined()
+    expect(scope().messages[0]).toMatchObject({ role: 'user', origin: 'vault' })
+    expect(scope().webProgress).toBeNull()
+  })
+
+  it('mit Bild wird eine Notiz-Frage nicht gesendet', async () => {
+    void state().send(ID, 'Was zeigt das Bild?', { ...OPTS, vault: true, images: [img('b1')] })
+    await flush()
+    expect(petrolConvSend).not.toHaveBeenCalled()
+  })
+
+  it('lehnt der Main ab, trägt der Fehler die Herkunft', async () => {
+    petrolConvSend.mockImplementationOnce(async () => ({ ok: false, error: 'nicht freigegeben' }))
+    await state().send(ID, 'Notiz-Frage', { ...OPTS, vault: true })
+    expect(last()).toMatchObject({ role: 'assistant', error: true, origin: 'vault' })
+  })
+
+  it('scheitert schon das Anlegen des Gesprächs, tragen Frage UND Fehler die Herkunft (Codex F13)', async () => {
+    petrolConvOpen.mockImplementationOnce(async () => ({ ok: false, error: 'Vault nicht autorisiert.' }) as never)
+    await state().send(ID, 'Notiz-Frage', { ...OPTS, vault: true })
+    const m = scope().messages
+    expect(m).toHaveLength(2)
+    // Daran erkennt „Erneut senden“, dass die Frage an die Notizen ging — sonst liefe die
+    // Wiederholung als normale Chat-Frage oder über die Websuche.
+    expect(m[0]).toMatchObject({ role: 'user', content: 'Notiz-Frage', origin: 'vault' })
+    expect(m[1]).toMatchObject({ role: 'assistant', error: true, origin: 'vault' })
+    expect(petrolConvSend).not.toHaveBeenCalled()
+  })
+
+  it('eine normale Frage bleibt beim gescheiterten Anlegen ohne Herkunft', async () => {
+    petrolConvOpen.mockImplementationOnce(async () => ({ ok: false, error: 'kaputt' }) as never)
+    await state().send(ID, 'Normale Frage', OPTS)
+    expect(scope().messages[0].origin).toBeUndefined()
+  })
+
+  it('gestoppt: das Bruchstück trägt sofort origin vault', async () => {
+    void state().send(ID, 'Notiz-Frage', { ...OPTS, vault: true })
+    await flush()
+    chunkCb?.({ requestId: (sendArg()[2].requestId as string), delta: 'Teil' })
+    state().stop(ID)
+    expect(last()).toMatchObject({ role: 'assistant', content: 'Teil', stopped: true, origin: 'vault' })
+  })
+
+  it('der Schalter gilt je Gespräch: „Neues Gespräch“ und Öffnen setzen ihn zurück', async () => {
+    state().setVaultArmed(ID, true)
+    expect(scope().vaultArmed).toBe(true)
+    state().clear(ID)
+    expect(scope().vaultArmed).toBe(false)
+    state().setVaultArmed(ID, true)
+    await state().openConversation(ID, 'e'.repeat(32), VAULT)
+    expect(scope().vaultArmed).toBe(false)
+  })
+})

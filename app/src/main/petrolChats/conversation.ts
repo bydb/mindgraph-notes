@@ -19,9 +19,11 @@
 // Die Modellaufrufe selbst (`runChat`, `runWeb`) werden eingespielt — in der App die bestehenden
 // Handler mit allen Prüfungen (Cloud-Freigabe, Bild-Prüfstelle, Abbruch), in Tests Attrappen.
 
-import type { PetrolChatMessage, PetrolChatStorageMode, PetrolChatStorageState, PetrolConvSendRequest } from '../../shared/petrolChat'
+import type { PetrolChatMessage, PetrolChatStorageMode, PetrolChatStorageState, PetrolConvSendRequest, VaultChatResult } from '../../shared/petrolChat'
 import {
   asksAboutOldWebSources,
+  carriesNoteContent,
+  inModelHistory,
   chatHistoryForModel,
   completedTurns,
   HISTORY_LIMIT,
@@ -42,6 +44,7 @@ import type { WebChatResult, WebFetchFailure, WebSource } from '../../shared/web
 import { isQueryTooLong } from '../../shared/webResearch'
 import { buildStoredChat, CHAT_ID_RE, isStoredImageId, restoreMessage, type StoredChatHeader } from '../../shared/petrolChatStored'
 import type { PetrolChatStorage } from './storage'
+import { vaultFollowUpHistory, type VaultFollowUpTurn } from '../../shared/vaultFollowUp'
 import { CLOUD_PROVIDER_META, shortenCloudModelId } from '../../shared/llmBackend'
 
 // ---------------------------------------------------------------------------------------------
@@ -106,6 +109,26 @@ export interface WebRunResult {
   error?: string
 }
 
+/** Notiz-Wechsel (main/petrolChats/vaultTurn.ts): Frage an die eigenen Notizen über den Vault-Index. */
+export interface VaultRunInput {
+  senderId: number
+  requestId: string
+  /** Kanonischer Vault DIESES Gesprächs — aus dem Main, nie aus der Anfrage. */
+  vault: string
+  question: string
+  model: string
+  backend: 'ollama' | 'lm-studio'
+  lmStudioPort?: number
+  cloud: { model: string; provider: 'openrouter' | 'llmbase' } | null
+  /** Fragen früherer Notiz-Wechsel dieses Gesprächs — nur für das Umschreiben einer Folgefrage (Stufe 3). */
+  history: VaultFollowUpTurn[]
+}
+export interface VaultRunResult {
+  success: boolean
+  result?: VaultChatResult
+  error?: string
+}
+
 /** Fortschritt einer Webanfrage, wie ihn `petrol-chat-progress` meldet. */
 export interface WebProgressEvent {
   phase?: string
@@ -126,6 +149,8 @@ export interface ConversationDeps {
   storage: Pick<PetrolChatStorage, 'save' | 'load' | 'loadImage' | 'unavailableReason' | 'newChatId'> | null
   runChat(input: ChatRunInput, tap: TurnTap): Promise<ChatRunResult>
   runWeb(input: WebRunInput, tap: TurnTap): Promise<WebRunResult>
+  /** Notiz-Wechsel. Fehlt er (ältere Tests), wird eine Notiz-Frage abgelehnt. */
+  runVault?(input: VaultRunInput, tap: TurnTap): Promise<VaultRunResult>
   /** Entscheidung „suchen oder nicht“ für `web.auto`. Fehlt sie, wird wie bisher immer gesucht. */
   route?(input: RouteRunInput): Promise<RouteRunResult>
   /** Bricht die laufende Anfrage im Main ab (dieselbe Kennung wie `petrol-chat-abort`). */
@@ -317,10 +342,19 @@ export class PetrolConversations {
     let learning = false
     const follow = req.kind === 'follow-up' ? req.followUpSnapshotId : undefined
     if (req.kind === 'follow-up' && !follow) return { ok: false, error: 'Nachfrage ohne Kennung.' }
-    // Bild und Websuche gehen nicht zusammen (Rev. 7 Punkt 22).
+    // Bild und Websuche gehen nicht zusammen (Rev. 7 Punkt 22); Bild und Notizen ebenso wenig.
+    if (images.length && req.kind === 'vault') return { ok: false, error: 'Bilder gehen nicht zusammen mit Fragen an die Notizen.' }
     if (images.length && req.kind !== 'chat') return { ok: false, error: 'Bilder gehen nicht zusammen mit der Websuche.' }
+    // Notiz-Wechsel: eigener Zweig, nie über den Web- oder Chat-Weg (Codex F06).
+    if (req.kind === 'vault') return this.sendVault(conv, senderId, req, question)
 
     const before = conv.messages
+    // „Im Web prüfen“ direkt nach einer Notiz-Antwort: abgelehnt, nicht auf eine ältere Antwort
+    // umgelenkt. Der Knopf fehlt dort ohnehin; das hier gilt für einen veralteten Renderer (F01).
+    if (web?.verify) {
+      const lastAnswer = [...before].reverse().find(m => m.role === 'assistant')
+      if (lastAnswer && carriesNoteContent(lastAnswer)) return { ok: false, error: 'Antworten aus den Notizen werden nicht im Web geprüft.' }
+    }
     const label = answerLabel(req)
     const history = chatHistoryForModel(completedTurns(before))
     const webTopics = webTopicQuestions(before)
@@ -362,7 +396,7 @@ export class PetrolConversations {
       learning = decision.learn === true
       // Die schnelle Suche schickt `query` wörtlich an den Suchdienst: eine zu lange Prüffrage dort
       // nicht, dann bleibt es bei den getippten Suchwörtern. Recherchiert wird trotzdem mit ihr.
-      if (decision.search) web = { ...web, query: !web.deep && isQueryTooLong(decision.question) ? web.query : decision.question || web.query, routed: decision.question || undefined, ...(decision.check ? { checked: lastAnswerText(before) } : {}) }
+      if (decision.search) web = { ...web, query: !web.deep && isQueryTooLong(decision.question) ? web.query : decision.question || web.query, routed: decision.question || undefined, ...(decision.check ? { checked: checkSubjectText(before) } : {}) }
       else { web = undefined; kind = 'chat' }
     }
     const userMsg: PetrolChatMessage = follow
@@ -439,8 +473,11 @@ export class PetrolConversations {
 
     // Verlauf mit Bildverweisen: letzte Frage alle, davor die neuesten zwei (Rev. 2 Punkt 7).
     // Die Bytes älterer Bilder hat der Main selbst; der Renderer schickt sie nicht mehr.
+    // Derselbe Herkunftsfilter wie der Textverlauf (`chatHistoryForModel`): bis 12/2026 kannte
+    // diese zweite Stelle nur 'web' — eine Notiz-Antwort wäre mit einer Bildfrage ans Modell
+    // gegangen, bei Cloud an den Anbieter (Codex F02).
     const withImages = completedTurns(before)
-      .filter(m => m.origin !== 'web')
+      .filter(inModelHistory)
       .slice(-HISTORY_LIMIT)
       .map(m => ({ role: m.role, content: m.content, imageIds: m.images?.map(i => i.id) ?? [], images: m.images ?? [] }))
     withImages.push({ role: 'user', content: question, imageIds: images.map(i => i.id), images })
@@ -498,6 +535,56 @@ export class PetrolConversations {
   }
 
   /**
+   * Notiz-Wechsel: Frage an die eigenen Notizen (petrol-chat-vault-wissen.md, Stufe 1). Eigener
+   * Zweig mit eigener Herkunft — Frage und Antwort tragen `origin: 'vault'`, auch als Bruchstück,
+   * Fehler oder Meldung ohne Antwort. Kein Verlauf, keine Themenfragen, keine Entscheidung über
+   * Websuche: nichts davon sieht diese Frage, und kein anderer Wechsel sieht ihre Antwort.
+   */
+  private async sendVault(conv: Conversation, senderId: number, req: SendRequest, question: string): Promise<SendResult> {
+    if (!conv.vault) return { ok: false, error: 'Fragen an die Notizen brauchen einen geöffneten Vault.' }
+    if (!this.deps.runVault) return { ok: false, error: 'Fragen an die Notizen sind hier nicht verfügbar.' }
+    const label = answerLabel(req)
+    const questionAt = this.now()
+    // Bezug für Folgefragen: NUR die Fragen früherer Notiz-Wechsel dieses Gesprächs — keine
+    // Antworten, nichts aus dem übrigen Chat.
+    const history = vaultFollowUpHistory(conv.messages)
+    conv.messages = [...conv.messages, { role: 'user', content: question, origin: 'vault', at: questionAt }]
+    const turn: Turn = {
+      requestId: req.requestId, questionAt, kind: 'vault', deep: false, label,
+      text: '', webTopics: 0, imagesDropped: 0, progress: { queries: [] }, done: false
+    }
+    conv.turn = turn
+    const tap: TurnTap = {
+      chunk: delta => { if (!turn.done && typeof delta === 'string') turn.text += delta },
+      progress: () => undefined
+    }
+    let vres: VaultRunResult
+    try {
+      vres = await this.deps.runVault({
+        senderId, requestId: req.requestId, vault: conv.vault, question,
+        model: req.model, backend: req.backend, lmStudioPort: req.lmStudioPort, cloud: req.cloud, history
+      }, tap)
+    } catch (e) {
+      vres = { success: false, error: e instanceof Error ? e.message : String(e) }
+    }
+    // Gestoppt: der Wechsel ist abgeschlossen. Ein spätes Ergebnis ersetzt ihn nicht und speichert
+    // nicht neu (F06) — sonst stünde nach „Stopp“ doch die ganze Antwort da.
+    if (turn.done) return { ok: true, messages: conv.messages, storage: 'unchanged' }
+    turn.done = true
+    conv.turn = null
+    const r = vres.result
+    const next: PetrolChatMessage = !vres.success || !r
+      ? { role: 'assistant', content: vres.error || '', error: true, origin: 'vault', at: this.now() }
+      : r.kind === 'answer'
+        ? { role: 'assistant', content: r.answer ?? '', model: label, origin: 'vault', vault: r, at: this.now() }
+        // Nichts gefunden, keine frische Quelle, Index nicht abfragbar: feste Meldung der App,
+        // kein Modell — und keine stille Antwort aus Modellwissen (F08).
+        : { role: 'assistant', content: '', origin: 'vault', vault: r, at: this.now() }
+    conv.messages = [...conv.messages, next]
+    return { ok: true, messages: conv.messages, storage: await this.save(conv) }
+  }
+
+  /**
    * Stopp: Anfrage im Main abbrechen und den Wechsel genau einmal abschließen (F67). Was bis
    * hierher kam, bleibt als Bruchstück stehen. Kam noch gar nichts, wird die Frage selbst als
    * gestoppt markiert — sonst ginge sie als offene Frage mit der nächsten ans Modell (F31).
@@ -515,10 +602,13 @@ export class PetrolConversations {
     const q = idx >= 0 ? conv.messages[idx] : null
     const sent = turn.progress.queries
     const question = q && turn.deep && sent.length ? { ...q, webSentQueries: [...sent] } : q
-    const isWeb = turn.kind !== 'chat'
-    const mark: Partial<PetrolChatMessage> = isWeb
-      ? { origin: 'web', ...(turn.progress.sources ? { webPartial: { sources: turn.progress.sources, failures: turn.progress.failures ?? [], notFetched: turn.progress.notFetched ?? 0 } } : {}) }
-      : { ...(turn.webTopics ? { webTopicsUsed: turn.webTopics } : {}), ...(turn.imagesDropped ? { imagesDropped: turn.imagesDropped } : {}) }
+    // Drei Arten, ausdrücklich (Codex F06): bis 12/2026 galt „alles außer chat ist web“ — ein
+    // gestoppter Notiz-Wechsel hätte als Webbruchstück gegolten und seine Herkunft verloren.
+    const mark: Partial<PetrolChatMessage> = turn.kind === 'vault'
+      ? { origin: 'vault' }
+      : turn.kind === 'chat'
+        ? { ...(turn.webTopics ? { webTopicsUsed: turn.webTopics } : {}), ...(turn.imagesDropped ? { imagesDropped: turn.imagesDropped } : {}) }
+        : { origin: 'web', ...(turn.progress.sources ? { webPartial: { sources: turn.progress.sources, failures: turn.progress.failures ?? [], notFetched: turn.progress.notFetched ?? 0 } } : {}) }
     const head = idx >= 0 ? conv.messages.slice(0, idx) : conv.messages
     if (question && kept.trim()) {
       conv.messages = [...head, question, { role: 'assistant', content: kept, model: turn.label, stopped: true, ...mark, at: this.now() }]
@@ -616,6 +706,23 @@ export class PetrolConversations {
     return senders
   }
 
+  /**
+   * Frage und Antwort für Lernkarten — aus den Daten des Main, mit der Herkunft der Antwort
+   * (petrol-chat-vault-wissen.md, Codex F04). Der Aufrufer entscheidet daran, welche Freigabe gilt:
+   * Für eine Notiz-Antwort darf der Kartentext nur dorthin, wohin auch ein Notiz-Wechsel dürfte.
+   * Kein Text aus dem Renderer — sonst entschiede wieder dessen aktueller Modellweg.
+   */
+  answerForCards(senderId: number, vault: string | null, id: unknown, at: unknown): { question: string; answer: string; noteContent: boolean } | { error: string } {
+    const conv = this.get(senderId, vault, id)
+    if ('error' in conv) return { error: conv.error }
+    const i = conv.messages.findIndex(m => m.role === 'assistant' && m.at === at)
+    const a = i >= 0 ? conv.messages[i] : null
+    if (!a || a.error || a.stopped || a.appNote || !a.content.trim()) return { error: 'Zu dieser Antwort gibt es keine Lernkarten.' }
+    let question = ''
+    for (let j = i - 1; j >= 0; j--) if (conv.messages[j].role === 'user') { question = conv.messages[j].content; break }
+    return { question, answer: a.web?.answer ?? a.content, noteContent: carriesNoteContent(a) }
+  }
+
   /** Welches Fenster hat dieses Gespräch offen? null = keins. */
   openSender(vault: string | null, id: string): number | null {
     for (const c of this.items.values()) if (c.id === id && c.vault === vault) return c.senderId
@@ -692,9 +799,12 @@ export class PetrolConversations {
  * App-Antworten). Nicht nur die letzte — „prüf die Zeitleiste von vorhin“ meint eine ältere
  * (Schülertest 07.11.2026). Dient nur dazu, deren Zahlen nicht als Befund zu melden.
  */
-function lastAnswerText(messages: readonly PetrolChatMessage[]): string {
+export function checkSubjectText(messages: readonly PetrolChatMessage[]): string {
   return messages
-    .filter(m => m.role === 'assistant' && !m.error && !m.appNote && m.content.trim())
+    // Notiz-Antworten sind NIE Prüfgegenstand: der Text ginge an den Weblauf und von dort in
+    // Suchanfragen oder an einen Cloud-Anbieter (Codex F01) — auch wenn „Im Web prüfen“ unter
+    // einer späteren normalen Antwort geklickt wird.
+    .filter(m => m.role === 'assistant' && !m.error && !m.appNote && !carriesNoteContent(m) && m.content.trim())
     .slice(-7)
     .map(m => m.content)
     .join('\n\n')
@@ -712,7 +822,7 @@ export function parseSendRequest(raw: unknown): SendRequest | { error: string } 
   const r = raw as Record<string, unknown>
   if (!isStr(r.requestId, 100) || !r.requestId) return { error: 'Anfrage ohne Kennung.' }
   if (!isStr(r.question, QUESTION_MAX)) return { error: 'Die Frage ist leer oder zu lang.' }
-  const kind = r.kind === 'web' || r.kind === 'follow-up' ? r.kind : r.kind === 'chat' ? 'chat' : null
+  const kind = r.kind === 'web' || r.kind === 'follow-up' || r.kind === 'vault' ? r.kind : r.kind === 'chat' ? 'chat' : null
   if (!kind) return { error: 'Anfrage ungültig.' }
   if (!isStr(r.model, 300)) return { error: 'Modell fehlt.' }
   const backend = r.backend === 'lm-studio' ? 'lm-studio' : 'ollama'

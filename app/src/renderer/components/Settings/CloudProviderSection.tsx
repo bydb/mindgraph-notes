@@ -9,7 +9,7 @@
 // vorsichtige Hinweis in der Karte — eine Zusage, die wir nicht prüfen können, geben wir nicht.
 
 import { useEffect, useState } from 'react'
-import { setChatImageConsentDurable, useUIStore } from '../../stores/uiStore'
+import { setChatImageConsentDurable, setPetrolVaultCloudDurable, useUIStore } from '../../stores/uiStore'
 import {
   CLOUD_CAPABLE_FEATURES,
   isCloudProviderReady,
@@ -36,7 +36,8 @@ const FEATURE_LABELS: Record<CloudFeatureId, { de: string; en: string }> = {
   'note-edit': { de: 'Notiz bearbeiten (KI)', en: 'Note editing (AI)' },
   'quiz': { de: 'Karteikarten & Quiz', en: 'Flashcards & Quiz' },
   'note-agent': { de: 'Notiz-Agent (Aufträge mit Vault-Zugriff)', en: 'Note agent (tasks with vault access)' },
-  'email-draft': { de: 'E-Mail-Assistent (Entwurf, Fragen zu einer Mail)', en: 'Email assistant (drafts, questions about an email)' }
+  'email-draft': { de: 'E-Mail-Assistent (Entwurf, Fragen zu einer Mail)', en: 'Email assistant (drafts, questions about an email)' },
+  'petrol-vault': { de: 'Notizen im Chat (Fragen an die eigenen Notizen)', en: 'Notes in chat (questions to your own notes)' }
 }
 
 type ProviderId = 'openrouter' | 'llmbase'
@@ -92,6 +93,7 @@ export function CloudProviderSection({ provider }: { provider: ProviderId }) {
   const setOllama = useUIStore(s => s.setOllama)
   const chatImageConsent = useUIStore(s => s.chatImageCloudConsent)
   const imageConsentSaving = useUIStore(s => s.chatImageConsentSaving)
+  const petrolVaultSaving = useUIStore(s => s.petrolVaultFollowUpSaving)
   const settings: CloudProviderSettings = ollama[provider]
   const meta = PROVIDERS[provider]
 
@@ -167,8 +169,22 @@ export function CloudProviderSection({ provider }: { provider: ProviderId }) {
       // Der E-Mail-Assistent schickt Mail-Inhalte Dritter — eigener Text, der genau nennt, was hinausgeht.
       const question = f === 'email-draft'
         ? t('settings.cloud.emailDraftConfirm', { provider: meta.name })
-        : t('settings.cloud.featureConfirm', { label, provider: meta.name })
+        : f === 'petrol-vault'
+          ? t('settings.cloud.petrolVaultConfirm', { provider: meta.name })
+          : t('settings.cloud.featureConfirm', { label, provider: meta.name })
       if (!window.confirm(question)) return
+    }
+    // „Notizen im Chat“: An- UND Ausschalten gelten erst nach bestätigtem Speichern (Antigravity
+    // F22). Der Main liest die Freigabe vor jedem Versand von der Platte; mit dem üblichen Aufschub
+    // von 300 ms hätte ein Klick auf „Lernkarten“ direkt nach dem Widerruf noch den alten Stand
+    // getroffen, und ein gescheitertes Schreiben blieb unbemerkt. Währenddessen sperrt der Chat
+    // Notiz-Fragen und Notiz-Lernkarten.
+    if (f === 'petrol-vault') {
+      void setPetrolVaultCloudDurable(provider, on).then(ok => {
+        // eslint-disable-next-line no-alert
+        if (!ok) window.alert(t('settings.cloud.petrolVaultSaveFailed'))
+      })
+      return
     }
     const set = new Set(settings.cloudFeatures)
     if (on) set.add(f); else set.delete(f)
@@ -259,7 +275,7 @@ export function CloudProviderSection({ provider }: { provider: ProviderId }) {
               <Toggle
                 id={`${provider}-feature-${f}`}
                 checked={settings.cloudFeatures.includes(f)}
-                disabled={featuresLocked}
+                disabled={featuresLocked || (f === 'petrol-vault' && petrolVaultSaving)}
                 onChange={v => toggleFeature(f, v)}
               />
             </Row>

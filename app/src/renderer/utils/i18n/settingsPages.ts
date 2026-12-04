@@ -320,7 +320,7 @@ export const de = {
   'settings.plugins.goToModules': 'Zum Modul-Tab →',
   // Vault-Index (quellenbelegter Chat, Phase 1)
   'settings.vaultIndex.title': 'Vault-Index',
-  'settings.vaultIndex.subtitle': 'Alle Notizen dieses Vaults für den Chat mit Quellenangaben durchsuchbar machen. Embedding und Antwort laufen lokal über Ollama.',
+  'settings.vaultIndex.subtitle': 'Alle Notizen dieses Vaults für den Chat mit Quellenangaben durchsuchbar machen. Die Suche (Embedding) läuft immer lokal über Ollama. Antworten im Notiz-Chat ebenfalls; im Petrol-Chat (Schalter „Notizen“) gehen Auszüge nur mit eigener Freigabe an einen Cloud-Anbieter.',
   'settings.vaultIndex.enable': 'Vault-Index für diesen Vault',
   'settings.vaultIndex.enableHint': 'Einwilligung pro Vault. Der Index entsteht erst nach „Vault-Index erstellen“, nie im Hintergrund von selbst.',
   'settings.vaultIndex.model': 'Embedding-Modell',
@@ -727,7 +727,7 @@ export const en: Record<keyof typeof de, string> = {
   'settings.plugins.goToModules': 'Go to modules →',
   // Vault index (cited chat, phase 1)
   'settings.vaultIndex.title': 'Vault index',
-  'settings.vaultIndex.subtitle': 'Make every note in this vault searchable for the chat with citations. Embedding and answers run locally via Ollama.',
+  'settings.vaultIndex.subtitle': 'Make every note in this vault searchable for the chat with citations. The search (embedding) always runs locally via Ollama. Answers in the notes chat do too; in the Petrol chat (“Notes” switch) excerpts go to a cloud provider only with separate approval.',
   'settings.vaultIndex.enable': 'Vault index for this vault',
   'settings.vaultIndex.enableHint': 'Consent per vault. The index is only built after “Create vault index”, never on its own in the background.',
   'settings.vaultIndex.model': 'Embedding model',

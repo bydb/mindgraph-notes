@@ -23812,6 +23812,18 @@ body.presentation-mode *::after {
   background: color-mix(in srgb, var(--accent-color) 10%, var(--bg-primary));
 }
 .petrol-chat-globe:disabled { opacity: 0.5; cursor: default; }
+/* Notizen an: der Globus pausiert sichtbar (durchgestrichen), statt nur blass zu sein. */
+.petrol-chat-globe.is-paused { position: relative; opacity: 0.55; }
+.petrol-chat-globe.is-paused::after {
+  content: '';
+  position: absolute;
+  left: 6px; right: 6px; top: 50%;
+  border-top: 1.5px solid currentColor;
+  transform: rotate(-35deg);
+}
+/* Notizauszüge verlassen den Rechner: dieselbe Farbe wie die Cloud-Wegmarke. */
+.petrol-vault-out, .petrol-web-line.petrol-vault-out, .petrol-chat-foot .petrol-vault-out { color: color-mix(in srgb, var(--color-warning) 80%, var(--text-primary)); }
+.petrol-vault-notice { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
 .petrol-web-query {
   display: flex; flex-direction: column; gap: 5px;
   padding: 8px 10px; border-radius: 8px;

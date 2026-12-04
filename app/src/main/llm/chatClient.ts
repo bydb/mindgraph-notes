@@ -105,6 +105,9 @@ export interface ChatOptions {
   // Externes Abbruch-Signal (z.B. Abbrechen-Button im Notiz-Agent) — wird mit dem
   // internen Request-Timeout kombiniert, ersetzt ihn nicht (Plan F05).
   signal?: AbortSignal
+  // Prüfung unmittelbar vor jedem Cloud-Sendeversuch, auch vor der Wiederholung (nur `chat` über
+  // OpenRouter/LLMBase). Wirft sie, geht nichts hinaus.
+  beforeEachSend?: () => Promise<void>
   // Request-Timeout-Override in ms. Default: 120s (chat) / 180s (chatWithTools).
   // Der Notiz-Agent setzt 600s: große lokale Modelle brauchen mit gewachsenem
   // Tool-Kontext länger, und der Nutzer hat einen echten Abbrechen-Button.
@@ -278,13 +281,22 @@ export interface ChatFetchDeadline {
   timeoutMs: number
   /** NUR das Abbruch-Signal des Nutzers — nie mit dem internen Timeout vermischen. */
   userSignal?: AbortSignal
+  /**
+   * Läuft unmittelbar vor JEDEM Versuch, auch vor der Wiederholung nach einem Verbindungsabbruch
+   * (Codex F16): Wirft sie, geht nichts hinaus. Für Freigaben, die zwischen erstem Versuch und
+   * Wiederholung (1,5 s) entzogen worden sein können.
+   */
+  beforeEachSend?: () => Promise<void>
 }
 
 async function chatFetch(url: string, init: Omit<RequestInit, 'signal'>, deadline: ChatFetchDeadline): Promise<Response> {
   const { net } = await import('electron')
   // Pro Versuch ein frisches Zeitfenster. Genau hier lag der Fehler der ersten Fassung:
   // ein bereits verbrauchtes Timeout hätte den Wiederholungsversuch sofort erstickt.
-  const attempt = () => net.fetch(url, { ...init, signal: requestSignal(deadline.timeoutMs, deadline.userSignal) })
+  const attempt = async () => {
+    await deadline.beforeEachSend?.()
+    return net.fetch(url, { ...init, signal: requestSignal(deadline.timeoutMs, deadline.userSignal) })
+  }
 
   try {
     return await attempt()
@@ -643,7 +655,7 @@ async function chatViaOpenAiCompatible(
       ...(typeof opts.topP === 'number' ? { top_p: opts.topP } : {}),
       ...(opts.maxTokens ? { max_tokens: opts.maxTokens } : {})
     }),
-  }, { timeoutMs: opts.timeoutMs ?? 120000, userSignal: opts.signal })
+  }, { timeoutMs: opts.timeoutMs ?? 120000, userSignal: opts.signal, beforeEachSend: opts.beforeEachSend })
   if (!res.ok) {
     throw new Error(target.friendlyError(res.status, await res.text()))
   }

@@ -5,7 +5,7 @@ const u = (content: string, extra: Partial<HandoverMessage> = {}): HandoverMessa
 const a = (content: string, extra: Partial<HandoverMessage> = {}): HandoverMessage => ({ role: 'assistant', content, ...extra })
 
 const labels = {
-  user: 'Nutzer', petrol: 'Petrol', webAnswer: '(Webantwort nicht übernommen)', omitted: '(ausgelassen)',
+  user: 'Nutzer', petrol: 'Petrol', webAnswer: '(Webantwort nicht übernommen)', vaultAnswer: '(Notiz-Antwort nicht übernommen)', omitted: '(ausgelassen)',
   clippedMark: '(gekürzt)', topicOnly: '(zum Webthema, ohne Quellen)', dropped: (n: number) => `(${n} frühere Wechsel ausgelassen)`
 }
 
@@ -68,5 +68,37 @@ describe('Übergabe Chat → Auftrag mit ganzem Gespräch', () => {
     expect(h.turns[0].answerClipped).toBe(true)
     expect(h.turns[0].answer!.length).toBeLessThan(6100)
     expect(formatHandoverTranscript(h, labels)).toContain('(gekürzt)')
+  })
+})
+
+describe('Notiz-Wechsel in der Übergabe (petrol-chat-vault-wissen.md, Codex F03)', () => {
+  const SECRET = 'Inventarnummer ZX-4471'
+  const msgs = [
+    { role: 'user' as const, content: 'Wo liegt das Inventar?', origin: 'vault' as const },
+    { role: 'assistant' as const, content: `${SECRET} [1].`, origin: 'vault' as const },
+    { role: 'user' as const, content: 'Mach daraus eine Tabelle' },
+    { role: 'assistant' as const, content: 'Gern, welche Spalten?' }
+  ]
+
+  it('eine frühere Notiz-Antwort geht nur als Frage mit', () => {
+    const h = buildChatHandover(msgs, 3)
+    expect(h.turns[0]).toEqual({ question: 'Wo liegt das Inventar?', answer: null, answerNote: 'vault' })
+    expect(h.vaultTurns).toBe(1)
+    expect(JSON.stringify(h)).not.toContain('ZX-4471')
+  })
+
+  it('auch die gewählte Notiz-Antwort selbst geht nicht mit', () => {
+    const h = buildChatHandover(msgs, 1)
+    expect(h.goal).toBe('Wo liegt das Inventar?')
+    expect(h.turns).toEqual([{ question: 'Wo liegt das Inventar?', answer: null, answerNote: 'vault' }])
+  })
+
+  it('der Text für den Auftrag nennt den Grund statt der Antwort', () => {
+    const text = formatHandoverTranscript(buildChatHandover(msgs, 3), {
+      user: 'Nutzer', petrol: 'Petrol', webAnswer: 'WEB', vaultAnswer: '(Notiz-Antwort nicht übernommen)', omitted: 'X',
+      clippedMark: '…', topicOnly: 'T', dropped: n => `${n}`
+    })
+    expect(text).toContain('Petrol: (Notiz-Antwort nicht übernommen)')
+    expect(text).not.toContain('ZX-4471')
   })
 })

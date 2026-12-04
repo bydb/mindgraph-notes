@@ -800,6 +800,13 @@ interface UIState {
    */
   petrolWebLoop: boolean
   /**
+   * Petrol-Chat, Schalter „Notizen“: Folgefragen („und wann war das?“) vor der Suche eigenständig
+   * umformulieren (shared/vaultFollowUp.ts). Ein zusätzlicher kurzer Modellaufruf je Folgefrage.
+   * Opt-in, Standard aus: der Main liest den Schlüssel selbst und nutzt den Verlauf nur bei
+   * ausdrücklichem `true`. Geändert wird über `setPetrolVaultFollowUpDurable` (sofort gespeichert).
+   */
+  petrolVaultFollowUp: boolean
+  /**
    * Petrol-Chat: Prüfzeichen, Legende und „Prüfung je Satz“ in Webantworten (Quellenkritik).
    * Standard aus (Nutzerentscheidung 26.10.2026): Nutzer wollen eine Antwort, mit der sie etwas
    * anfangen können; Fußnoten und Quellen genügen zum Selbstprüfen. Wer prüfen will, schaltet ein.
@@ -853,6 +860,14 @@ interface UIState {
   chatImageCloudConsent: { openrouter?: number; llmbase?: number }
   /** Nicht persistiert: eine Änderung der Bild-Zustimmung wird gerade gespeichert (Codex F54). */
   chatImageConsentSaving: boolean
+  /**
+   * Eine Einstellung, die der Main für Fragen an die Notizen von der Platte liest, wird gerade
+   * gespeichert: der Schalter „Folgefragen eigenständig machen“ (Codex F17) oder die Cloud-Freigabe
+   * „Notizen im Chat“ (Antigravity F22). Solange sperrt der Chat Fragen an die Notizen und
+   * Lernkarten aus Notiz-Antworten, und die beiden Schalter selbst sind gesperrt — sonst träfe eine
+   * Aktion direkt nach dem Ausschalten noch den alten Stand. Nie gespeichert.
+   */
+  petrolVaultFollowUpSaving: boolean
   setChatImageCloudConsent: (provider: 'openrouter' | 'llmbase', version: number) => void
   semanticScholarEnabled: boolean
   zoteroEnabled: boolean
@@ -1020,6 +1035,7 @@ interface UIState {
   setWorkflowCanvasEnabled: (enabled: boolean) => void
   setWebResearchEnabled: (enabled: boolean) => void
   setPetrolWebLoop: (on: boolean) => void
+  setPetrolVaultFollowUp: (on: boolean) => void
   setPetrolWebCheckMarks: (on: boolean) => void
   setPetrolChatRetentionDays: (days: ChatRetentionDays) => void
   setPetrolChatHistoryOpen: (open: boolean) => void
@@ -1212,6 +1228,7 @@ const defaultState = {
   workflowCanvasEnabled: false,
   webResearchEnabled: false,
   petrolWebLoop: true,
+  petrolVaultFollowUp: false,
   petrolWebCheckMarks: false,
   petrolChatRetentionDays: CHAT_RETENTION_DEFAULT,
   petrolChatHistoryOpen: true,
@@ -1231,6 +1248,7 @@ const defaultState = {
   noteAgentMemoryEnabled: false,
   chatImageCloudConsent: {},
   chatImageConsentSaving: false,
+  petrolVaultFollowUpSaving: false,
   semanticScholarEnabled: true,
   zoteroEnabled: true,
 
@@ -1449,7 +1467,7 @@ const persistedKeys = [
   'canvasFilterPath', 'canvasViewMode', 'canvasShowEdges', 'canvasShowTags', 'canvasShowLinks', 'canvasShowImages', 'canvasShowSummaries',
   'canvasCompactMode', 'canvasReadMode', 'canvasHoverScale', 'canvasDefaultCardWidth', 'splitPosition', 'fileTreeDisplayMode', 'fileTreeKindFilter', 'notesRootFolder', 'projectsRootFolder', 'ollama', 'brain',
   'pdfCompanionEnabled', 'pdfDisplayMode', 'iconSet',
-  'smartConnectionsEnabled', 'notesChatEnabled', 'projectRagEnabled', 'flashcardsEnabled', 'workflowCanvasEnabled', 'webResearchEnabled', 'petrolWebLoop', 'petrolWebCheckMarks', 'petrolChatRetentionDays', 'petrolChatHistoryOpen', 'petrolWebSticky', 'petrolWebAutoMigrated', 'antaresTargetMigrated', 'agentShellEnabled', 'agentShell', 'agentComputerEnabled', 'agentComputer', 'agentMcpEnabled', 'imageGenerationEnabled', 'noteAgentCloudConsentVersion', 'noteAgentLocalContextTokens', 'noteAgentMemoryEnabled', 'chatImageCloudConsent', 'imagenKeyMigratedToSafeStorage', 'semanticScholarEnabled', 'zoteroEnabled', 'smartConnectionsWeights', 'smartConnectionsRerankerEnabled', 'docling', 'visionOcr', 'readwise', 'languageTool', 'email', 'pluginConfig', 'dailyNote', 'taskExcludedFolders', 'taskIncludedFolders', 'speech',
+  'smartConnectionsEnabled', 'notesChatEnabled', 'projectRagEnabled', 'flashcardsEnabled', 'workflowCanvasEnabled', 'webResearchEnabled', 'petrolWebLoop', 'petrolVaultFollowUp', 'petrolWebCheckMarks', 'petrolChatRetentionDays', 'petrolChatHistoryOpen', 'petrolWebSticky', 'petrolWebAutoMigrated', 'antaresTargetMigrated', 'agentShellEnabled', 'agentShell', 'agentComputerEnabled', 'agentComputer', 'agentMcpEnabled', 'imageGenerationEnabled', 'noteAgentCloudConsentVersion', 'noteAgentLocalContextTokens', 'noteAgentMemoryEnabled', 'chatImageCloudConsent', 'imagenKeyMigratedToSafeStorage', 'semanticScholarEnabled', 'zoteroEnabled', 'smartConnectionsWeights', 'smartConnectionsRerankerEnabled', 'docling', 'visionOcr', 'readwise', 'languageTool', 'email', 'pluginConfig', 'dailyNote', 'taskExcludedFolders', 'taskIncludedFolders', 'speech',
   'editorDefaultViewForcedToPreview',
   'appearanceMigratedToLight',
   'lastSeenVersion',
@@ -1563,6 +1581,7 @@ export const useUIStore = create<UIState>()((set, get) => ({
   setWorkflowCanvasEnabled: (enabled) => set({ workflowCanvasEnabled: enabled }),
   setWebResearchEnabled: (enabled) => set({ webResearchEnabled: enabled }),
   setPetrolWebLoop: (on) => set({ petrolWebLoop: on === true }),
+  setPetrolVaultFollowUp: (on) => set({ petrolVaultFollowUp: on === true }),
   setPetrolWebCheckMarks: (on) => set({ petrolWebCheckMarks: on === true }),
   setPetrolChatRetentionDays: (days) => set({ petrolChatRetentionDays: normalizeRetention(days) }),
   setPetrolChatHistoryOpen: (open) => set({ petrolChatHistoryOpen: open === true }),
@@ -2132,6 +2151,62 @@ export async function setChatImageConsentDurable(provider: 'openrouter' | 'llmba
   } finally {
     if (!ok) useUIStore.getState().setChatImageCloudConsent(provider, previous)
     useUIStore.setState({ chatImageConsentSaving: false })
+  }
+  return ok
+}
+
+/**
+ * Schalter „Folgefragen eigenständig machen“ umlegen und sofort schreiben (Codex F17): der Main
+ * liest ihn aus ui-settings.json. Mit dem üblichen Aufschub von 300 ms war er im Fenster schon aus,
+ * im Main aber noch an — eine Frage direkt nach dem Ausschalten hätte den Verlauf noch benutzt.
+ * Scheitert das Schreiben, springt der Wert zurück.
+ */
+export async function setPetrolVaultFollowUpDurable(on: boolean): Promise<boolean> {
+  const st = useUIStore.getState()
+  // Nie überlappend (Antigravity F23): ein zweiter Klick während des Speicherns hob sonst die
+  // Sperre des ersten vorzeitig auf, und dessen Rücksprung überschrieb den neueren Stand.
+  if (st.petrolVaultFollowUpSaving) return false
+  const previous = st.petrolVaultFollowUp === true
+  // Sperre VOR der Änderung setzen: bis das Schreiben bestätigt ist, schickt der Chat keine Frage
+  // an die Notizen (Codex F17, Runde 4).
+  useUIStore.setState({ petrolVaultFollowUpSaving: true })
+  st.setPetrolVaultFollowUp(on)
+  let ok = false
+  try {
+    ok = await flushUISettings()
+  } finally {
+    if (!ok) useUIStore.getState().setPetrolVaultFollowUp(previous)
+    useUIStore.setState({ petrolVaultFollowUpSaving: false })
+  }
+  return ok
+}
+
+/**
+ * Freigabe „Notizen im Chat“ ('petrol-vault') für einen Cloud-Anbieter setzen und erst nach
+ * bestätigtem Speichern gelten lassen: der Main liest sie vor jedem Versand von Notizauszügen
+ * frisch aus ui-settings.json (petrol-chat-vault-wissen.md, Codex F09). Scheitert das Schreiben,
+ * springt der Wert zurück.
+ */
+export async function setPetrolVaultCloudDurable(provider: 'openrouter' | 'llmbase', on: boolean): Promise<boolean> {
+  const st = useUIStore.getState()
+  const settings = st.ollama[provider]
+  if (!settings) return false
+  // Dieselbe Sperre wie der Folgefragen-Schalter, und nie überlappend (Antigravity F22/F23): bis
+  // das Schreiben bestätigt ist, gehen weder Notiz-Fragen noch Notiz-Lernkarten hinaus.
+  if (st.petrolVaultFollowUpSaving) return false
+  const previous = Array.isArray(settings.cloudFeatures) ? settings.cloudFeatures : []
+  const next = on ? Array.from(new Set([...previous, 'petrol-vault' as const])) : previous.filter(f => f !== 'petrol-vault')
+  useUIStore.setState({ petrolVaultFollowUpSaving: true })
+  st.setOllama({ [provider]: { ...settings, cloudFeatures: next } })
+  let ok = false
+  try {
+    ok = await flushUISettings()
+  } finally {
+    if (!ok) {
+      const now = useUIStore.getState().ollama[provider]
+      if (now) useUIStore.getState().setOllama({ [provider]: { ...now, cloudFeatures: previous } })
+    }
+    useUIStore.setState({ petrolVaultFollowUpSaving: false })
   }
   return ok
 }

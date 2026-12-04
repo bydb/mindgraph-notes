@@ -472,6 +472,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   petrolConvOpen: (vaultPath: string | null, id: string | null) => ipcRenderer.invoke('petrol-conv-open', vaultPath, id),
   petrolConvSend: (vaultPath: string | null, id: string, req: unknown) => ipcRenderer.invoke('petrol-conv-send', vaultPath, id, req),
   petrolConvStop: (vaultPath: string | null, id: string) => ipcRenderer.invoke('petrol-conv-stop', vaultPath, id),
+  petrolConvFlashcards: (vaultPath: string | null, id: string, at: number, opts: unknown) => ipcRenderer.invoke('petrol-conv-flashcards', vaultPath, id, at, opts),
+  petrolVaultReady: (vaultPath: string | null) => ipcRenderer.invoke('petrol-vault-ready', vaultPath) as Promise<boolean>,
   petrolConvClose: (id: string) => ipcRenderer.invoke('petrol-conv-close', id) as Promise<boolean>,
   petrolConvList: (vaultPath: string | null) => ipcRenderer.invoke('petrol-conv-list', vaultPath),
   petrolConvImage: (vaultPath: string | null, id: string, imageId: string) => ipcRenderer.invoke('petrol-conv-image', vaultPath, id, imageId) as Promise<string | null>,

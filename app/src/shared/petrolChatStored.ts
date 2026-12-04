@@ -15,6 +15,12 @@
  * - `snapshotId` / `followUpSnapshotId` — nach dem Laden ist jede Kennung verfallen. Sie werden zu
  *   `hadSnapshot` / `wasFollowUp` (Rev. 3 Punkt 9), es wird keine künstliche Kennung erzeugt.
  * - `dataBase64` der Bilder. Die Bytes liegen als eigene Mediendatei neben dem Gespräch.
+ * - `excerpt` der Notizquellen (Notiz-Wechsel). Die Notizen liegen im Vault; der Verweis mit
+ *   Prüfsummen genügt für den Quellenklick.
+ *
+ * Was bewusst BLEIBT: `origin`, auch 'vault'. Die Antwort eines Notiz-Wechsels enthält
+ * Notizinhalt; ohne gespeicherte Herkunft wäre sie nach dem Öffnen eine normale Antwort und liefe
+ * in Modellverlauf, Webprüfung und Übergabe (Codex F07, petrol-chat-vault-wissen.md).
  *
  * Laden ist streng (`parseStoredChat`): Eine ungültige Nachricht, eine doppelte Bild-ID (F65)
  * oder eine Antwort ohne Frage davor (F64) macht das ganze Gespräch „nicht lesbar“. Einzelne
@@ -22,7 +28,7 @@
  * den Verlauf fürs Modell zu stellen.
  */
 
-import type { PetrolChatMessage } from './petrolChat'
+import type { PetrolChatMessage, VaultChatResult, VaultChatSource } from './petrolChat'
 import type { ChatImage, ChatImageDelivery } from './chatImages'
 import { CHAT_IMAGE_CONTRACT, CHAT_IMAGE_MAX_PER_MESSAGE, CHAT_IMAGE_MAX_SIDE } from './chatImages'
 import type { WebChatResult, WebFetchFailure, WebSource } from './webChat'
@@ -40,6 +46,11 @@ export type StoredWebSource = Omit<WebSource, 'excerpt'>
 
 export type StoredWebResult = Omit<WebChatResult, 'sources' | 'snapshotId'> & { sources: StoredWebSource[] }
 
+/** Notizquelle ohne Auszug: Verweis und Prüfsummen bleiben, der Notiztext nicht. */
+export type StoredVaultSource = Omit<VaultChatSource, 'excerpt'>
+
+export type StoredVaultResult = Omit<VaultChatResult, 'sources'> & { sources: StoredVaultSource[] }
+
 /** Bild ohne Bytes — die liegen in `media/<id>.jpg` (verschlüsselt). */
 export type StoredChatImage = Omit<ChatImage, 'dataBase64'>
 
@@ -50,13 +61,14 @@ export interface StoredChatMessage {
   model?: string
   stopped?: boolean
   error?: boolean
-  origin?: 'web'
+  origin?: 'web' | 'vault'
   webQuery?: string
   webDeep?: boolean
   webSentQueries?: string[]
   followUp?: boolean
   wasFollowUp?: boolean
   web?: StoredWebResult
+  vault?: StoredVaultResult
   hadSnapshot?: boolean
   webTopicsUsed?: number
   learning?: boolean
@@ -228,6 +240,26 @@ const storedWeb = shape({
   deep: maybe(deep)
 })
 
+// --- Notizen (Vault-Index)
+
+const hash = prim(x => typeof x === 'string' && x.length <= 128)
+const storedVaultSource = shape({
+  n: nat, fileRel: prim(x => typeof x === 'string' && x.length <= 1024), heading: str,
+  sourceHash: hash, chunkHash: hash, sourceStart: nat, sourceEnd: nat, startLine: nat, score: num
+})
+const storedVault = shape({
+  kind: oneOf('answer', 'not-found', 'no-fresh-source', 'unavailable'),
+  answer: maybe(str),
+  sources: list(storedVaultSource, 50),
+  report: maybe(report),
+  route: oneOf('local', 'cloud'),
+  routeLabel: str,
+  error: maybe(str),
+  staleFiles: maybe(nat),
+  excludeMismatch: maybe(bool),
+  query: maybe(prim(x => typeof x === 'string' && x.length <= 1000))
+})
+
 // --- Bilder
 
 const imageId = prim(isStoredImageId)
@@ -248,13 +280,14 @@ const storedMessage = shape({
   model: maybe(str),
   stopped: maybe(yes),
   error: maybe(yes),
-  origin: maybe(oneOf('web')),
+  origin: maybe(oneOf('web', 'vault')),
   webQuery: maybe(str),
   webDeep: maybe(yes),
   webSentQueries: maybe(strs),
   followUp: maybe(yes),
   wasFollowUp: maybe(yes),
   web: maybe(storedWeb),
+  vault: maybe(storedVault),
   hadSnapshot: maybe(yes),
   webTopicsUsed: maybe(nat),
   learning: maybe(yes),
@@ -300,7 +333,7 @@ export function toStoredMessage(m: PetrolChatMessage): StoredChatMessage {
   delete pre.imagesMissing
   if (all.length) pre.images = all
   else delete pre.images
-  if (m.origin !== 'web') delete pre.origin
+  if (m.origin !== 'web' && m.origin !== 'vault') delete pre.origin
   if (m.appNote !== 'old-web-source') delete pre.appNote
   return storedMessage.copy(pre) as StoredChatMessage
 }
@@ -353,8 +386,9 @@ function validSequence(messages: readonly { role: string; stopped?: boolean }[])
  * Datei wieder (vorübergehender Lesefehler), ist es beim nächsten Laden wieder da.
  */
 export function restoreMessage(m: StoredChatMessage, bytes: (imageId: string) => string | null, opts: { lazy?: boolean } = {}): PetrolChatMessage {
-  const { web, webPartial, images, ...rest } = m
+  const { web, webPartial, vault, images, ...rest } = m
   const out: PetrolChatMessage = { ...rest, restored: true }
+  if (vault) out.vault = { ...vault, sources: vault.sources.map(s => ({ ...s, excerpt: '' })) }
   if (web) out.web = { ...web, sources: web.sources.map(s => ({ ...s, excerpt: '' })) }
   if (webPartial) out.webPartial = { ...webPartial, sources: webPartial.sources.map(s => ({ ...s, excerpt: '' })) }
   const present: ChatImage[] = []
