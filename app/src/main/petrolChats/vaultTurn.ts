@@ -24,6 +24,9 @@ import type { VaultHit, VaultQueryResult } from '../rag/vaultRetrieve'
 import { answerFromVault, VAULT_QUESTION_MAX, type VaultAnswerMessages } from '../rag/vaultAnswerCore'
 import { stripStrayThink } from '../../shared/webChat'
 import { buildVaultFollowUpMessages, parseVaultFollowUpReply, type VaultFollowUpTurn } from '../../shared/vaultFollowUp'
+import type { VaultQueryFilters } from '../../shared/rag/vaultIndex'
+import { asksForChanges, prepareVaultQuestion, topicWordCount } from '../../shared/rag/timeScope'
+import { scopeReasonFor, type VaultQuestionTime } from '../rag/vaultTimeFilter'
 
 export interface VaultTurnInput {
   /** Kanonischer Vault des Gesprächs — vom Main, nie aus der Anfrage. */
@@ -37,6 +40,8 @@ export interface VaultTurnInput {
    * zu machen. Nur die Fragen, nie die Antworten (Codex F18). Leer = erste Notiz-Frage oder Umschreiben ausgeschaltet: dann gilt die getippte Frage.
    */
   history?: VaultFollowUpTurn[]
+  /** Knopf „Ohne Zeitraum suchen“: ein Zeitraum in der Frage wird nicht ausgewertet. */
+  ignoreTimeScope?: boolean
 }
 
 export interface VaultTurnResult {
@@ -52,7 +57,13 @@ export type VaultTurnRoute =
 export interface VaultTurnDeps {
   /** Günstige Vorprüfung: Modul an, Vault-Index eingeschaltet, Indexdatei da, Embedding lokal. */
   isQueryable(vault: string): Promise<boolean>
-  query(vault: string, question: string, signal: AbortSignal): Promise<VaultQueryResult & { excludeMismatch: boolean }>
+  query(vault: string, question: string, signal: AbortSignal, filters?: VaultQueryFilters): Promise<VaultQueryResult & { excludeMismatch: boolean }>
+  /**
+   * Zeitbezug der GETIPPTEN Frage („diese Woche“) → Filter aus Notizdatum und Tagesprotokoll
+   * (`rag/vaultTimeFilter.ts`). Fehlt die Funktion, gibt es keinen Zeitbezug. Die Umschreibung
+   * einer Folgefrage erbt keinen Zeitraum (Plan Rev. 3, Punkt 3).
+   */
+  questionTime?(vault: string, question: string, language: 'de' | 'en', ignoreTimeScope: boolean): Promise<VaultQuestionTime>
   /** Freigabe 'petrol-vault' — bei JEDEM Aufruf frisch aus den gespeicherten Einstellungen. */
   cloudAllowed(cloud: { model: string; provider: 'openrouter' | 'llmbase' }): Promise<boolean>
   /** Nachweislich lokales Ollama-Modell oder Fehler (`resolveLocalModel`, frisch). Liefert den Namen. */
@@ -77,8 +88,9 @@ export const VAULT_TURN_ERRORS = {
   empty: 'Das Modell hat keine Antwort geliefert.'
 } as const
 
-function toSource(hit: VaultHit, n: number): VaultChatSource {
+function toSource(hit: VaultHit, n: number, filters?: VaultQueryFilters): VaultChatSource {
   return {
+    ...(scopeReasonFor(hit, filters) ?? {}),
     n,
     fileRel: hit.fileRel,
     heading: hit.heading,
@@ -183,9 +195,30 @@ export async function runVaultTurn(
     if (signal.aborted) return { success: false, error: 'Abgebrochen.' }
   }
   deps.onPhase?.('search')
+  // Zeitbezug: nur aus der getippten Frage. Ein Ausfall (Protokoll, Indexstand) heißt: ohne
+  // Zeitbezug weiter, wie vor dieser Funktion.
+  const language = await deps.language()
+  let time: VaultQuestionTime | null = null
+  if (deps.questionTime) {
+    try {
+      time = await deps.questionTime(input.vault, input.question, language, input.ignoreTimeScope === true)
+    } catch (err) {
+      deps.log?.(`[petrol-vault] Zeitbezug nicht auflösbar, es wird ohne Zeitraum gesucht: ${err instanceof Error ? err.message : String(err)}`)
+    }
+    if (signal.aborted) return { success: false, error: 'Abgebrochen.' }
+  }
+  const scope = time?.info ?? null
+  const filters = scope ? time?.filters : undefined
+  // Suchtext je Fassung: mit Zeitraum ohne die Zeitwendung — sie zöge sonst Abschnitte nach
+  // oben, die „Diese Woche“ heißen. Das Modell bekommt immer die Frage, wie sie gilt.
+  const searchTextFor = (q: string): string => {
+    if (!scope || !time) return q
+    return q === input.question ? time.searchText : prepareVaultQuestion(q, new Date(time.now), language).searchText
+  }
+  const timeInfo = { ...(scope ? { timeScope: scope } : {}), ...(time?.policyOutdated ? { policyOutdated: true } : {}) }
   const search = async (q: string, s: AbortSignal): Promise<VaultQueryResult & { excludeMismatch: boolean }> => {
     try {
-      return await deps.query(input.vault, q.slice(0, VAULT_QUESTION_MAX), s)
+      return await deps.query(input.vault, searchTextFor(q).slice(0, VAULT_QUESTION_MAX), s, filters)
     } catch (err) {
       if (s.aborted) throw err
       throw new VaultQueryError(deps.describeError(err))
@@ -196,7 +229,16 @@ export async function runVaultTurn(
   // (04.12.2026): ohne diese Probe zog das Umschreiben bei einer Frage zu einem NEUEN Thema das
   // alte Thema hinein und traf die falsche Notiz. Die Probe kostet eine zweite Einbettung.
   let prepared: (VaultQueryResult & { excludeMismatch: boolean }) | null = null
-  if (rewritten) {
+  // Getippte Frage ohne Thema („Und diese Woche?“): die Probe hätte nichts zu vergleichen — es
+  // gilt die Umschreibung, die das Thema aus der Vorfrage mitbringt.
+  const typedNeedsTopic = scope !== null && time?.needsTopic === true
+  // Eine Umschreibung, die selbst kein Thema trägt, ist wertlos: sie nähme einer Frage mit Thema
+  // das Thema und endete als „brauche ein Thema“, obwohl der Nutzer eines genannt hat (agy F30).
+  if (rewritten && scope && topicWordCount(searchTextFor(rewritten)) < 1) {
+    question = input.question
+    rewritten = undefined
+  }
+  if (rewritten && !typedNeedsTopic) {
     let typed: (VaultQueryResult & { excludeMismatch: boolean }) | null = null
     try {
       typed = await search(input.question, signal)
@@ -217,13 +259,17 @@ export async function runVaultTurn(
     }
   }
   const queryInfo = rewritten ? { query: rewritten } : {}
+  const finalSearchText = searchTextFor(question)
+  const answerTime = scope && time
+    ? { info: scope, searchText: finalSearchText, needsTopic: topicWordCount(finalSearchText) < 1, now: time.now }
+    : undefined
 
   // 4. Suchen, einfrieren, antworten, prüfen.
   try {
-    const language = await deps.language()
     const outcome = await answerFromVault(question, language, signal, {
-      // Das Ergebnis der Probe wird wiederverwendet — keine dritte Suche.
-      query: async (q, s) => prepared ?? search(q, s),
+      // Das Ergebnis der Probe wird wiederverwendet — keine dritte Suche. Der Kern reicht schon
+      // den Suchtext herein; `search` kürzt selbst, deshalb geht hier die Frage hinein.
+      query: async (_q, s) => prepared ?? search(question, s),
       sanitize: deps.sanitize,
       complete: async (messages, s) => {
         // Unmittelbar vor dem Senden noch einmal prüfen: zwischen Schalterklick, Suche und Versand
@@ -236,24 +282,29 @@ export async function runVaultTurn(
         if (s.aborted) throw new Error('Abgebrochen.')
         return stripStrayThink(await deps.stream(route, messages, s, onDelta))
       }
-    })
+    }, answerTime)
     if (outcome.kind === 'cancelled') return { success: false, error: 'Abgebrochen.' }
     if (outcome.kind === 'not-found') {
-      return { success: true, result: { kind: 'not-found', sources: [], ...routeInfo, ...queryInfo, ...(outcome.excludeMismatch ? { excludeMismatch: true } : {}) } }
+      return { success: true, result: { kind: 'not-found', sources: [], ...routeInfo, ...queryInfo, ...timeInfo, ...(outcome.reason ? { reason: outcome.reason } : {}), ...(outcome.excludeMismatch ? { excludeMismatch: true } : {}) } }
     }
     if (outcome.kind === 'no-fresh-source') {
-      return { success: true, result: { kind: 'no-fresh-source', sources: [], ...routeInfo, ...queryInfo, staleFiles: outcome.staleFiles.length, ...(outcome.excludeMismatch ? { excludeMismatch: true } : {}) } }
+      return { success: true, result: { kind: 'no-fresh-source', sources: [], ...routeInfo, ...queryInfo, ...timeInfo, staleFiles: outcome.staleFiles.length, ...(outcome.excludeMismatch ? { excludeMismatch: true } : {}) } }
     }
     if (!outcome.answer.trim()) return { success: false, error: VAULT_TURN_ERRORS.empty }
+    const sources = outcome.hits.map((h, i) => toSource(h, i + 1, filters))
     return {
       success: true,
       result: {
         kind: 'answer',
         answer: outcome.answer,
-        sources: outcome.hits.map((h, i) => toSource(h, i + 1)),
+        sources,
         report: outcome.report,
         ...routeInfo,
         ...queryInfo,
+        ...timeInfo,
+        // Die Quellen zeigen den heutigen Stand einer Notiz, nicht, was sich geändert hat — das
+        // sagt die App selbst, keine Modellregel.
+        ...(scope && asksForChanges(input.question) && sources.some((s) => s.scopeReason === 'edited') ? { changeNote: true } : {}),
         ...(outcome.excludeMismatch ? { excludeMismatch: true } : {})
       }
     }

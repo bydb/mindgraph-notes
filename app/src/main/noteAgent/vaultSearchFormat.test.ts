@@ -3,7 +3,7 @@ import { clampResults, formatVaultSearchResult, VAULT_SEARCH_MAX_EXCERPT, VAULT_
 import type { VaultHit } from '../rag/vaultRetrieve'
 
 function hit(fileRel: string, text: string, score = 0.7): VaultHit {
-  return { fileRel, chunkIndex: 0, heading: 'Abschnitt', text, score, sourceStart: 0, sourceEnd: text.length, startLine: 1, sourceHash: 'h', chunkHash: 'c', fresh: 'fresh' as VaultHit['fresh'], kind: null, dateValue: null }
+  return { fileRel, chunkIndex: 0, heading: 'Abschnitt', text, score, sourceStart: 0, sourceEnd: text.length, startLine: 1, sourceHash: 'h', chunkHash: 'c', fresh: 'fresh' as VaultHit['fresh'], kind: null, dateValue: null, dateSource: 'mtime' as const }
 }
 
 describe('vault_search — Antwortformat', () => {

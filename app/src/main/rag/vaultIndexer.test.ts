@@ -195,7 +195,7 @@ describe('VaultIndexJob — Voll-Build', () => {
       identity: oldIdentity,
       createdAt: 1,
       files: { [brainRel]: { sourceHash: sha256Hex(canonical), mtime: 1, size: canonical.length, kind: null, dateValue: null, dateSource: null } },
-      chunks: [{ fileRel: brainRel, chunkIndex: 0, heading: '', text: canonical, sourceStart: 0, sourceEnd: canonical.length, startLine: 1, sourceHash: sha256Hex(canonical), chunkHash: sha256Hex(canonical), kind: null, dateValue: null }]
+      chunks: [{ fileRel: brainRel, chunkIndex: 0, heading: '', text: canonical, sourceStart: 0, sourceEnd: canonical.length, startLine: 1, sourceHash: sha256Hex(canonical), chunkHash: sha256Hex(canonical), kind: null, dateValue: null, dateSource: 'mtime' as const }]
     }
     await writeVaultIndexAtomic(vaultIndexPath(vault, oldIdentity), oldMeta as unknown as Parameters<typeof writeVaultIndexAtomic>[1], [Float32Array.from([1, 0, 0, 0])], 1)
     const oldContainer = await loadVaultIndexFile(vaultIndexPath(vault, oldIdentity))
@@ -210,6 +210,64 @@ describe('VaultIndexJob — Voll-Build', () => {
     expect(Object.keys(fresh!.meta.files)).not.toContain(brainRel)
     expect(fresh!.meta.chunks.some((c) => c.fileRel === brainRel)).toBe(false)
     expect(fresh!.meta.identity.policyVersion).toBe(INDEX_POLICY_VERSION)
+  })
+
+  it('Policy-Migration: unveränderte Datei behält ihre Vektoren, bekommt aber Datum und Kategorie neu (agy F13)', async () => {
+    const rel = '100 - Projekte/🔴 _STATUS-2026-W22.md'
+    const text = '## Diese Woche\n- Wochenberichtsinhalt ohne eigenes Datum im Frontmatter\n'
+    await writeNote(rel, text)
+
+    // Altindex nach Policy 2: der Wochenbericht hatte kein erkanntes Datum, also die mtime.
+    const oldIdentity: VaultIndexIdentity = { ...identityFor(['400 - Archiv']), policyVersion: 2 }
+    const canonical = canonicalizeMarkdown(text)
+    const oldMeta = {
+      identity: oldIdentity,
+      createdAt: 1,
+      files: { [rel]: { sourceHash: sha256Hex(canonical), mtime: 1, size: canonical.length, kind: null, dateValue: 1, dateSource: 'mtime' } },
+      chunks: [{ fileRel: rel, chunkIndex: 0, heading: 'Diese Woche', text: canonical, sourceStart: 0, sourceEnd: canonical.length, startLine: 1, chunkHash: sha256Hex(canonical) }]
+    }
+    await writeVaultIndexAtomic(vaultIndexPath(vault, oldIdentity), oldMeta as unknown as Parameters<typeof writeVaultIndexAtomic>[1], [Float32Array.from([0, 1, 0, 0])], 1)
+    const oldContainer = await loadVaultIndexFile(vaultIndexPath(vault, oldIdentity))
+
+    embedLog.length = 0
+    const { j } = job({ mode: 'incremental', existing: oldContainer })
+    const res = await j.run()
+    expect(res.status).toBe('done')
+    const fresh = await loadVaultIndexFile(vaultIndexPath(vault, identityFor(['400 - Archiv'])))
+    // Montag der ISO-Woche 22/2026 ist der 25.05.2026.
+    expect(fresh!.meta.files[rel].dateSource).toBe('filename')
+    expect(fresh!.meta.files[rel].dateValue).toBe(new Date(2026, 4, 25).getTime())
+    expect(fresh!.meta.files[rel].mtime).toBeGreaterThan(1)
+    // Kategorie ebenfalls aus dem gelesenen Stand: im Altindex leer, am Titel-Emoji erkennbar.
+    expect(fresh!.meta.files[rel].kind).toBe('problem')
+    // Der Abschnitt wurde übernommen, nicht neu eingebettet — mit seinem alten Vektor.
+    expect(embedLog.some((e) => e.text.includes('Wochenberichtsinhalt'))).toBe(false)
+    const row = fresh!.meta.chunks.findIndex((c) => c.fileRel === rel)
+    expect(row).toBeGreaterThanOrEqual(0)
+    expect(Array.from(fresh!.vectors.subarray(row * 4, row * 4 + 4))).toEqual([0, 1, 0, 0])
+  })
+
+  it.each(['incremental', 'full'] as const)('Policy-Migration ohne hereingereichten Altindex (%s): der Index auf der Platte wird gefunden, nichts wird neu eingebettet (agy F21)', async (mode) => {
+    // Nach einem App-Start ist im Manager nichts geladen: der Job bekommt `existing` nicht.
+    const first = await job().j.run()
+    expect(first.status).toBe('done')
+    const current = identityFor(['400 - Archiv'])
+    const built = await loadVaultIndexFile(vaultIndexPath(vault, current))
+    // Denselben Index als „nach Policy 2 gebaut“ ablegen, mit absichtlich falschem Datum.
+    const oldIdentity: VaultIndexIdentity = { ...current, policyVersion: 2 }
+    const oldFiles = Object.fromEntries(Object.entries(built!.meta.files).map(([rel, fm]) => [rel, { ...fm, dateValue: 1, dateSource: 'mtime' as const }]))
+    await writeVaultIndexAtomic(vaultIndexPath(vault, oldIdentity), { ...built!.meta, identity: oldIdentity, files: oldFiles }, [built!.vectors], 1)
+    await fs.rm(vaultIndexPath(vault, current))
+
+    embedLog.length = 0
+    const res = await job({ mode }).j.run()
+    expect(res.status).toBe('done')
+    expect(embedLog.filter((e) => e.text !== 'Dimension')).toEqual([])
+    const fresh = await loadVaultIndexFile(vaultIndexPath(vault, current))
+    expect(fresh!.meta.chunks.length).toBe(built!.meta.chunks.length)
+    expect(fresh!.meta.identity.policyVersion).toBe(INDEX_POLICY_VERSION)
+    // Metadaten neu berechnet, nicht aus dem Altindex kopiert.
+    for (const [rel, fm] of Object.entries(fresh!.meta.files)) expect({ rel, dateValue: fm.dateValue }).toEqual({ rel, dateValue: built!.meta.files[rel].dateValue })
   })
 
   it('Ausschlussliste ändert die Identität und damit den Dateinamen', async () => {

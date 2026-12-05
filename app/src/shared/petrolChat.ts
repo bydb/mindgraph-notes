@@ -8,6 +8,7 @@
 import type { WebChatResult, WebFetchFailure, WebSource } from './webChat'
 import type { ChatImage, ChatImageDelivery } from './chatImages'
 import type { CitationReport } from './rag/citations'
+import type { VaultScopeReason, VaultTimeScopeInfo } from './rag/timeScope'
 
 /**
  * Quelle einer Notiz-Antwort: ein Treffer aus dem Vault-Index. `excerpt` ist der Auszug, den das
@@ -25,6 +26,9 @@ export interface VaultChatSource {
   startLine: number
   score: number
   excerpt: string
+  /** Nur bei einer Frage mit Zeitraum: warum die Notiz im Zeitraum liegt, und wann. */
+  scopeReason?: VaultScopeReason
+  scopeAt?: number
 }
 
 /**
@@ -51,6 +55,14 @@ export interface VaultChatResult {
    * wurde. Fehlt, wenn die getippte Frage galt. Steht sichtbar unter der Frage („Gesucht als“).
    */
   query?: string
+  /** Die Frage meinte einen Zeitraum („diese Woche“): es wurde nur darin gesucht. Steht als Chip über der Antwort. */
+  timeScope?: VaultTimeScopeInfo
+  /** Nur `not-found`: Zeitraum erkannt, aber kein Thema — es wurde nicht gesucht. */
+  reason?: 'needs-topic'
+  /** Der Index ist nach älteren Regeln gebaut; ein Zeitraum in der Frage wurde deshalb nicht ausgewertet. */
+  policyOutdated?: boolean
+  /** Die Frage fragt nach Änderungen, die Quellen zeigen aber nur den heutigen Stand — fester Hinweis der App. */
+  changeNote?: boolean
 }
 
 export interface PetrolChatMessage {
@@ -156,6 +168,8 @@ export interface PetrolConvSendRequest {
   backend: 'ollama' | 'lm-studio'
   lmStudioPort?: number
   cloud: { model: string; provider: 'openrouter' | 'llmbase' } | null
+  /** Nur `kind: 'vault'`: Knopf „Ohne Zeitraum suchen“ — ein Zeitraum in der Frage wird nicht ausgewertet. */
+  ignoreTimeScope?: boolean
 }
 
 /** no-encryption / basic-text: kein Schlüssel, es wird nicht gespeichert. memory: kein Vault. */

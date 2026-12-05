@@ -122,6 +122,8 @@ export interface VaultRunInput {
   cloud: { model: string; provider: 'openrouter' | 'llmbase' } | null
   /** Fragen früherer Notiz-Wechsel dieses Gesprächs — nur für das Umschreiben einer Folgefrage (Stufe 3). */
   history: VaultFollowUpTurn[]
+  /** Knopf „Ohne Zeitraum suchen“. */
+  ignoreTimeScope?: boolean
 }
 export interface VaultRunResult {
   success: boolean
@@ -547,7 +549,9 @@ export class PetrolConversations {
     const questionAt = this.now()
     // Bezug für Folgefragen: NUR die Fragen früherer Notiz-Wechsel dieses Gesprächs — keine
     // Antworten, nichts aus dem übrigen Chat.
-    const history = vaultFollowUpHistory(conv.messages)
+    // „Ohne Zeitraum suchen“ wiederholt dieselbe Frage — für diesen einen Aufruf ohne Verlauf,
+    // damit genau die getippte Frage noch einmal läuft, nur ohne Filter.
+    const history = req.ignoreTimeScope ? [] : vaultFollowUpHistory(conv.messages)
     conv.messages = [...conv.messages, { role: 'user', content: question, origin: 'vault', at: questionAt }]
     const turn: Turn = {
       requestId: req.requestId, questionAt, kind: 'vault', deep: false, label,
@@ -562,7 +566,8 @@ export class PetrolConversations {
     try {
       vres = await this.deps.runVault({
         senderId, requestId: req.requestId, vault: conv.vault, question,
-        model: req.model, backend: req.backend, lmStudioPort: req.lmStudioPort, cloud: req.cloud, history
+        model: req.model, backend: req.backend, lmStudioPort: req.lmStudioPort, cloud: req.cloud, history,
+        ...(req.ignoreTimeScope ? { ignoreTimeScope: true } : {})
       }, tap)
     } catch (e) {
       vres = { success: false, error: e instanceof Error ? e.message : String(e) }
@@ -836,6 +841,7 @@ export function parseSendRequest(raw: unknown): SendRequest | { error: string } 
   // `runLabel` aus älteren Renderern wird ignoriert: das Label bildet der Main (F80).
   const out: SendRequest = { requestId: r.requestId, question: r.question, kind, model: r.model, backend, cloud }
   if (port) out.lmStudioPort = port
+  if (kind === 'vault' && r.ignoreTimeScope === true) out.ignoreTimeScope = true
   if (kind === 'web') {
     const w = r.web as Record<string, unknown> | undefined
     if (!w || typeof w !== 'object' || !isStr(w.query, 2000)) return { error: 'Websuche ohne Suchwörter.' }

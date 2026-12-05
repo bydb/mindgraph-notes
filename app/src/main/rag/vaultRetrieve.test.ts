@@ -312,7 +312,7 @@ describe('selectForQuery — ein Auswahlpfad für App und Messung (F43)', () => 
   // 40 Kandidaten: der semantisch beste steht vorn, ein lexikalisch perfekter Treffer auf Rang 35.
   const chunks = Array.from({ length: 40 }, (_, i) => ({
     fileRel: `n/${i}.md`, chunkIndex: 0, heading: '', text: i === 34 ? 'Zirkoniumstifte Regal Vierzehn' : `Allgemeiner Text ${i}`,
-    sourceStart: 0, sourceEnd: 10, startLine: 1, sourceHash: `h${i}`, chunkHash: `c${i}`, kind: null, dateValue: null
+    sourceStart: 0, sourceEnd: 10, startLine: 1, sourceHash: `h${i}`, chunkHash: `c${i}`, kind: null, dateValue: null, dateSource: 'mtime' as const
   }))
   const vectors = new Float32Array(chunks.length * dim)
   // Cosine ignoriert die Länge: die Richtung muss variieren, sonst sind alle Vektoren gleich nah.
@@ -341,5 +341,44 @@ describe('selectForQuery — ein Auswahlpfad für App und Messung (F43)', () => 
     expect(r.belowFloor).toBe(true)
     expect(r.selected).toEqual([])
     expect(r.bestScore).toBeCloseTo(0, 5)
+  })
+})
+
+describe('queryVaultIndex — Zeitraum einer Frage (notizen-chat-zeitbezug.md)', () => {
+  const text = '# A\n\nalpha text hier\n'
+  const cont = (meta: Partial<VaultFileMeta>) => {
+    const [ch] = chunkMarkdown(text)
+    return container(
+      [chunk('a.md', 0, ch.text, { sourceStart: ch.sourceStart, sourceEnd: ch.sourceEnd })],
+      { 'a.md': { ...file(sha256Hex(canonicalizeMarkdown(text))), ...meta } },
+      [[1, 0, 0, 0]]
+    )
+  }
+  const scope = (touched: Array<[string, number]> = []) => ({ timeScope: { from: 1000, to: 2000, touched: new Map(touched) } })
+
+  it('Datei außerhalb des Zeitraums: „nichts gefunden“, nicht „keine frische Quelle“', async () => {
+    await fs.writeFile(path.join(vault, 'a.md'), text)
+    const r = await queryVaultIndex(cont({}), vault, { query: 'alpha', embedModel: 'bge-m3', filters: scope() }, assertSafePath)
+    expect(r).toMatchObject({ belowFloor: true, noFreshSource: false, hits: [] })
+  })
+
+  it('im Tagesprotokoll berührt: Treffer, mit Datumsherkunft am Treffer', async () => {
+    await fs.writeFile(path.join(vault, 'a.md'), text)
+    const r = await queryVaultIndex(cont({}), vault, { query: 'alpha', embedModel: 'bge-m3', filters: scope([['a.md', 1500]]) }, assertSafePath)
+    expect(r.hits).toHaveLength(1)
+    expect(r.hits[0].dateSource).toBe('mtime')
+  })
+
+  it('Sackgasse (agy F02): im Index im Zeitraum, auf der Platte unverändert, aber frisches Datum außerhalb → „nichts gefunden“', async () => {
+    await fs.writeFile(path.join(vault, 'a.md'), text)
+    // Der Index behauptet ein eigenes Datum im Zeitraum; die Datei hat keines.
+    const r = await queryVaultIndex(cont({ dateValue: 1500, dateSource: 'frontmatter' }), vault, { query: 'alpha', embedModel: 'bge-m3', filters: scope() }, assertSafePath)
+    expect(r).toMatchObject({ belowFloor: true, noFreshSource: false, hits: [], staleFiles: [] })
+  })
+
+  it('geänderte Datei bleibt „keine frische Quelle“ — der Neuaufbau hilft dort wirklich', async () => {
+    await fs.writeFile(path.join(vault, 'a.md'), '# A\n\nganz anderer Inhalt\n')
+    const r = await queryVaultIndex(cont({ sourceHash: 'alt', dateValue: 1500, dateSource: 'frontmatter' }), vault, { query: 'alpha', embedModel: 'bge-m3', filters: scope() }, assertSafePath)
+    expect(r).toMatchObject({ belowFloor: false, noFreshSource: true, staleFiles: ['a.md'] })
   })
 })

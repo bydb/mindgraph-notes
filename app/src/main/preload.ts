@@ -542,8 +542,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('vault-rag-progress', listener)
     return () => ipcRenderer.removeListener('vault-rag-progress', listener)
   },
-  vaultRagAnswer: (vaultPath: string, query: string, requestId: string, language: 'de' | 'en' = 'de') =>
-    ipcRenderer.invoke('vault-rag-answer', vaultPath, query, requestId, language),
+  vaultRagAnswer: (vaultPath: string, query: string, requestId: string, language: 'de' | 'en' = 'de', options?: { ignoreTimeScope?: boolean }) =>
+    ipcRenderer.invoke('vault-rag-answer', vaultPath, query, requestId, language, options?.ignoreTimeScope === true ? { ignoreTimeScope: true } : undefined),
   vaultRagAnswerCancel: (requestId: string) => ipcRenderer.invoke('vault-rag-answer-cancel', requestId),
   vaultRagLocateSource: (vaultPath: string, ref: object) => ipcRenderer.invoke('vault-rag-locate-source', vaultPath, ref),
   onVaultRagAnswerChunk: (callback: (payload: { requestId: string; chunk: string }) => void): (() => void) => {

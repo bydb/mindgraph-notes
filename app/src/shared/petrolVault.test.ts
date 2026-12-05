@@ -101,3 +101,40 @@ describe('Speicherformat (Codex F07)', () => {
     expect(parseStoredChat(chat)).toBeNull()
   })
 })
+
+describe('Speicherformat — Zeitbezug (notizen-chat-zeitbezug.md)', () => {
+  const scoped: PetrolChatMessage = {
+    role: 'assistant', content: 'Antwort [1].', model: 'qwen', origin: 'vault', at: 2,
+    vault: {
+      kind: 'answer', answer: 'Antwort [1].', route: 'local', routeLabel: 'qwen',
+      timeScope: { from: 1000, to: 2000, label: '30.11.–05.12.2026', dayLog: 'ok', loggedSince: 1500, gaps: true },
+      changeNote: true, policyOutdated: true,
+      sources: [{ n: 1, fileRel: 'A/B.md', heading: 'H', sourceHash: 'a'.repeat(64), chunkHash: 'b'.repeat(64), sourceStart: 0, sourceEnd: 9, startLine: 1, score: 0.6, excerpt: 'AUSZUG', scopeReason: 'edited', scopeAt: 1700 }]
+    }
+  }
+  const chatWith = (m: PetrolChatMessage) => ({
+    version: STORED_CHAT_VERSION, id: 'a'.repeat(32), title: 'T', createdAt: 1, updatedAt: 2,
+    messages: [toStoredMessage({ role: 'user', content: 'Frage', origin: 'vault', at: 1 }), toStoredMessage(m)]
+  })
+
+  it('Zeitraum, Grund je Quelle und Hinweise überleben Speichern und Laden', () => {
+    const parsed = parseStoredChat(JSON.parse(JSON.stringify(chatWith(scoped))))
+    expect(parsed).not.toBeNull()
+    const back = restoreMessage(parsed!.messages[1], () => null)
+    expect(back.vault).toMatchObject({ timeScope: scoped.vault!.timeScope, changeNote: true, policyOutdated: true })
+    expect(back.vault!.sources[0]).toMatchObject({ scopeReason: 'edited', scopeAt: 1700, excerpt: '' })
+  })
+
+  it('„nichts gefunden“ mit Zeitraum und Grund', () => {
+    const m: PetrolChatMessage = { role: 'assistant', content: '', origin: 'vault', at: 2, vault: { kind: 'not-found', sources: [], route: 'local', routeLabel: 'qwen', reason: 'needs-topic', timeScope: { from: 1, to: 2, label: 'x', dayLog: 'missing' } } }
+    const parsed = parseStoredChat(JSON.parse(JSON.stringify(chatWith(m))))
+    expect(restoreMessage(parsed!.messages[1], () => null).vault).toMatchObject({ kind: 'not-found', reason: 'needs-topic', timeScope: { dayLog: 'missing' } })
+  })
+
+  it('ein unbekannter Protokollzustand macht das Gespräch nicht lesbar', () => {
+    const chat = chatWith(scoped)
+    const broken = JSON.parse(JSON.stringify(chat))
+    broken.messages[1].vault.timeScope.dayLog = 'vielleicht'
+    expect(parseStoredChat(broken)).toBeNull()
+  })
+})

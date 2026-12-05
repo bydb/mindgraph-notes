@@ -3,6 +3,8 @@ import type { VaultRagManager } from './vaultRagManager'
 import { locateSource, type SourceRef } from './vaultRetrieve'
 import { withOllamaActivity } from './ollamaActivity'
 import { resolveLocalModel, describeLocalModelError } from './localModel'
+import { resolveQuestionTime, scopeReasonFor, type VaultQuestionTime, type VaultTimeDeps } from './vaultTimeFilter'
+import { asksForChanges } from '../../shared/rag/timeScope'
 import { answerFromVault } from './vaultAnswerCore'
 import type { VaultQueryFilters } from '../../shared/rag/vaultIndex'
 import { friendlyOllamaError } from '../../shared/ollamaError'
@@ -25,6 +27,8 @@ export interface VaultRagIpcDeps {
   loadUISettings: () => Promise<Record<string, unknown>>
   sanitizeUntrustedText: (text: string) => string
   ollamaApiUrl: string
+  /** Zeitbezug einer Frage („diese Woche“): Tagesprotokoll und Indexstand, von index.ts eingespielt. */
+  vaultTimeDeps: () => VaultTimeDeps
 }
 
 export function registerVaultRagIpc(deps: VaultRagIpcDeps): void {
@@ -115,7 +119,7 @@ export function registerVaultRagIpc(deps: VaultRagIpcDeps): void {
     return ollama?.moduleModelOverrides?.['vault-rag'] || ollama?.selectedModel || ''
   }
 
-  ipcMain.handle('vault-rag-answer', async (event, vaultPath: string, query: string, requestId: string, language: 'de' | 'en' = 'de') => {
+  ipcMain.handle('vault-rag-answer', async (event, vaultPath: string, query: string, requestId: string, language: 'de' | 'en' = 'de', options?: { ignoreTimeScope?: boolean }) => {
     const sendDone = (payload: Record<string, unknown>) => {
       if (!event.sender.isDestroyed()) event.sender.send('vault-rag-answer-done', { requestId, ...payload })
     }
@@ -153,9 +157,23 @@ export function registerVaultRagIpc(deps: VaultRagIpcDeps): void {
       }
       if (controller.signal.aborted) return cancelled()
 
+      // Zeitbezug der Frage („diese Woche“) → Filter aus Notizdatum und Tagesprotokoll. Ein
+      // Ausfall heißt: ohne Zeitraum weiter, wie vor dieser Funktion.
+      const lang = language === 'en' ? 'en' : 'de'
+      let time: VaultQuestionTime | null = null
+      try {
+        time = await resolveQuestionTime(vaultPath, query, lang, { ignoreTimeScope: options?.ignoreTimeScope === true }, deps.vaultTimeDeps())
+      } catch (err) {
+        console.warn('[vault-rag] Zeitbezug nicht auflösbar, es wird ohne Zeitraum gesucht:', err instanceof Error ? err.message : err)
+      }
+      if (controller.signal.aborted) return cancelled()
+      const scope = time?.info ?? null
+      const filters = scope ? time?.filters : undefined
+      const timeInfo = { ...(scope ? { timeScope: scope } : {}), ...(time?.policyOutdated ? { policyOutdated: true } : {}) }
+
       return await withOllamaActivity('vault-answer', async () => {
-        const outcome = await answerFromVault(query, language, controller.signal, {
-          query: (q, signal) => getVaultRagManager().query(vaultPath, q, undefined, { signal }),
+        const outcome = await answerFromVault(query, lang, controller.signal, {
+          query: (q, signal) => getVaultRagManager().query(vaultPath, q, filters, { signal }),
           sanitize: sanitizeUntrustedText,
           complete: async (messages, signal) => {
             // Frisch prüfen unmittelbar vor dem Senden (Codex F35), nicht nur vor dem Retrieval.
@@ -206,23 +224,28 @@ export function registerVaultRagIpc(deps: VaultRagIpcDeps): void {
             }
             return full
           }
-        })
+        }, scope && time ? { info: scope, searchText: time.searchText, needsTopic: time.needsTopic, now: time.now } : undefined)
         if (outcome.kind === 'cancelled') return cancelled()
         if (outcome.kind === 'not-found') {
-          sendDone({ kind: 'not-found', bestScore: outcome.bestScore, excludeMismatch: outcome.excludeMismatch, model: chatModel })
+          sendDone({ kind: 'not-found', bestScore: outcome.bestScore, excludeMismatch: outcome.excludeMismatch, model: chatModel, ...timeInfo, ...(outcome.reason ? { reason: outcome.reason } : {}) })
           return { success: true, requestId, kind: 'not-found' }
         }
         if (outcome.kind === 'no-fresh-source') {
-          sendDone({ kind: 'no-fresh-source', staleFiles: outcome.staleFiles, excludeMismatch: outcome.excludeMismatch, model: chatModel })
+          sendDone({ kind: 'no-fresh-source', staleFiles: outcome.staleFiles, excludeMismatch: outcome.excludeMismatch, model: chatModel, ...timeInfo })
           return { success: true, requestId, kind: 'no-fresh-source' }
         }
+        // Je Quelle der Grund, aus dem sie im Zeitraum liegt — die Daten zeigt die Quellenliste
+        // der App, nicht der Prompt.
+        const hits = outcome.hits.map((h) => ({ ...h, ...(scopeReasonFor(h, filters) ?? {}) }))
         sendDone({
           kind: 'answer',
           answer: outcome.answer,
-          hits: outcome.hits,
+          hits,
           report: outcome.report,
           excludeMismatch: outcome.excludeMismatch,
-          model: chatModel
+          model: chatModel,
+          ...timeInfo,
+          ...(scope && asksForChanges(query) && hits.some((h) => 'scopeReason' in h && h.scopeReason === 'edited') ? { changeNote: true } : {})
         })
         return { success: true, requestId, kind: 'answer' }
       })

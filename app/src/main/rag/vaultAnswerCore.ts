@@ -15,12 +15,17 @@
 import type { VaultHit, VaultQueryResult } from './vaultRetrieve'
 import { buildVaultPrompt } from './vaultPrompt'
 import { analyzeCitations, type CitationReport } from '../../shared/rag/citations'
+import { formatToday, type VaultTimeScopeInfo } from '../../shared/rag/timeScope'
 
 export type VaultAnswerMessages = [{ role: 'system'; content: string }, { role: 'user'; content: string }]
 
 export type VaultAnswerOutcome =
-  | { kind: 'answer'; answer: string; hits: VaultHit[]; report: CitationReport; excludeMismatch: boolean }
-  | { kind: 'not-found'; bestScore: number | null; excludeMismatch: boolean }
+  | { kind: 'answer'; answer: string; hits: VaultHit[]; report: CitationReport; excludeMismatch: boolean; timeScope?: VaultTimeScopeInfo }
+  /**
+   * `timeScope`: es wurde nur im Zeitraum gesucht — die Anzeige bietet „Ohne Zeitraum suchen“ an.
+   * `reason: 'needs-topic'`: Zeitraum erkannt, aber kein Thema; es wurde gar nicht gesucht.
+   */
+  | { kind: 'not-found'; bestScore: number | null; excludeMismatch: boolean; timeScope?: VaultTimeScopeInfo; reason?: 'needs-topic' }
   | { kind: 'no-fresh-source'; staleFiles: string[]; excludeMismatch: boolean }
   | { kind: 'cancelled' }
 
@@ -47,22 +52,43 @@ export function normalizeVaultAnswer(raw: string): string {
   return raw.replace(/\r\n?/g, '\n').replace(/[-]/g, '')
 }
 
+/**
+ * Zeitbezug einer Frage (docs/codex-collab/notizen-chat-zeitbezug.md). Der Aufrufer löst ihn auf
+ * (`resolveQuestionTime`) und filtert in seinem `query` selbst; der Kern trägt ihn nur durch:
+ * anderer Suchtext, zwei Zeilen im Prompt, Zeitraum am Ergebnis.
+ */
+export interface VaultAnswerTime {
+  info: VaultTimeScopeInfo
+  /** Suchtext ohne die Zeitwendung. Das Modell bekommt immer die unveränderte Frage. */
+  searchText: string
+  needsTopic: boolean
+  /** Zeitpunkt der Auflösung, für „Heute ist …“. */
+  now: number
+}
+
 export async function answerFromVault(
   question: string,
   language: 'de' | 'en',
   signal: AbortSignal,
-  deps: VaultAnswerDeps
+  deps: VaultAnswerDeps,
+  time?: VaultAnswerTime
 ): Promise<VaultAnswerOutcome> {
-  const retrieval = await deps.query(question.slice(0, VAULT_QUESTION_MAX), signal)
+  const scoped = time ? { timeScope: time.info } : {}
+  // Zeitraum ohne Thema: die Bedeutungssuche hätte nichts, wonach sie suchen könnte.
+  if (time?.needsTopic) return { kind: 'not-found', bestScore: null, excludeMismatch: false, ...scoped, reason: 'needs-topic' }
+  const retrieval = await deps.query((time ? time.searchText : question).slice(0, VAULT_QUESTION_MAX), signal)
   if (signal.aborted) return { kind: 'cancelled' }
   if (retrieval.belowFloor) {
-    return { kind: 'not-found', bestScore: retrieval.bestScore, excludeMismatch: retrieval.excludeMismatch }
+    return { kind: 'not-found', bestScore: retrieval.bestScore, excludeMismatch: retrieval.excludeMismatch, ...scoped }
   }
   if (retrieval.noFreshSource || retrieval.hits.length === 0) {
     return { kind: 'no-fresh-source', staleFiles: retrieval.staleFiles, excludeMismatch: retrieval.excludeMismatch }
   }
 
-  const systemPrompt = buildVaultPrompt(retrieval.hits, language, deps.sanitize)
+  const systemPrompt = buildVaultPrompt(
+    retrieval.hits, language, deps.sanitize,
+    time ? { today: formatToday(time.now, language), scope: time.info.label } : undefined
+  )
   let full: string
   try {
     full = await deps.complete(
@@ -80,5 +106,5 @@ export async function answerFromVault(
   const report = analyzeCitations(answer, retrieval.hits.map((h) => h.text), {
     sourceTitles: retrieval.hits.flatMap((h) => [h.heading, h.fileRel.split('/').pop()?.replace(/\.md$/i, '') ?? ''])
   })
-  return { kind: 'answer', answer, hits: retrieval.hits, report, excludeMismatch: retrieval.excludeMismatch }
+  return { kind: 'answer', answer, hits: retrieval.hits, report, excludeMismatch: retrieval.excludeMismatch, ...scoped }
 }

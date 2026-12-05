@@ -232,6 +232,28 @@ export interface VaultQueryFilters {
   /** Zeitbereich (Ortszeit-Millis, inklusiv). Nur wenn beide oder eine Grenze gesetzt. */
   dateFrom?: number | null
   dateTo?: number | null
+  /**
+   * Zeitraum einer Frage („diese Woche“). Eine Datei passt, wenn ihr EIGENES Notizdatum
+   * (Frontmatter oder Dateiname, nie die mtime) im Zeitraum liegt ODER das Tagesprotokoll für
+   * den Zeitraum ein Ereignis zu ihr kennt. Die mtime zählt bewusst nicht: Sync und automatische
+   * Reparaturen ändern sie, ohne dass jemand an der Notiz gearbeitet hat (agy F02).
+   * `touched`: Schlüssel = `foldPathForMatch(Pfad)`, Wert = Zeitpunkt des jüngsten Ereignisses.
+   */
+  timeScope?: { from: number; to: number; touched: ReadonlyMap<string, number> }
+}
+
+/** Grund, aus dem eine Datei im Zeitraum liegt — Bearbeitung gewinnt, wenn beides zutrifft. */
+export function timeScopeMatch(
+  fileRel: string,
+  file: Pick<VaultFileMeta, 'dateValue' | 'dateSource'>,
+  scope: NonNullable<VaultQueryFilters['timeScope']>
+): { reason: 'edited' | 'note-date'; at: number } | null {
+  const touchedAt = scope.touched.get(foldPathForMatch(fileRel))
+  if (touchedAt !== undefined) return { reason: 'edited', at: touchedAt }
+  if (file.dateSource !== 'mtime' && file.dateValue !== null && file.dateValue >= scope.from && file.dateValue <= scope.to) {
+    return { reason: 'note-date', at: file.dateValue }
+  }
+  return null
 }
 
 /** Vorfilter auf Metadaten — läuft vor jedem Vektorvergleich. */
@@ -255,6 +277,7 @@ export function matchesFilters(fileRel: string, file: VaultFileMeta, filters: Va
     if (hasFrom && file.dateValue < (filters.dateFrom as number)) return false
     if (hasTo && file.dateValue > (filters.dateTo as number)) return false
   }
+  if (filters.timeScope && !timeScopeMatch(fileRel, file, filters.timeScope)) return false
   return true
 }
 

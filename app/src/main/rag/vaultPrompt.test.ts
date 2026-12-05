@@ -1,10 +1,11 @@
 import { describe, it, expect } from 'vitest'
+import { createHash } from 'crypto'
 import { buildVaultPrompt, sourceHeader, sanitizeHeaderPart, UNTRUSTED_BEGIN, UNTRUSTED_END } from './vaultPrompt'
 import type { VaultHit } from './vaultRetrieve'
 
 const hit = (over: Partial<VaultHit>): VaultHit => ({
   fileRel: 'a/Notiz.md', chunkIndex: 0, heading: '', text: 'Text', score: 1, sourceStart: 0, sourceEnd: 4, startLine: 1,
-  sourceHash: 'h', chunkHash: 'c', fresh: 'fresh', kind: null, dateValue: null, ...over
+  sourceHash: 'h', chunkHash: 'c', fresh: 'fresh', kind: null, dateValue: null, dateSource: 'mtime' as const, ...over
 })
 const ident = (t: string) => t
 
@@ -65,5 +66,39 @@ describe('Quellenköpfe sind untrusted (F23)', () => {
     buildVaultPrompt([hit({ heading: 'H', text: 'T' })], 'en', sanitize)
     // Dateiname, Überschrift und Text: alle drei gehen durch den Sanitizer
     expect(calls.filter((c) => c === 'Notiz').length + calls.filter((c) => c === 'H').length + calls.filter((c) => c === 'T').length).toBe(3)
+  })
+})
+
+describe('Zeitbezug im Prompt (notizen-chat-zeitbezug.md, Rev. 3 Punkt 7)', () => {
+  const hits = [
+    hit({ fileRel: 'a/Notiz.md', heading: 'Abschnitt', text: 'Erster Text.' }),
+    hit({ fileRel: 'b/Zweite [3] Notiz.md', heading: '', text: 'Zweiter Text\nmit Zeile.' })
+  ]
+  const sha = (s: string) => createHash('sha256').update(s).digest('hex')
+
+  it('ohne Zeitraum zeichengleich zur Fassung vor dem Zeitbezug (Prüfsummen aus Commit 721a2a82)', () => {
+    expect(sha(buildVaultPrompt(hits, 'de', ident))).toBe('e7882745c4d0c1c8e57e908fee4ec1aa030ff33520f7e5f7191be23d660c6ca2')
+    expect(sha(buildVaultPrompt(hits, 'en', ident))).toBe('60f075df92f856f22bbed48635e0456b390c802388d264bb3d88547ee735539e')
+    expect(buildVaultPrompt(hits, 'de', ident, undefined)).toBe(buildVaultPrompt(hits, 'de', ident))
+  })
+
+  it('mit Zeitraum: heutiges Datum, Zeitraum und die Regel zu Zeitwörtern — DE und EN', () => {
+    const de = buildVaultPrompt(hits, 'de', ident, { today: 'Samstag, 05.12.2026', scope: '30.11.–05.12.2026' })
+    expect(de).toContain('Heute ist Samstag, 05.12.2026.')
+    expect(de).toContain('Die Frage meint den Zeitraum 30.11.–05.12.2026.')
+    expect(de).toContain('nicht für heute')
+    const en = buildVaultPrompt(hits, 'en', ident, { today: 'Saturday, 5 Dec 2026', scope: '30 Nov – 5 Dec 2026' })
+    expect(en).toContain('Today is Saturday, 5 Dec 2026.')
+    expect(en).toContain('The question refers to the period 30 Nov – 5 Dec 2026.')
+  })
+
+  it('der Zeitblock steht vor dem geschützten Bereich, der Quellenkopf bleibt unverändert', () => {
+    const without = buildVaultPrompt(hits, 'de', ident)
+    const withTime = buildVaultPrompt(hits, 'de', ident, { today: 'Samstag, 05.12.2026', scope: '30.11.–05.12.2026' })
+    expect(withTime.indexOf('ZEIT:')).toBeLessThan(withTime.indexOf(`\n${UNTRUSTED_BEGIN}\n`))
+    expect(withTime.slice(withTime.indexOf('SICHERHEIT:'))).toBe(without.slice(without.indexOf('SICHERHEIT:')))
+    // Kein Datum im Kopf, keine Regel, die eines voraussetzt (agy F25).
+    expect(withTime).toContain('[1] Notiz › Abschnitt')
+    expect(withTime).not.toMatch(/Datum der Quelle|Kopfdatum/)
   })
 })

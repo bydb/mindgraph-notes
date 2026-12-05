@@ -21,7 +21,7 @@ const INPUT: VaultTurnInput = { vault: '/vault/a', question: 'Wie hoch ist das B
 
 const hit = (text: string, fileRel: string): VaultHit => ({
   fileRel, chunkIndex: 0, heading: 'Stand', text, score: 0.7, sourceStart: 0, sourceEnd: text.length, startLine: 1,
-  sourceHash: 'a'.repeat(64), chunkHash: 'b'.repeat(64), fresh: 'fresh', kind: null, dateValue: null
+  sourceHash: 'a'.repeat(64), chunkHash: 'b'.repeat(64), fresh: 'fresh', kind: null, dateValue: null, dateSource: 'mtime' as const
 } as VaultHit)
 const found = (hits: VaultHit[], bestScore = 0.7): VaultQueryResult & { excludeMismatch: boolean } => ({
   hits, belowFloor: hits.length === 0, noFreshSource: false, bestScore, candidatesConsidered: 5, staleFiles: [],

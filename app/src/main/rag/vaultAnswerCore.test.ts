@@ -8,7 +8,7 @@ import type { VaultHit, VaultQueryResult } from './vaultRetrieve'
 const hit = (text: string, n = 0): VaultHit => ({
   fileRel: `Ordner/Notiz${n}.md`, chunkIndex: 0, heading: 'Abschnitt', text, score: 0.8,
   sourceStart: 0, sourceEnd: text.length, startLine: 1, sourceHash: 'a'.repeat(64), chunkHash: 'b'.repeat(64),
-  fresh: 'fresh', kind: null, dateValue: null
+  fresh: 'fresh', kind: null, dateValue: null, dateSource: 'mtime' as const
 } as VaultHit)
 
 const result = (over: Partial<VaultQueryResult & { excludeMismatch: boolean }> = {}): VaultQueryResult & { excludeMismatch: boolean } => ({
@@ -92,5 +92,47 @@ describe('answerFromVault', () => {
 
   it('normalisiert Zeilenenden und entfernt Private-Use-Zeichen', () => {
     expect(normalizeVaultAnswer('a\r\nb\rcd')).toBe('a\nb\ncd')
+  })
+})
+
+describe('answerFromVault — Zeitbezug (notizen-chat-zeitbezug.md)', () => {
+  const info = { from: 1, to: 2, label: '30.11.–05.12.2026', dayLog: 'ok' as const }
+  const now = new Date(2026, 11, 5, 10, 30).getTime()
+
+  it('sucht mit dem Suchtext ohne Zeitwendung, fragt das Modell mit der unveränderten Frage', async () => {
+    let searched = ''
+    let seen: Array<{ role: string; content: string }> = []
+    const out = await answerFromVault('Welche Fortbildungen gab es diese Woche?', 'de', signal(), deps({
+      query: async (q) => { searched = q; return result() },
+      complete: async (m) => { seen = m; return 'Der Vertrag läuft bis Ende 2027 [1].' }
+    }), { info, searchText: 'Welche Fortbildungen gab es?', needsTopic: false, now })
+    expect(searched).toBe('Welche Fortbildungen gab es?')
+    expect(seen[1].content).toBe('Welche Fortbildungen gab es diese Woche?')
+    expect(seen[0].content).toContain('Heute ist Samstag, 05.12.2026.')
+    expect(seen[0].content).toContain('Die Frage meint den Zeitraum 30.11.–05.12.2026.')
+    expect(out).toMatchObject({ kind: 'answer', timeScope: info })
+  })
+
+  it('ohne Zeitbezug steht kein Datum im Prompt und kein Zeitraum am Ergebnis', async () => {
+    let seen: Array<{ role: string; content: string }> = []
+    const out = await answerFromVault('Frage?', 'de', signal(), deps({ complete: async (m) => { seen = m; return 'ok [1].' } }))
+    expect(seen[0].content).not.toContain('Heute ist')
+    expect(out).not.toHaveProperty('timeScope')
+  })
+
+  it('Zeitraum ohne Thema: keine Suche, kein Modell', async () => {
+    let searches = 0
+    const d = deps({ query: async () => { searches++; return result() } })
+    const out = await answerFromVault('Was war diese Woche?', 'de', signal(), d, { info, searchText: 'Was war?', needsTopic: true, now })
+    expect(out).toEqual({ kind: 'not-found', bestScore: null, excludeMismatch: false, timeScope: info, reason: 'needs-topic' })
+    expect(searches).toBe(0)
+    expect(d.completes).toBe(0)
+  })
+
+  it('nichts im Zeitraum: „nichts gefunden“ trägt den Zeitraum, kein Modell', async () => {
+    const d = deps({ query: async () => result({ hits: [], belowFloor: true, bestScore: null }) })
+    const out = await answerFromVault('Fortbildungen diese Woche?', 'de', signal(), d, { info, searchText: 'Fortbildungen?', needsTopic: false, now })
+    expect(out).toEqual({ kind: 'not-found', bestScore: null, excludeMismatch: false, timeScope: info })
+    expect(d.completes).toBe(0)
   })
 })

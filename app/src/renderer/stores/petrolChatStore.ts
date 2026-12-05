@@ -110,6 +110,8 @@ export interface PetrolSendOptions {
   followUp?: { snapshotId: string }
   /** Frage an die eigenen Notizen (Schalter „Notizen“). Schließt Websuche, Nachfrage und Bilder aus. */
   vault?: boolean
+  /** Nur mit `vault`: Knopf „Ohne Zeitraum suchen“ — ein Zeitraum in der Frage wird nicht ausgewertet. */
+  ignoreTimeScope?: boolean
   /** Bilder dieser Frage (Entwurf oder „Erneut senden“). Nicht mit Websuche/Nachfrage. */
   images?: ChatImage[]
   /** Offener Vault — das Gespräch hängt fest daran (Rev. 9 Punkt 26). */
@@ -436,6 +438,7 @@ export const usePetrolChatStore = create<PetrolChatState>((set, get) => {
           ...(web ? { web: { query: web.query, ...(web.deep ? { deep: true } : {}), ...(web.auto ? { auto: true } : {}), ...(web.verify ? { verify: true } : {}) } } : {}),
           ...(follow ? { followUpSnapshotId: follow.snapshotId } : {}),
           ...(images.length ? { images } : {}),
+          ...(vaultQ && opts.ignoreTimeScope ? { ignoreTimeScope: true } : {}),
           model: opts.model,
           backend: opts.backend,
           ...(opts.lmStudioPort ? { lmStudioPort: opts.lmStudioPort } : {}),

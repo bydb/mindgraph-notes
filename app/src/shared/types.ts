@@ -117,6 +117,16 @@ export interface VaultRagHitDto {
   fresh: 'fresh' | 'relocated'
   kind: 'problem' | 'solution' | 'info' | null
   dateValue: number | null
+  /** Nur bei einer Frage mit Zeitraum: warum die Notiz im Zeitraum liegt, und wann. */
+  scopeReason?: import('./rag/timeScope').VaultScopeReason
+  scopeAt?: number
+}
+
+/** Zeitbezug einer Vault-Antwort („diese Woche“) — an Antwort und Meldungen gleich. */
+export interface VaultRagTimeFields {
+  timeScope?: import('./rag/timeScope').VaultTimeScopeInfo
+  /** Index nach älteren Regeln gebaut: ein Zeitraum in der Frage wurde nicht ausgewertet. */
+  policyOutdated?: boolean
 }
 
 export interface VaultRagQueryResponse {
@@ -141,9 +151,9 @@ export type VaultLocateSourceResult =
 
 /** Abschluss-Ereignis einer Vault-Antwort (jedes Ereignis trägt die requestId). */
 export type VaultRagAnswerDone =
-  | { requestId: string; kind: 'answer'; answer: string; hits: VaultRagHitDto[]; report: import('./rag/citations').CitationReport; excludeMismatch: boolean; model: string }
-  | { requestId: string; kind: 'not-found'; bestScore: number | null; excludeMismatch: boolean; model: string }
-  | { requestId: string; kind: 'no-fresh-source'; staleFiles: string[]; excludeMismatch: boolean; model: string }
+  | { requestId: string; kind: 'answer'; answer: string; hits: VaultRagHitDto[]; report: import('./rag/citations').CitationReport; excludeMismatch: boolean; model: string; changeNote?: boolean } & VaultRagTimeFields
+  | { requestId: string; kind: 'not-found'; bestScore: number | null; excludeMismatch: boolean; model: string; reason?: 'needs-topic' } & VaultRagTimeFields
+  | { requestId: string; kind: 'no-fresh-source'; staleFiles: string[]; excludeMismatch: boolean; model: string } & VaultRagTimeFields
   | { requestId: string; kind: 'cancelled' }
   | { requestId: string; kind: 'error'; error: string }
 
@@ -1199,7 +1209,7 @@ export interface ElectronAPI {
   vaultRagBuildControl: (vaultPath: string, action: 'pause' | 'resume' | 'cancel') => Promise<{ success: boolean; error?: string }>;
   vaultRagQuery: (vaultPath: string, query: string, filters: VaultQueryFiltersDto | undefined, opts: { topK?: number; minScore?: number; perFileCap?: number } | undefined, requestId: string) => Promise<VaultRagQueryResponse>;
   onVaultRagProgress: (callback: (progress: VaultBuildProgressDto) => void) => () => void;
-  vaultRagAnswer: (vaultPath: string, query: string, requestId: string, language?: 'de' | 'en') => Promise<{ success: boolean; requestId?: string; kind?: string; error?: string }>;
+  vaultRagAnswer: (vaultPath: string, query: string, requestId: string, language?: 'de' | 'en', options?: { ignoreTimeScope?: boolean }) => Promise<{ success: boolean; requestId?: string; kind?: string; error?: string }>;
   vaultRagAnswerCancel: (requestId: string) => Promise<{ success: boolean }>;
   vaultRagLocateSource: (vaultPath: string, ref: { fileRel: string; sourceHash: string; chunkHash: string; sourceStart: number; sourceEnd: number; startLine: number }) => Promise<{ success: boolean; result?: VaultLocateSourceResult; error?: string }>;
   onVaultRagAnswerChunk: (callback: (payload: { requestId: string; chunk: string }) => void) => () => void;

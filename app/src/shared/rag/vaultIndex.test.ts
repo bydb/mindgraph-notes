@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { INDEX_POLICY_VERSION } from './indexPolicy'
-import { embeddingsCompatible, encodeVaultIndex, decodeVaultIndex, VaultIndexFormatError, VAULT_INDEX_HEADER_SIZE, crc32, identityString, identitiesEqual, excludeKeyFor, isIndexable, matchesFilters, modelSlug, cosineRow, vectorNorm, type VaultIndexContainer, type VaultIndexMeta, type VaultFileMeta } from './vaultIndex'
+import { timeScopeMatch, embeddingsCompatible, encodeVaultIndex, decodeVaultIndex, VaultIndexFormatError, VAULT_INDEX_HEADER_SIZE, crc32, identityString, identitiesEqual, excludeKeyFor, isIndexable, matchesFilters, modelSlug, cosineRow, vectorNorm, type VaultIndexContainer, type VaultIndexMeta, type VaultFileMeta } from './vaultIndex'
 
 function sampleMeta(chunkCount = 3, dim = 4): VaultIndexMeta {
   const files: Record<string, VaultFileMeta> = {
@@ -225,5 +225,40 @@ describe('Agent-Skills-Ordner', () => {
     expect(isIndexable('Skills/briefkopf/beispiele/einladung.md', [])).toBe(false)
     expect(isIndexable('Skills/arbeitsblatt/SKILL.md', [])).toBe(false)
     expect(isIndexable('300 - Ressourcen/Skills/Lernen.md', [])).toBe(true)
+  })
+})
+
+describe('matchesFilters — Zeitraum einer Frage (notizen-chat-zeitbezug.md)', () => {
+  const meta = (dateValue: number | null, dateSource: VaultFileMeta['dateSource']): VaultFileMeta => ({ sourceHash: 'h', mtime: 0, size: 0, kind: null, dateValue, dateSource })
+  const scope = (touched: Array<[string, number]> = []) => ({ timeScope: { from: 1000, to: 2000, touched: new Map(touched) } })
+
+  it('eigenes Notizdatum im Zeitraum passt, Grenzen inklusiv', () => {
+    expect(matchesFilters('a.md', meta(1000, 'frontmatter'), scope())).toBe(true)
+    expect(matchesFilters('a.md', meta(2000, 'filename'), scope())).toBe(true)
+    expect(matchesFilters('a.md', meta(999, 'frontmatter'), scope())).toBe(false)
+    expect(matchesFilters('a.md', meta(2001, 'filename'), scope())).toBe(false)
+  })
+  it('die mtime zählt nie — Sync und Reparaturen ändern sie ohne Arbeit an der Notiz (agy F02)', () => {
+    expect(matchesFilters('a.md', meta(1500, 'mtime'), scope())).toBe(false)
+    expect(matchesFilters('a.md', meta(null, 'mtime'), scope())).toBe(false)
+  })
+  it('im Tagesprotokoll berührt passt auch ohne eigenes Datum und mit altem Datum', () => {
+    expect(matchesFilters('a.md', meta(1500, 'mtime'), scope([['a.md', 1700]]))).toBe(true)
+    expect(matchesFilters('Ordner/a.md', meta(5, 'filename'), scope([['Ordner/a.md', 1700]]))).toBe(true)
+    expect(matchesFilters('b.md', meta(5, 'filename'), scope([['a.md', 1700]]))).toBe(false)
+  })
+  it('Pfadvergleich in der Vergleichsform: Emoji mit und ohne Variantenselektor, NFC/NFD', () => {
+    const touched: Array<[string, number]> = [['400 - 🏛 Archiv/Über.md', 1700]]
+    expect(matchesFilters('400 - 🏛️ Archiv/Über.md', meta(null, 'mtime'), scope(touched))).toBe(true)
+  })
+  it('Grund und Zeitpunkt: Bearbeitung gewinnt vor dem Notizdatum', () => {
+    const s = scope([['a.md', 1700]]).timeScope
+    expect(timeScopeMatch('a.md', meta(1200, 'frontmatter'), s)).toEqual({ reason: 'edited', at: 1700 })
+    expect(timeScopeMatch('b.md', meta(1200, 'frontmatter'), s)).toEqual({ reason: 'note-date', at: 1200 })
+    expect(timeScopeMatch('c.md', meta(1200, 'mtime'), s)).toBeNull()
+  })
+  it('verbindet sich mit den übrigen Filtern (UND)', () => {
+    const f = { ...scope([['x/a.md', 1700]]), folders: ['y'] }
+    expect(matchesFilters('x/a.md', meta(null, 'mtime'), f)).toBe(false)
   })
 })

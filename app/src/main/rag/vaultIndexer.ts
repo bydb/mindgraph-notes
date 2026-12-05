@@ -40,6 +40,7 @@ import { ollamaForegroundCount, onOllamaActivityChange, waitForOllamaIdle } from
 import {
   loadCheckpoint,
   loadSegment,
+  listVaultIndexFiles,
   loadVaultIndexFile,
   readCanonicalFile,
   removeOtherVaultIndexes,
@@ -184,6 +185,19 @@ export async function estimateVault(
 interface PreparedChunk {
   meta: VaultChunkMeta
   embedInput: string
+}
+
+/** Metadaten einer Datei aus ihrem gelesenen Inhalt — eine Stelle für neu eingebettete und übernommene Dateien. */
+function fileMetaFor(rel: string, file: { canonical: string; sourceHash: string; mtime: number; size: number }): VaultFileMeta {
+  const date = resolveNoteDate(rel, file.canonical, file.mtime)
+  return {
+    sourceHash: file.sourceHash,
+    mtime: file.mtime,
+    size: file.size,
+    kind: getNoteKindStrict(rel, file.canonical),
+    dateValue: date.dateValue,
+    dateSource: date.dateSource
+  }
 }
 
 type Decision =
@@ -409,12 +423,34 @@ export class VaultIndexJob {
       if (existing && !embeddingsCompatible(existing.meta.identity, identity)) existing = null
       if (!existing) existing = await loadVaultIndexFile(indexFile)
       if (existing && !embeddingsCompatible(existing.meta.identity, identity)) existing = null
+      // Nach einer Regeländerung (Policy, Ausschlussliste) heißt die Zieldatei anders als der
+      // vorhandene Index. Reicht der Manager ihn nicht herein — nach einem App-Start ist noch
+      // nichts geladen, und der Watcher-Nachlauf oder ein direkter Build startet dann ohne ihn —,
+      // wird er hier gesucht. Sonst bettete ein einziger gespeicherter Tippfehler nach dem Update
+      // den ganzen Vault neu ein, statt die Vektoren zu übernehmen (agy F21).
+      if (!existing) {
+        const others = (await listVaultIndexFiles(ragDir, assertSafePath))
+          .filter((f) => path.resolve(f.file) !== path.resolve(indexFile))
+          .sort((a, b) => b.mtime - a.mtime)
+        for (const other of others) {
+          const candidate = await loadVaultIndexFile(other.file)
+          if (candidate && embeddingsCompatible(candidate.meta.identity, identity)) {
+            existing = candidate
+            break
+          }
+        }
+      }
       // Policy-Migration (Codex F42): Wurde der Altindex nach anderen Regeln gebaut, darf der
       // inkrementelle Schnellpfad keine Datei ungelesen übernehmen — sonst bliebe eine schon
       // indexierte Brain-Notiz Quelle. Embeddings werden trotzdem wiederverwendet.
       const policyChanged = !!existing && (existing.meta.identity.policyVersion ?? 1) !== identity.policyVersion
       const rescanAll = this.opts.rescanAll || policyChanged
       const existingRows = new Map<string, number[]>()
+      // Metadaten gelesener, inhaltlich unveränderter Dateien (agy F13): Die Vektoren werden
+      // übernommen, Datum und Kategorie aber aus dem gelesenen Inhalt neu berechnet. Ohne das
+      // kopierte ein Neuaufbau nach einer geänderten Datumsregel das alte Datum in den neuen Index,
+      // während `verifyHits` an der Platte schon nach der neuen Regel urteilt.
+      const refreshedMeta = new Map<string, VaultFileMeta>()
       if (existing) {
         existing.meta.chunks.forEach((c, i) => {
           const arr = existingRows.get(c.fileRel) ?? []
@@ -489,6 +525,7 @@ export class VaultIndexJob {
           const prevMeta = existing?.meta.files[f.rel]
           if (prevMeta && prevMeta.sourceHash === file.sourceHash && existingRows.has(f.rel)) {
             decisions.set(f.rel, { kind: 'existing' })
+            refreshedMeta.set(f.rel, fileMetaFor(f.rel, file))
             this.progress.chunksReused += existingRows.get(f.rel)!.length
             continue
           }
@@ -499,15 +536,7 @@ export class VaultIndexJob {
             continue
           }
           const chunks = this.prepareChunks(f.rel, file.canonical)
-          const date = resolveNoteDate(f.rel, file.canonical, file.mtime)
-          packetFiles[f.rel] = {
-            sourceHash: file.sourceHash,
-            mtime: file.mtime,
-            size: file.size,
-            kind: getNoteKindStrict(f.rel, file.canonical),
-            dateValue: date.dateValue,
-            dateSource: date.dateSource
-          }
+          packetFiles[f.rel] = fileMetaFor(f.rel, file)
           toEmbed.push(...chunks)
           await yieldToLoop()
         }
@@ -573,7 +602,7 @@ export class VaultIndexJob {
         const d = decisions.get(f.rel)
         if (!d) continue
         if (d.kind === 'existing' && existing) {
-          metaFiles[f.rel] = existing.meta.files[f.rel]
+          metaFiles[f.rel] = refreshedMeta.get(f.rel) ?? existing.meta.files[f.rel]
           pushRows(existing, existingRows.get(f.rel) ?? [])
         } else if (d.kind === 'staged' || d.kind === 'embedded') {
           const seg = segments.get(d.segment)

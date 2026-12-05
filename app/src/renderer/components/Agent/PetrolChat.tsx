@@ -40,7 +40,7 @@ import { isQueryTooLong, isWebResearchConfigComplete, normalizeQuery, WEB_QUERY_
 import { applyPreviousTopic, asksForDeeperSearch, asksForMorePages, offerPreviousTopic, previousWebQuestion } from '../../../shared/webChatDeep'
 import { followUpQuery, isAcknowledgement, lastSentWebQuery, looksConversational, offerSearchWords, withWebFootnotes, WEB_CHAT_QUERY_SOFT_MAX, type WebChatProvenance } from '../../../shared/webChat'
 import { carriesNoteContent, webTopicQuestions } from '../../utils/chatHistory'
-import { VaultAnswer, VaultRouteLine } from './PetrolVaultAnswer'
+import { VaultAnswer, VaultRouteLine, VaultTimeNotes } from './PetrolVaultAnswer'
 import { WebAnswerText, WebBrowserOnlyLinks, WebCheck, WebDeepLine, WebMarkLegend, WebProvenanceLine, WebSkippedLine, WebSourceList, WebSourcesFold, WebUnfetchedHits, webFlagLabel } from './PetrolWebAnswer'
 import { chatModelsOnly } from '../../../shared/chatModels'
 import { CHAT_IMAGE_MAX_PER_MESSAGE, type ChatImage } from '../../../shared/chatImages'
@@ -542,6 +542,19 @@ export function PetrolChat({ tabId, onSwitchToTask }: Props) {
     if (keepDraft) chat().setDraft(tabId, keepDraft)
   }
 
+  // „Ohne Zeitraum suchen“: dieselbe Frage noch einmal an die Notizen, der Zeitraum in der Frage
+  // wird nicht ausgewertet. Ein neuer Wechsel — die erste Antwort bleibt stehen.
+  const canSearchVault = vaultOn && !vaultBlock
+  const searchWithoutScope = (question: string) => {
+    if (busy || busyElsewhere || !hasModel || ocrRun || !question.trim() || !canSearchVault) return
+    if (useUIStore.getState().petrolVaultFollowUpSaving) return
+    const keepDraft = draft
+    stickToBottom.current = true
+    setVaultHint(null)
+    void chat().send(tabId, question, { ...sendOpts(), vault: true, vaultPath, ignoreTimeScope: true })
+    if (keepDraft) chat().setDraft(tabId, keepDraft)
+  }
+
   const applyChip = (text: string) => {
     chat().setDraft(tabId, text)
     requestAnimationFrame(() => {
@@ -862,6 +875,17 @@ export function PetrolChat({ tabId, onSwitchToTask }: Props) {
                       {turn.answer?.vault?.query && turn.answer.vault.query !== turn.question.content.trim() && (
                         <span className="petrol-turn-webq">{t('petrolChat.vaultQueryLabel')}: {turn.answer.vault.query}</span>
                       )}
+                      {/* Zeitraum, den die App aus der Frage gelesen hat — mit Datum, damit ein Irrtum sichtbar ist. */}
+                      {turn.answer?.vault?.timeScope && (
+                        <span className="petrol-turn-webq petrol-vault-scope">
+                          {t('petrolChat.vaultScopeLabel', { range: turn.answer.vault.timeScope.label })}
+                          {canSearchVault && turn.answer.vault.kind === 'answer' && (
+                            <button type="button" className="petrol-vault-scope-off" title={t('petrolChat.vaultScopeOffTitle')} onClick={() => searchWithoutScope(turn.question!.content)} disabled={busy || busyElsewhere || !hasModel}>
+                              {t('petrolChat.vaultScopeOff')}
+                            </button>
+                          )}
+                        </span>
+                      )}
                       {!!turn.question.webSentQueries?.length && (
                         <span className="petrol-turn-webq">{t('petrolChat.webDeepSentUntilStop', { queries: turn.question.webSentQueries.map(q => `„${q}“`).join(', ') })}</span>
                       )}
@@ -930,12 +954,21 @@ export function PetrolChat({ tabId, onSwitchToTask }: Props) {
                   // gefragt — und keine stille Antwort aus Modellwissen (Codex F08).
                   <div className="petrol-web-block petrol-vault-notice">
                     <div className="petrol-turn-a petrol-web-appnote">
-                      {turn.answer.vault.kind === 'not-found' ? t('petrolChat.vaultNotFound')
+                      {turn.answer.vault.kind === 'not-found'
+                        ? (turn.answer.vault.reason === 'needs-topic' && turn.answer.vault.timeScope ? t('petrolChat.vaultNeedsTopic', { range: turn.answer.vault.timeScope.label })
+                          : turn.answer.vault.timeScope ? t('petrolChat.vaultNotFoundScope', { range: turn.answer.vault.timeScope.label })
+                            : t('petrolChat.vaultNotFound'))
                         : turn.answer.vault.kind === 'no-fresh-source' ? t('petrolChat.vaultNoFresh', { n: turn.answer.vault.staleFiles ?? 0 })
                         : t('petrolChat.vaultUnavailable', { error: turn.answer.vault.error ?? '' })}
                     </div>
                     <div className="petrol-turn-actions">
-                      {turn.answer.vault.kind === 'not-found' && turn.question && (
+                      {/* Mit Zeitraum zuerst der naheliegende Ausweg: dieselbe Frage ohne Zeitraum. */}
+                      {turn.answer.vault.kind === 'not-found' && turn.answer.vault.timeScope && turn.answer.vault.reason !== 'needs-topic' && turn.question && canSearchVault && (
+                        <button type="button" className="agent-card-btn" title={t('petrolChat.vaultScopeOffTitle')} onClick={() => searchWithoutScope(turn.question!.content)} disabled={busy || busyElsewhere || !hasModel}>
+                          {t('petrolChat.vaultScopeOff')}
+                        </button>
+                      )}
+                      {turn.answer.vault.kind === 'not-found' && turn.answer.vault.reason !== 'needs-topic' && turn.question && (
                         <button type="button" className="agent-card-btn" title={t('petrolChat.vaultAnswerWithoutTitle')} onClick={() => answerWithoutNotes(turn.question!.content)} disabled={busy || busyElsewhere || !hasModel}>
                           {t('petrolChat.vaultAnswerWithout')}
                         </button>
@@ -945,6 +978,7 @@ export function PetrolChat({ tabId, onSwitchToTask }: Props) {
                       )}
                     </div>
                     {turn.answer.vault.excludeMismatch && <div className="petrol-web-muted">{t('petrolChat.vaultExcludeMismatch')}</div>}
+                    {turn.answer.vault.kind !== 'unavailable' && <VaultTimeNotes vault={turn.answer.vault} />}
                     {/* Auch ohne Antwort: bei „nichts gefunden“ ging nichts an ein Modell — die Zeile sagt, wohin es gegangen WÄRE, nur bei einer Antwort. */}
                     {turn.answer.vault.kind === 'unavailable' && turn.answer.vault.route === 'cloud' && <VaultRouteLine vault={turn.answer.vault} />}
                   </div>

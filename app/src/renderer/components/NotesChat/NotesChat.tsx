@@ -12,7 +12,8 @@ import { cloudRoutesForFeature, cloudProviderForSentinel, type CloudProviderId }
 import { isCloudModel } from '../../../shared/modelCompatibility'
 import type { AgentRoute } from '../../../shared/agentRoute'
 import { setAiProvenanceInContent, todayIsoDate } from '../../../shared/aiProvenance'
-import type { NoteAgentAttachment, VaultRagHitDto } from '../../../shared/types'
+import type { NoteAgentAttachment, VaultRagHitDto, VaultRagTimeFields } from '../../../shared/types'
+import { formatScopeDay } from '../../../shared/rag/timeScope'
 import { replaceCitationRefs, supportingSources, type CitationReport, type SentenceCheck } from '../../../shared/rag/citations'
 import { citationMarkdownPlugin, markCitationRefs, type CitationEnv } from '../../utils/citationMarkdown'
 import { createSourceOpener, findNoteByVaultPath, type SourceJumpDeps } from '../../utils/sourceJump'
@@ -73,6 +74,8 @@ interface ChatMessage {
   origin?: 'vault-rag'
   vaultPath?: string
   citations?: VaultCitations
+  /** Zeitbezug der Frage („diese Woche“): Zeitraum, Grenzen des Tagesprotokolls, Hinweise der App. */
+  vaultTime?: VaultRagTimeFields & { changeNote?: boolean; reason?: 'needs-topic'; notFound?: boolean }
 }
 
 interface OllamaModel {
@@ -396,6 +399,52 @@ export const NotesChat: React.FC<NotesChatProps> = ({ onClose, modeRequest }) =>
     return linkifyWikilinks(sanitizeHtml(md.render(markCitationRefs(msg.content, report), env)), resolveNoteId)
   }
 
+  // „Ohne Zeitraum suchen“: dieselbe Frage noch einmal an den Vault, der Zeitraum in der Frage
+  // wird nicht ausgewertet. Ein neuer Wechsel — die erste Antwort bleibt stehen.
+  const searchVaultWithoutScope = (question: string) => {
+    if (isStreaming || !vaultPath || !question.trim()) return
+    setMessages(prev => [...prev, { role: 'user', content: question, origin: 'vault-rag', vaultPath }])
+    setIsStreaming(true)
+    setStreamingContent('')
+    vaultDepsRef.current = { vaultPath, userMessage: question, lang }
+    vaultRequesterRef.current?.start(vaultPath, question, lang, { ignoreTimeScope: true })
+  }
+
+  /** Zeitraum-Zeile und feste Hinweise der App zu einer Frage mit Zeitbezug. */
+  const renderVaultTime = (msg: ChatMessage) => {
+    const v = msg.vaultTime
+    if (!v) return null
+    const scope = v.timeScope
+    // Klickbar nur im selben Vault und im Vault-Modus; in einem alten Verlauf ist die Zeile Anzeige.
+    const canRetry = !!scope && v.reason !== 'needs-topic' && msg.vaultPath === vaultPath && contextMode === 'vault' && !!msg.question
+    return (
+      <div className="nc-vault-time">
+        {scope && (
+          <div className="nc-vault-scope">
+            {t('petrolChat.vaultScopeLabel', { range: scope.label })}
+            {canRetry && (
+              <button type="button" className="nc-vault-scope-off" title={t('petrolChat.vaultScopeOffTitle')} onClick={() => searchVaultWithoutScope(msg.question!)} disabled={isStreaming}>
+                {t('petrolChat.vaultScopeOff')}
+              </button>
+            )}
+          </div>
+        )}
+        {v.policyOutdated && <div className="nc-vault-legend">{t('petrolChat.vaultPolicyOutdated')}</div>}
+        {v.changeNote && <div className="nc-vault-legend">{t('petrolChat.vaultChangeNote')}</div>}
+        {scope && (
+          <div className="nc-vault-legend">
+            {scope.dayLog !== 'ok' ? t('petrolChat.vaultScopeNoLog')
+              : [
+                  t('petrolChat.vaultScopeBasis'),
+                  scope.loggedSince !== undefined ? t('petrolChat.vaultScopeSince', { date: formatScopeDay(scope.loggedSince, lang) }) : '',
+                  scope.gaps ? t('petrolChat.vaultScopeGaps') : ''
+                ].filter(Boolean).join(' ')}
+          </div>
+        )}
+      </div>
+    )
+  }
+
   const renderVaultFooter = (msg: ChatMessage) => {
     const c = msg.citations
     if (!c) return null
@@ -423,6 +472,7 @@ export const NotesChat: React.FC<NotesChatProps> = ({ onClose, modeRequest }) =>
           <span className="nc-source-meta">
             {h.heading ? ` › ${h.heading}` : ''} · {lang === 'de' ? 'Zeile' : 'line'} {h.startLine}
             {h.fresh === 'relocated' ? ` · ${t('notesChat.vaultRelocated')}` : ''}
+            {h.scopeReason && h.scopeAt !== undefined ? ` · ${t(h.scopeReason === 'edited' ? 'petrolChat.vaultSrcEdited' : 'petrolChat.vaultSrcDated', { date: formatScopeDay(h.scopeAt, lang) })}` : ''}
           </span>
         </li>
       )
@@ -548,20 +598,29 @@ export const NotesChat: React.FC<NotesChatProps> = ({ onClose, modeRequest }) =>
     vaultRequesterRef.current = createVaultRequester({
       subscribeChunk: (cb) => window.electronAPI.onVaultRagAnswerChunk(cb),
       subscribeDone: (cb) => window.electronAPI.onVaultRagAnswerDone(cb),
-      answer: (v, q, id, language) => window.electronAPI.vaultRagAnswer(v, q, id, language),
+      answer: (v, q, id, language, options) => window.electronAPI.vaultRagAnswer(v, q, id, language, options),
       cancelRemote: (id) => { void window.electronAPI.vaultRagAnswerCancel(id) },
       onChunk: (chunk) => setStreamingContent(prev => prev + chunk),
       onDone: (payload) => {
         const d = vaultDepsRef.current
         switch (payload.kind) {
           case 'answer':
-            finish(payload.answer, { model: payload.model, citations: { hits: payload.hits, report: payload.report, excludeMismatch: payload.excludeMismatch } })
+            finish(payload.answer, {
+              model: payload.model,
+              citations: { hits: payload.hits, report: payload.report, excludeMismatch: payload.excludeMismatch },
+              ...(payload.timeScope || payload.policyOutdated ? { vaultTime: { timeScope: payload.timeScope, policyOutdated: payload.policyOutdated, changeNote: payload.changeNote } } : {})
+            })
             break
           case 'not-found':
-            finish(t('notesChat.vaultNotFound'), { model: payload.model })
+            finish(
+              payload.reason === 'needs-topic' && payload.timeScope ? t('petrolChat.vaultNeedsTopic', { range: payload.timeScope.label })
+                : payload.timeScope ? t('notesChat.vaultNotFoundScope', { range: payload.timeScope.label })
+                  : t('notesChat.vaultNotFound'),
+              { model: payload.model, ...(payload.timeScope || payload.policyOutdated ? { vaultTime: { timeScope: payload.timeScope, policyOutdated: payload.policyOutdated, reason: payload.reason, notFound: true } } : {}) }
+            )
             break
           case 'no-fresh-source':
-            finish(t('notesChat.vaultNoFreshSource'), { model: payload.model })
+            finish(t('notesChat.vaultNoFreshSource'), { model: payload.model, ...(payload.timeScope || payload.policyOutdated ? { vaultTime: { timeScope: payload.timeScope, policyOutdated: payload.policyOutdated } } : {}) })
             break
           case 'cancelled':
             finish(t('notesChat.vaultCancelled'))
@@ -1330,6 +1389,7 @@ export const NotesChat: React.FC<NotesChatProps> = ({ onClose, modeRequest }) =>
                       className="notes-chat-message-content markdown-content"
                       dangerouslySetInnerHTML={{ __html: renderMessageHtml(msg) }}
                     />
+                    {msg.vaultTime && renderVaultTime(msg)}
                     {msg.citations && renderVaultFooter(msg)}
                     {msg.role === 'assistant' && (
                       <div className="notes-chat-msg-actions">

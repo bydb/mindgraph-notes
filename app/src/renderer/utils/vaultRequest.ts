@@ -8,10 +8,15 @@
 
 import type { VaultRagAnswerDone } from '../../shared/types'
 
+export interface VaultRequestOptions {
+  /** Knopf „Ohne Zeitraum suchen“: ein Zeitraum in der Frage wird nicht ausgewertet. */
+  ignoreTimeScope?: boolean
+}
+
 export interface VaultRequestDeps {
   subscribeChunk: (cb: (payload: { requestId: string; chunk: string }) => void) => () => void
   subscribeDone: (cb: (payload: VaultRagAnswerDone) => void) => () => void
-  answer: (vaultPath: string, question: string, requestId: string, language: 'de' | 'en') => Promise<{ success: boolean; error?: string }>
+  answer: (vaultPath: string, question: string, requestId: string, language: 'de' | 'en', options?: VaultRequestOptions) => Promise<{ success: boolean; error?: string }>
   cancelRemote: (requestId: string) => void
   /** Ein Antwort-Stück anhängen. */
   onChunk: (chunk: string) => void
@@ -25,7 +30,7 @@ export interface VaultRequestDeps {
 }
 
 export interface VaultRequester {
-  start: (vaultPath: string, question: string, language: 'de' | 'en') => string
+  start: (vaultPath: string, question: string, language: 'de' | 'en', options?: VaultRequestOptions) => string
   /** Bricht die aktive Anfrage ab (Listener ab, Main informiert, Zustand zurückgesetzt). */
   cancel: () => void
   activeId: () => string | null
@@ -53,7 +58,7 @@ export function createVaultRequester(deps: VaultRequestDeps): VaultRequester {
         deps.onReset()
       }
     },
-    start: (vaultPath, question, language) => {
+    start: (vaultPath, question, language, options) => {
       // Eine neue Anfrage löst eine noch laufende ab.
       if (active) {
         const old = active
@@ -73,7 +78,7 @@ export function createVaultRequester(deps: VaultRequestDeps): VaultRequester {
         deps.onDone(payload)
       })
       unsubscribe = [offChunk, offDone]
-      deps.answer(vaultPath, question, requestId, language).then(
+      deps.answer(vaultPath, question, requestId, language, options).then(
         (res) => {
           if (active !== requestId) return // abgebrochen oder abgelöst: verspätete Rückgabe ignorieren
           if (!res.success && res.error) {

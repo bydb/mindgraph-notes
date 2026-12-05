@@ -9,7 +9,7 @@ import type { VaultAnswerMessages } from '../rag/vaultAnswerCore'
 const hit = (over: Partial<VaultHit> = {}): VaultHit => ({
   fileRel: 'Projekte/Beispiel.md', chunkIndex: 0, heading: 'Stand', text: 'Die Lieferung kommt am 12. März.', score: 0.7,
   sourceStart: 0, sourceEnd: 30, startLine: 4, sourceHash: 'a'.repeat(64), chunkHash: 'b'.repeat(64),
-  fresh: 'fresh', kind: null, dateValue: null, ...over
+  fresh: 'fresh', kind: null, dateValue: null, dateSource: 'mtime' as const, ...over
 } as VaultHit)
 
 const found = (hits: VaultHit[] = [hit()]): VaultQueryResult & { excludeMismatch: boolean } => ({
@@ -360,5 +360,157 @@ describe('sendVaultToCloud: Schlüssel → Freigabe → Versand (Codex F14)', ()
     let sent = 0
     await expect(sendVaultToCloud({ resolveKey: async () => 'K', allowed: async () => true, aborted: () => true, send: async () => { sent++; return 'x' } })).rejects.toThrow('Abgebrochen.')
     expect(sent).toBe(0)
+  })
+})
+
+describe('Zeitbezug (notizen-chat-zeitbezug.md, Rev. 3)', () => {
+  const NOW = new Date(2026, 11, 5, 10, 30).getTime()
+  const scopeInfo = { from: 1000, to: 2000, label: '30.11.–05.12.2026', dayLog: 'ok' as const }
+  const filters = { timeScope: { from: 1000, to: 2000, touched: new Map([['Projekte/Beispiel.md', 1700]]) } }
+  let seenFilters: unknown[]
+  let timeCalls: Array<{ question: string; ignore: boolean }>
+  const withTime = (over: Partial<import('../rag/vaultTimeFilter').VaultQuestionTime> = {}) => {
+    seenFilters = []; timeCalls = []
+    deps.query = async (_v, q, _s, f) => { queries.push(q); seenFilters.push(f); return found() }
+    deps.questionTime = async (_v, question, _l, ignore) => {
+      timeCalls.push({ question, ignore })
+      return { info: scopeInfo, filters, searchText: 'Welche Fortbildungen gab es?', needsTopic: false, now: NOW, policyOutdated: false, ...over }
+    }
+  }
+  const Q = 'Welche Fortbildungen gab es diese Woche?'
+
+  it('sucht gefiltert und ohne die Zeitwendung, fragt das Modell mit der getippten Frage', async () => {
+    withTime()
+    const r = await run({ ...INPUT, question: Q })
+    expect(queries).toEqual(['Welche Fortbildungen gab es?'])
+    expect(seenFilters).toEqual([filters])
+    expect(streamed[0].messages[1].content).toBe(Q)
+    expect(streamed[0].messages[0].content).toContain('Heute ist Samstag, 05.12.2026.')
+    expect(r.result).toMatchObject({ kind: 'answer', timeScope: scopeInfo })
+    expect(r.result!.sources[0]).toMatchObject({ scopeReason: 'edited', scopeAt: 1700 })
+    expect(r.result).not.toHaveProperty('changeNote')
+  })
+
+  it('ohne erkannten Zeitraum: kein Filter, die Frage unverändert, kein Datum im Prompt', async () => {
+    withTime({ info: null, filters: undefined, searchText: INPUT.question })
+    const r = await run()
+    expect(queries).toEqual([INPUT.question])
+    expect(seenFilters).toEqual([undefined])
+    expect(streamed[0].messages[0].content).not.toContain('Heute ist')
+    expect(r.result).not.toHaveProperty('timeScope')
+    expect(r.result!.sources[0]).not.toHaveProperty('scopeReason')
+  })
+
+  it('„Ohne Zeitraum suchen“ reicht den Wunsch an die Zeitauflösung durch', async () => {
+    withTime({ info: null, filters: undefined, searchText: Q })
+    await run({ ...INPUT, question: Q, ignoreTimeScope: true })
+    expect(timeCalls).toEqual([{ question: Q, ignore: true }])
+    expect(queries).toEqual([Q])
+  })
+
+  it('Zeitraum ohne Thema: keine Suche, kein Modell, eigener Grund', async () => {
+    withTime({ searchText: 'Was war?', needsTopic: true })
+    const r = await run({ ...INPUT, question: 'Was war diese Woche?' })
+    expect(r.result).toMatchObject({ kind: 'not-found', reason: 'needs-topic', timeScope: scopeInfo })
+    expect(queries).toEqual([])
+    expect(streamed).toHaveLength(0)
+  })
+
+  it('nichts im Zeitraum: „nichts gefunden“ trägt den Zeitraum', async () => {
+    withTime()
+    deps.query = async (_v, q) => { queries.push(q); return { ...found([]), belowFloor: true, bestScore: null } }
+    const r = await run({ ...INPUT, question: Q })
+    expect(r.result).toMatchObject({ kind: 'not-found', timeScope: scopeInfo })
+    expect(r.result).not.toHaveProperty('reason')
+    expect(streamed).toHaveLength(0)
+  })
+
+  it('veralteter Index: Hinweis am Ergebnis, kein Zeitraum', async () => {
+    withTime({ info: null, filters: undefined, searchText: Q, policyOutdated: true })
+    const r = await run({ ...INPUT, question: Q })
+    expect(r.result).toMatchObject({ kind: 'answer', policyOutdated: true })
+    expect(r.result).not.toHaveProperty('timeScope')
+    expect(queries).toEqual([Q])
+  })
+
+  it('fragt die Frage nach Änderungen und liegt eine Quelle wegen Bearbeitung im Zeitraum, sagt die App das dazu', async () => {
+    withTime({ searchText: 'Welche Fortbildungen habe ich geändert?' })
+    const r = await run({ ...INPUT, question: 'Welche Fortbildungen habe ich diese Woche geändert?' })
+    expect(r.result).toMatchObject({ kind: 'answer', changeNote: true })
+  })
+
+  it('scheitert die Zeitauflösung, läuft die Frage ohne Zeitraum', async () => {
+    withTime()
+    deps.questionTime = async () => { throw new Error('Protokoll weg') }
+    const r = await run({ ...INPUT, question: Q })
+    expect(r.result?.kind).toBe('answer')
+    expect(queries).toEqual([Q])
+    expect(seenFilters).toEqual([undefined])
+  })
+
+  describe('Folgefragen erben keinen Zeitraum (Rev. 3 Punkt 3)', () => {
+    const HISTORY = [{ question: 'Welche Fortbildungen gab es letzte Woche?' }]
+    const rewriteTo = (text: string) => {
+      let n = 0
+      deps.stream = async (route, messages) => { streamed.push({ route, messages }); return ++n === 1 ? text : 'Antwort [1].' }
+    }
+
+    it('nur die getippte Frage wird auf einen Zeitraum geprüft; ohne Zeitraum dort bleibt die Umschreibung ungekürzt und ungefiltert', async () => {
+      withTime({ info: null, filters: undefined, searchText: 'Und wer hat sie geleitet?' })
+      deps.query = async (_v, q, _s, f) => { queries.push(q); seenFilters.push(f); return q === 'Und wer hat sie geleitet?' ? { ...found([]), belowFloor: true, bestScore: 0.3 } : found() }
+      rewriteTo('Wer hat die Fortbildungen letzte Woche geleitet?')
+      const r = await run({ ...INPUT, question: 'Und wer hat sie geleitet?', history: HISTORY })
+      expect(timeCalls).toEqual([{ question: 'Und wer hat sie geleitet?', ignore: false }])
+      expect(queries).toEqual(['Und wer hat sie geleitet?', 'Wer hat die Fortbildungen letzte Woche geleitet?'])
+      expect(seenFilters).toEqual([undefined, undefined])
+      expect(r.result).not.toHaveProperty('timeScope')
+    })
+
+    it('hat die getippte Frage einen Zeitraum, gilt er für beide Suchläufe der Probe', async () => {
+      withTime({ searchText: 'Und wer hat sie geleitet?' })
+      deps.query = async (_v, q, _s, f) => { queries.push(q); seenFilters.push(f); return q === 'Und wer hat sie geleitet?' ? { ...found([]), belowFloor: true, bestScore: 0.3 } : found() }
+      rewriteTo('Wer hat die Fortbildungen diese Woche geleitet?')
+      const r = await run({ ...INPUT, question: 'Und wer hat sie diese Woche geleitet?', history: HISTORY })
+      // Auch in der Umschreibung fällt die Zeitwendung aus dem Suchtext.
+      expect(queries).toEqual(['Und wer hat sie geleitet?', 'Wer hat die Fortbildungen geleitet?'])
+      expect(seenFilters).toEqual([filters, filters])
+      expect(r.result).toMatchObject({ kind: 'answer', timeScope: scopeInfo, query: 'Wer hat die Fortbildungen diese Woche geleitet?' })
+    })
+
+    it('getippte Frage ohne Thema, aber mit Umschreibung: keine Probe, es gilt die Umschreibung', async () => {
+      withTime({ searchText: 'Und?', needsTopic: true })
+      rewriteTo('Welche Fortbildungen gab es diese Woche?')
+      const r = await run({ ...INPUT, question: 'Und diese Woche?', history: HISTORY })
+      expect(queries).toEqual(['Welche Fortbildungen gab es?'])
+      expect(r.result).toMatchObject({ kind: 'answer', timeScope: scopeInfo })
+    })
+  })
+})
+
+describe('Zeitbezug und Umschreibung ohne Thema (agy F30)', () => {
+  const NOW = new Date(2026, 11, 5, 10, 30).getTime()
+  const scopeInfo = { from: 1000, to: 2000, label: '30.11.–05.12.2026', dayLog: 'ok' as const }
+  const filters = { timeScope: { from: 1000, to: 2000, touched: new Map<string, number>() } }
+  const HISTORY = [{ question: 'Welche Fortbildungen gab es letzte Woche?' }]
+
+  it('eine themenlose Umschreibung ersetzt keine Frage mit Thema: keine Probe, gesucht wird mit der getippten', async () => {
+    deps.questionTime = async () => ({ info: scopeInfo, filters, searchText: 'Reisekosten?', needsTopic: false, now: NOW, policyOutdated: false })
+    deps.query = async (_v, q) => { queries.push(q); return { ...found([]), belowFloor: true, bestScore: 0.3 } }
+    let n = 0
+    deps.stream = async (route, messages) => { streamed.push({ route, messages }); return ++n === 1 ? 'Welche Notizen habe ich diese Woche geändert?' : 'x' }
+    const r = await run({ ...INPUT, question: 'Reisekosten diese Woche?', history: HISTORY })
+    expect(queries).toEqual(['Reisekosten?'])
+    expect(r.result).toMatchObject({ kind: 'not-found', timeScope: scopeInfo })
+    expect(r.result).not.toHaveProperty('reason')
+    expect(r.result).not.toHaveProperty('query')
+  })
+
+  it('getippt und umgeschrieben ohne Thema: „brauche ein Thema“, ohne Suche', async () => {
+    deps.questionTime = async () => ({ info: scopeInfo, filters, searchText: 'Was war?', needsTopic: true, now: NOW, policyOutdated: false })
+    deps.query = async (_v, q) => { queries.push(q); return found() }
+    deps.stream = async (route, messages) => { streamed.push({ route, messages }); return 'Was war diese Woche?' }
+    const r = await run({ ...INPUT, question: 'Was war diese Woche?', history: HISTORY })
+    expect(r.result).toMatchObject({ kind: 'not-found', reason: 'needs-topic' })
+    expect(queries).toEqual([])
   })
 })

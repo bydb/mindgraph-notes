@@ -11,6 +11,7 @@ import { useNotesStore } from '../../stores/notesStore'
 import { useTabStore } from '../../stores/tabStore'
 import { createSourceOpener, findNoteByVaultPath, type SourceJumpDeps } from '../../utils/sourceJump'
 import { supportingSources } from '../../../shared/rag/citations'
+import { formatScopeDay } from '../../../shared/rag/timeScope'
 import type { PetrolChatMessage, VaultChatResult, VaultChatSource } from '../../../shared/petrolChat'
 import type { VaultRagHitDto } from '../../../shared/types'
 import { WebAnswerText } from './PetrolWebAnswer'
@@ -27,9 +28,36 @@ export function VaultRouteLine({ vault }: { vault: Pick<VaultChatResult, 'route'
   )
 }
 
+/**
+ * Feste Sätze der App zu einer Frage mit Zeitraum: was das Tagesprotokoll weiß und was nicht.
+ * Keine Modellaussage — die Grenzen werden gesagt, nicht verschwiegen.
+ */
+export function VaultTimeNotes({ vault }: { vault: Pick<VaultChatResult, 'timeScope' | 'policyOutdated' | 'changeNote'> }) {
+  const { t, language } = useTranslation()
+  const lang = language === 'en' ? 'en' : 'de'
+  const scope = vault.timeScope
+  return (
+    <>
+      {vault.policyOutdated && <div className="petrol-web-muted">{t('petrolChat.vaultPolicyOutdated')}</div>}
+      {vault.changeNote && <div className="petrol-web-muted">{t('petrolChat.vaultChangeNote')}</div>}
+      {scope && (
+        <div className="petrol-web-muted">
+          {scope.dayLog !== 'ok' ? t('petrolChat.vaultScopeNoLog')
+            : [
+                t('petrolChat.vaultScopeBasis'),
+                scope.loggedSince !== undefined ? t('petrolChat.vaultScopeSince', { date: formatScopeDay(scope.loggedSince, lang) }) : '',
+                scope.gaps ? t('petrolChat.vaultScopeGaps') : ''
+              ].filter(Boolean).join(' ')}
+        </div>
+      )}
+    </>
+  )
+}
+
 /** Quellen einer Notiz-Antwort: tragende zuerst, der Rest gekennzeichnet; Klick öffnet die Notiz an der Stelle. */
 function VaultSources({ msg, vault, anchor, vaultPath }: { msg: PetrolChatMessage; vault: VaultChatResult; anchor: string; vaultPath: string | null }) {
-  const { t } = useTranslation()
+  const { t, language } = useTranslation()
+  const lang = language === 'en' ? 'en' : 'de'
   const [notice, setNotice] = useState<string | null>(null)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
   useEffect(() => () => { if (timer.current) clearTimeout(timer.current) }, [])
@@ -83,13 +111,17 @@ function VaultSources({ msg, vault, anchor, vaultPath }: { msg: PetrolChatMessag
                 <button type="button" className="petrol-web-src-link" title={s.fileRel} onClick={() => open(s)}>
                   {s.heading ? `${noteName(s.fileRel)} › ${s.heading}` : noteName(s.fileRel)}
                 </button>
-                <span className="petrol-web-src-tags">{t(used.has(s.n) ? 'petrolChat.webCited' : 'petrolChat.webNotCited')}</span>
+                <span className="petrol-web-src-tags">
+                  {t(used.has(s.n) ? 'petrolChat.webCited' : 'petrolChat.webNotCited')}
+                  {s.scopeReason && s.scopeAt !== undefined && ` · ${t(s.scopeReason === 'edited' ? 'petrolChat.vaultSrcEdited' : 'petrolChat.vaultSrcDated', { date: formatScopeDay(s.scopeAt, lang) })}`}
+                </span>
               </li>
             ))}
           </ol>
           {notice && <div className="petrol-chat-note is-warn" role="status">{notice}</div>}
           {vault.excludeMismatch && <div className="petrol-web-muted">{t('petrolChat.vaultExcludeMismatch')}</div>}
           {msg.restored && <div className="petrol-web-muted">{t('petrolChat.vaultRestored')}</div>}
+          <VaultTimeNotes vault={{ timeScope: vault.timeScope, changeNote: vault.changeNote }} />
           <div className="petrol-web-muted">{t('petrolChat.vaultDisclaimer')}</div>
         </div>
         <VaultRouteLine vault={vault} />
@@ -100,6 +132,7 @@ function VaultSources({ msg, vault, anchor, vaultPath }: { msg: PetrolChatMessag
 
 /** Fertige Antwort aus den Notizen: Text mit Quellennummern, darunter die eingeklappten Quellen. */
 export function VaultAnswer({ msg, vaultPath, marks }: { msg: PetrolChatMessage; vaultPath: string | null; marks: boolean }) {
+  const { t } = useTranslation()
   const anchor = `petrol-vsrc-${msg.at}`
   const vault = msg.vault
   return (
@@ -107,6 +140,8 @@ export function VaultAnswer({ msg, vaultPath, marks }: { msg: PetrolChatMessage;
       <WebAnswerText answer={msg.content} report={vault?.report} anchor={anchor} marks={marks} />
       {vault && vault.sources.length > 0 && (
         <div className="petrol-web-block">
+          {/* Sichtbar ohne Aufklappen: ein veralteter Index heißt, dass ein Zeitraum in der Frage nicht galt. */}
+          {vault.policyOutdated && <div className="petrol-web-muted">{t('petrolChat.vaultPolicyOutdated')}</div>}
           <VaultSources msg={msg} vault={vault} anchor={anchor} vaultPath={vaultPath} />
         </div>
       )}

@@ -4,7 +4,7 @@ import type { VaultLocateSourceResult, VaultRagHitDto } from '../../shared/types
 
 const hit = (fileRel: string): VaultRagHitDto => ({
   fileRel, sourceHash: 'h', chunkHash: 'c', sourceStart: 0, sourceEnd: 10, startLine: 7,
-  score: 0.9, text: 'x', heading: '', kind: null, dateValue: null
+  score: 0.9, text: 'x', heading: '', kind: null, dateValue: null, dateSource: 'mtime' as const
 } as unknown as VaultRagHitDto)
 
 function harness(locate: SourceJumpDeps['locate'], vault = '/v') {

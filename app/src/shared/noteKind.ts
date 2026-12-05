@@ -142,9 +142,25 @@ function localDate(y: number, m: number, d: number, h = 0, mi = 0): number | nul
 }
 
 /**
+ * Montag 00:00 (Ortszeit) der ISO-Woche. Woche 1 ist die Woche mit dem 4. Januar. Eine Woche, die
+ * es im Jahr nicht gibt (`2025-W53`), ist kein Datum — sie rollt nicht still ins Folgejahr.
+ */
+function isoWeekMonday(y: number, w: number): number | null {
+  if (y < 1970 || y > 2200 || w < 1 || w > 53) return null
+  const jan4 = new Date(y, 0, 4)
+  const monday = new Date(y, 0, 4 - ((jan4.getDay() + 6) % 7) + (w - 1) * 7)
+  // Der Donnerstag der Woche entscheidet, zu welchem ISO-Jahr sie gehört.
+  const thursday = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + 3)
+  if (thursday.getFullYear() !== y) return null
+  return monday.getTime()
+}
+
+/**
  * Datum aus dem Dateinamen bzw. Pfad, Ortszeit:
  *   `202609181530 - Titel.md` (Zettel-ID, 12 Ziffern), `20260918 - Titel.md`,
- *   `2026-09-18.md` (Daily Note), `…/2026/09/18.md` (Brain-Tag).
+ *   `2026-09-18.md` (Daily Note), `…/2026/09/18.md` (Brain-Tag),
+ *   `_STATUS-2026-W22.md` (Wochenbericht: Montag der ISO-Woche; `JJJJ-Www` als abgegrenztes
+ *   Namensstück, auch hinter einem Präfix).
  */
 export function noteDateFromFileName(fileRel: string): number | null {
   const posix = fileRel.replace(/\\/g, '/')
@@ -170,16 +186,45 @@ export function noteDateFromFileName(fileRel: string): number | null {
     const v = localDate(+m[1], +m[2], +m[3])
     if (v !== null) return v
   }
+  // Rechts weder Ziffer noch Buchstabe: `2026-W22b` ist eine Kennung, keine Woche (agy F23).
+  m = base.match(/(?:^|[ _-])(\d{4})-W(\d{2})(?![\p{L}\d])/u)
+  if (m) {
+    const v = isoWeekMonday(+m[1], +m[2])
+    if (v !== null) return v
+  }
   return null
 }
 
-/** `date:` oder `created:` im Frontmatter (JJJJ-MM-TT, optional Uhrzeit), Ortszeit. */
+/**
+ * `date:` oder `created:` im Frontmatter (JJJJ-MM-TT, optional Uhrzeit). Ohne Zeitzone gilt die
+ * Angabe als Ortszeit. Mit `Z` oder `±HH:MM` ist sie ein fester Zeitpunkt: die App schreibt selbst
+ * `created: …toISOString()` — als Ortszeit gelesen rutschte eine um 00:30 Uhr angelegte Notiz auf
+ * den Vortag (agy F05, 1183 Notizen im echten Vault tragen einen solchen Zeitstempel).
+ */
 export function noteDateFromFrontmatter(content: string): number | null {
   const fm = content.match(/^﻿?---\s*\n([\s\S]*?)\n---/)
   if (!fm) return null
-  const line = fm[1].match(/^(?:date|created):\s*["']?(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}))?/m)
+  // Zeitzone: `Z`/`z`, `±HH`, `±HHMM`, `±HH:MM`, auch direkt hinter dem Datum. Der Ausdruck endet
+  // vor einem Zeichen, das den Wert fortsetzen würde — ein nicht erkanntes Anhängsel
+  // (`…T07:05:00+1`, `…T07:05abc`) ergibt kein Datum, statt still als Ortszeit zu gelten (agy F23).
+  const line = fm[1].match(/^(?:date|created):\s*["']?(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?)?\s*(Z|z|[+-]\d{2}(?::?\d{2})?)?(?![\p{L}\d:.+-])/mu)
   if (!line) return null
-  return localDate(+line[1], +line[2], +line[3], line[4] ? +line[4] : 0, line[5] ? +line[5] : 0)
+  const [y, mo, d, h, mi] = [+line[1], +line[2], +line[3], line[4] ? +line[4] : 0, line[5] ? +line[5] : 0]
+  if (line[6] && +line[6] > 59) return null
+  const local = localDate(y, mo, d, h, mi)
+  if (local === null || !line[7]) return local
+  // Fester Zeitpunkt: Wanduhrzeit als UTC lesen und den Versatz abziehen.
+  const tz = line[7]
+  let offsetMin = 0
+  if (tz !== 'Z' && tz !== 'z') {
+    const sign = tz[0] === '-' ? -1 : 1
+    const digits = tz.slice(1).replace(':', '')
+    const oh = +digits.slice(0, 2)
+    const om = digits.length > 2 ? +digits.slice(2, 4) : 0
+    if (oh > 14 || om > 59 || (oh === 14 && om > 0)) return null
+    offsetMin = sign * (oh * 60 + om)
+  }
+  return Date.UTC(y, mo - 1, d, h, mi) - offsetMin * 60000
 }
 
 /** Datum mit Herkunft: Frontmatter → Dateiname → mtime (Entscheidung 9). */

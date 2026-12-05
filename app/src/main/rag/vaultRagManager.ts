@@ -670,6 +670,19 @@ export class VaultRagManager {
     }
   }
 
+  /**
+   * Ist der vorhandene Index nach älteren Regeln gebaut? Dann stimmen seine Notizdaten nicht
+   * mit den heutigen überein, und Fragen mit Zeitbezug werten keinen Zeitraum aus. Ohne Index
+   * `false` — die Abfrage meldet das Fehlen selbst.
+   */
+  async policyOutdated(vaultPath: string): Promise<boolean> {
+    const dir = await this.safeRagDir(vaultPath, 'vault-rag-policy')
+    const files = dir ? await listVaultIndexFiles(dir, this.deps.assertSafePath).catch(() => []) : []
+    if (files.length === 0) return false
+    const container = await this.loadContainer(files.sort((a, b) => b.mtime - a.mtime)[0].file)
+    return container ? (container.meta.identity.policyVersion ?? 1) !== INDEX_POLICY_VERSION : false
+  }
+
   async query(
     vaultPath: string,
     query: string,

@@ -245,7 +245,12 @@ const storedWeb = shape({
 const hash = prim(x => typeof x === 'string' && x.length <= 128)
 const storedVaultSource = shape({
   n: nat, fileRel: prim(x => typeof x === 'string' && x.length <= 1024), heading: str,
-  sourceHash: hash, chunkHash: hash, sourceStart: nat, sourceEnd: nat, startLine: nat, score: num
+  sourceHash: hash, chunkHash: hash, sourceStart: nat, sourceEnd: nat, startLine: nat, score: num,
+  scopeReason: maybe(oneOf('note-date', 'edited')), scopeAt: maybe(num)
+})
+const storedTimeScope = shape({
+  from: num, to: num, label: prim(x => typeof x === 'string' && x.length <= 60),
+  dayLog: oneOf('ok', 'missing', 'broken'), loggedSince: maybe(num), gaps: maybe(bool)
 })
 const storedVault = shape({
   kind: oneOf('answer', 'not-found', 'no-fresh-source', 'unavailable'),
@@ -257,7 +262,11 @@ const storedVault = shape({
   error: maybe(str),
   staleFiles: maybe(nat),
   excludeMismatch: maybe(bool),
-  query: maybe(prim(x => typeof x === 'string' && x.length <= 1000))
+  query: maybe(prim(x => typeof x === 'string' && x.length <= 1000)),
+  timeScope: maybe(storedTimeScope),
+  reason: maybe(oneOf('needs-topic')),
+  policyOutdated: maybe(bool),
+  changeNote: maybe(bool)
 })
 
 // --- Bilder

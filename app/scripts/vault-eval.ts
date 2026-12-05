@@ -24,6 +24,18 @@
  * Markdown-Protokoll mit Bewertungsfeld für die Handbewertung (falsch grün / falsch rot).
  *
  * Die Frage wird pro Fall EINMAL eingebettet; alle Konfigurationen rechnen auf demselben Vektor.
+ *
+ * Zeitbezug (docs/codex-collab/notizen-chat-zeitbezug.md), mit `--time`:
+ *   { "id": "woche-1", "kind": "positive", "question": "Welche Fortbildungen diese Woche?",
+ *     "now": "2026-12-05T10:30", "touched": [{ "path": "Ordner/Notiz.md", "at": "2026-12-02T09:00" }],
+ *     "expectScope": true, "expected": ["Notiz"] }
+ * Ein `touched` neben `cases` gilt für alle Fälle ohne eigene Liste.
+ * `now` friert „heute“ ein, `touched` das Tagesprotokoll — die Messung hängt nicht vom laufenden
+ * Protokoll ab. `expectScope`: true = Zeitraum muss erkannt werden, false = darf nicht,
+ * "needs-topic" = Zeitraum ohne Thema. Wie in der App: Einbettung des Suchtexts ohne die
+ * Zeitwendung, Filter aus Notizdatum und `touched`. Ohne `--time` läuft alles wie bisher.
+ * `--refresh-meta` rechnet Datum und Kategorie aller Dateien im Speicher neu (nichts wird
+ * geschrieben) — nötig, solange der Index auf der Platte nach älteren Regeln gebaut ist.
  */
 
 import * as fs from 'fs/promises'
@@ -37,7 +49,11 @@ import { buildVaultPrompt } from '../src/main/rag/vaultPrompt'
 import { analyzeCitations } from '../src/shared/rag/citations'
 import { keywordOverlapScore } from '../src/shared/rag/similarity'
 import { lexicalIndexFor, lexicalOverlap, chunkLexicalText, type LexicalOptions } from '../src/shared/rag/lexical'
-import type { VaultIndexContainer } from '../src/shared/rag/vaultIndex'
+import { foldPathForMatch, type VaultIndexContainer, type VaultQueryFilters } from '../src/shared/rag/vaultIndex'
+import { prepareVaultQuestion, formatToday, type TimeScope } from '../src/shared/rag/timeScope'
+import { INDEX_POLICY_VERSION } from '../src/shared/rag/indexPolicy'
+import { getNoteKindStrict, resolveNoteDate } from '../src/shared/noteKind'
+import { readCanonicalFile } from '../src/main/rag/vaultStore'
 
 const OLLAMA = 'http://localhost:11434'
 
@@ -58,7 +74,31 @@ const embedModel = arg('model', 'bge-m3')!
 const chatModel = arg('chatModel', 'qwen3.8:27b-mlx')!
 const answerMode = flag('answer')
 
-interface EvalCase { id: string; kind: 'positive' | 'negative'; question: string; expected?: string[]; note?: string }
+interface EvalCase {
+  id: string; kind: 'positive' | 'negative'; question: string; expected?: string[]; note?: string
+  /** Eingefrorenes „jetzt“ (Ortszeit, `2026-12-05T10:30`). */
+  now?: string
+  /** Eingefrorenes Tagesprotokoll: Notizen, die im Zeitraum bearbeitet wurden. */
+  touched?: Array<{ path: string; at: string }>
+  expectScope?: boolean | 'needs-topic'
+}
+const timeMode = flag('time')
+/** `touched` auf Dateiebene: gilt für jeden Fall ohne eigene Liste (ein eingefrorenes Protokoll für das ganze Set). */
+let defaultTouched: Array<{ path: string; at: string }> = []
+/** Je Fall: was die App aus der Frage macht (nur mit --time). */
+interface CaseTime { scope: TimeScope | null; searchText: string; needsTopic: boolean; filters: VaultQueryFilters | undefined; now: number }
+function caseTime(c: EvalCase): CaseTime {
+  const now = c.now ? new Date(c.now).getTime() : Date.now()
+  if (!timeMode) return { scope: null, searchText: c.question, needsTopic: false, filters: undefined, now }
+  const p = prepareVaultQuestion(c.question, new Date(now), 'de')
+  if (!p.scope) return { scope: null, searchText: c.question, needsTopic: false, filters: undefined, now }
+  const touched = new Map<string, number>()
+  for (const t of c.touched ?? defaultTouched) {
+    const at = new Date(t.at).getTime()
+    if (at >= p.scope.from && at <= p.scope.to) touched.set(foldPathForMatch(t.path), at)
+  }
+  return { scope: p.scope, searchText: p.searchText, needsTopic: p.needsTopic, filters: { timeScope: { from: p.scope.from, to: p.scope.to, touched } }, now }
+}
 /** `lexical` = Gewicht des Wortabgleichs (Anteil der Fragewörter in Titel/Pfad/Text) beim Umsortieren
  *  der Kandidaten; der Floor bleibt auf der reinen Bedeutungsnähe (Verweigerung unverändert). */
 interface Config { name: string; topK: number; floor: number; cap: number; lexical: number; lexicalMode?: 'plain' | 'idf' | 'title'; lexicalOptions?: LexicalOptions; nearDup?: number }
@@ -134,24 +174,38 @@ interface CaseRun {
   id: string; kind: 'positive' | 'negative'; question: string; expected: string[]
   belowFloor: boolean; bestScore: number | null
   hits: Array<{ fileRel: string; score: number; heading: string; startLine: number }>
+  /** Nur mit --time: erkannter Zeitraum, Suchtext, und ob die Erkennung der Erwartung entspricht. */
+  scope?: string | null; searchText?: string; needsTopic?: boolean; scopeOk?: boolean | null; today?: string
+  /** Die Treffer, wie `verifyHits` sie geliefert hat — für `--answer` unverändert weitergereicht (agy F22). Nicht im Ergebnis-JSON. */
+  fullHits?: VaultHit[]
   hit: boolean | null; rank: number | null; candidateRank: number | null
   answer?: string; check?: string; sources?: string[]
 }
 
-async function runConfig(container: VaultIndexContainer, cfg: Config, cases: EvalCase[], vecs: Map<string, Float32Array>, excludes: string[]): Promise<CaseRun[]> {
+async function runConfig(container: VaultIndexContainer, cfg: Config, cases: EvalCase[], vecs: Map<string, Float32Array>, excludes: string[], times: Map<string, CaseTime>): Promise<CaseRun[]> {
   const out: CaseRun[] = []
   for (const c of cases) {
     const qv = vecs.get(c.id)!
+    const time = times.get(c.id)!
+    const got = time.needsTopic ? 'needs-topic' : time.scope !== null
+    const timeInfo = timeMode
+      ? { scope: time.scope?.label ?? null, searchText: time.searchText, needsTopic: time.needsTopic, scopeOk: c.expectScope === undefined ? null : c.expectScope === got, today: formatToday(time.now, 'de') }
+      : {}
+    // Zeitraum ohne Thema: die App sucht nicht und fragt kein Modell.
+    if (time.needsTopic) {
+      out.push({ id: c.id, kind: c.kind, question: c.question, expected: c.expected ?? [], belowFloor: true, bestScore: null, hits: [], hit: c.kind === 'positive' && (c.expected?.length ?? 0) > 0 ? false : null, rank: null, candidateRank: null, ...timeInfo })
+      continue
+    }
     // Gemessen wird der PRODUKTIVE Auswahlpfad (Codex F43): dieselbe Funktion wie die App,
     // dieselbe Kandidatentiefe (topK × oversample), derselbe Score.
-    const picked = selectForQuery(container, qv, c.question, {
-      topK: cfg.topK, minScore: cfg.floor, perFileCap: cfg.cap, oversample: DEFAULT_OVERSAMPLE,
+    const picked = selectForQuery(container, qv, time.searchText, {
+      topK: cfg.topK, minScore: cfg.floor, perFileCap: cfg.cap, oversample: DEFAULT_OVERSAMPLE, filters: time.filters,
       excludeFolders: excludes, lexicalWeight: cfg.lexical, lexicalOptions: cfg.lexicalOptions, nearDupCosine: cfg.nearDup ?? DEFAULT_NEAR_DUP_COSINE
     })
     const bestScore = picked.bestScore
     const expected = c.expected ?? []
     // Nur für die Diagnose: wie weit hinten läge die erwartete Datei bei 100 Kandidaten?
-    const deep = rankCandidates(container, qv, undefined, 100, excludes)
+    const deep = rankCandidates(container, qv, time.filters, 100, excludes)
     // Diagnose: Rang der erwarteten Datei unter ALLEN Kandidaten (nach Datei dedupliziert)
     let candidateRank: number | null = null
     if (expected.length) {
@@ -165,18 +219,19 @@ async function runConfig(container: VaultIndexContainer, cfg: Config, cases: Eva
       }
     }
     if (picked.belowFloor) {
-      out.push({ id: c.id, kind: c.kind, question: c.question, expected, belowFloor: true, bestScore, hits: [], hit: c.kind === 'positive' ? false : null, rank: null, candidateRank })
+      out.push({ id: c.id, kind: c.kind, question: c.question, expected, belowFloor: true, bestScore, hits: [], hit: c.kind === 'positive' ? false : null, rank: null, candidateRank, ...timeInfo })
       continue
     }
-    const { hits } = await verifyHits(vaultReal, container, picked.selected, assertSafePath, undefined)
+    const { hits } = await verifyHits(vaultReal, container, picked.selected, assertSafePath, time.filters)
     const files: string[] = []
     for (const h of hits) if (!files.includes(h.fileRel)) files.push(h.fileRel)
     const rank = expected.length ? files.findIndex((f) => matchesExpected(f, expected)) + 1 || null : null
     out.push({
       id: c.id, kind: c.kind, question: c.question, expected, belowFloor: false, bestScore,
       hits: hits.map((h: VaultHit) => ({ fileRel: h.fileRel, score: h.score, heading: h.heading, startLine: h.startLine })),
+      fullHits: hits,
       // Positivfall ohne erwartete Datei (Themenfrage): nicht in Hit@K gezählt, nur Antwort/Quellen für die Handbewertung.
-      hit: c.kind === 'positive' && expected.length ? rank !== null : null, rank, candidateRank
+      hit: c.kind === 'positive' && expected.length ? rank !== null : null, rank, candidateRank, ...timeInfo
     })
   }
   return out
@@ -208,8 +263,9 @@ function summarize(runs: CaseRun[]): Record<string, number | string> {
 
 async function main(): Promise<void> {
   vaultReal = await fs.realpath(vault!)
-  const raw = JSON.parse(await fs.readFile(casesFile!, 'utf-8')) as { cases: EvalCase[] }
+  const raw = JSON.parse(await fs.readFile(casesFile!, 'utf-8')) as { cases: EvalCase[]; touched?: Array<{ path: string; at: string }> }
   const cases = raw.cases
+  defaultTouched = raw.touched ?? []
   if (!cases?.length) { console.error('keine Fälle in der Fragen-Datei'); process.exit(1) }
   // Zusätzliche Ausschlüsse nur für diesen Lauf (Messung, z. B. Brain-Tagesnotizen): --exclude "800 - 🧠 brain"
   const extraExcludes = process.argv.flatMap((a, i, all) => (a === '--exclude' && all[i + 1] ? [all[i + 1]] : []))
@@ -227,10 +283,36 @@ async function main(): Promise<void> {
   if (model.digest !== identity.digest) { console.error(`Index-Digest passt nicht zu ${embedModel} (${model.digest}) — Index neu aufbauen`); process.exit(4) }
   console.log(`Vault: ${vaultReal}\nIndex: ${path.basename(newest.file)} · ${container.meta.chunks.length} Chunks · Ausschlüsse: ${excludes.join(', ') || '–'}\nFälle: ${cases.length} (${cases.filter((c) => c.kind === 'positive').length} positiv, ${cases.filter((c) => c.kind === 'negative').length} negativ)\n`)
 
+  // Index nach älteren Regeln: Datum und Kategorie im Speicher neu rechnen, wie es der Neuaufbau
+  // täte (nichts wird geschrieben). Sonst mäße der Zeitfilter gegen veraltete Notizdaten.
+  if ((identity.policyVersion ?? 1) !== INDEX_POLICY_VERSION) {
+    if (!flag('refresh-meta')) {
+      if (timeMode) { console.error(`Index nach Regeln ${identity.policyVersion ?? 1} gebaut, aktuell ${INDEX_POLICY_VERSION} — in der App neu aufbauen oder --refresh-meta`); process.exit(5) }
+    } else {
+      const tm = Date.now()
+      let changed = 0, missing = 0
+      for (const [rel, fm] of Object.entries(container.meta.files)) {
+        try {
+          const f = await readCanonicalFile(await assertSafePath(path.join(vaultReal, rel)))
+          const date = resolveNoteDate(rel, f.canonical, f.mtime)
+          if (date.dateValue !== fm.dateValue || date.dateSource !== fm.dateSource) changed++
+          container.meta.files[rel] = { ...fm, mtime: f.mtime, size: f.size, kind: getNoteKindStrict(rel, f.canonical), dateValue: date.dateValue, dateSource: date.dateSource }
+        } catch { missing++ }
+      }
+      console.log(`Notizdaten neu gerechnet: ${Object.keys(container.meta.files).length} Dateien, ${changed} mit anderem Datum, ${missing} nicht lesbar (${Date.now() - tm} ms)`)
+    }
+  }
+
   buildDf(container)
   const vecs = new Map<string, Float32Array>()
+  const times = new Map<string, CaseTime>()
   const t0 = Date.now()
-  for (const c of cases) vecs.set(c.id, Float32Array.from(await embedText(embedModel, c.question)))
+  for (const c of cases) {
+    const time = caseTime(c)
+    times.set(c.id, time)
+    // Wie in der App: eingebettet wird der Suchtext ohne die Zeitwendung. Ohne Thema wird nicht gesucht.
+    vecs.set(c.id, time.needsTopic ? new Float32Array(identity.dim) : Float32Array.from(await embedText(embedModel, time.searchText)))
+  }
   console.log(`Fragen eingebettet: ${cases.length} in ${Date.now() - t0} ms\n`)
 
   const base: Config = { name: 'aktuell', topK: Number(arg('topK', String(DEFAULT_VAULT_TOP_K))), floor: Number(arg('floor', String(DEFAULT_VAULT_MIN_SCORE))), cap: Number(arg('cap', String(DEFAULT_PER_FILE_CAP))), lexical: Number(arg('lexical', String(DEFAULT_LEXICAL_WEIGHT))), lexicalMode: 'idf', nearDup: Number(arg('neardup', String(DEFAULT_NEAR_DUP_COSINE))) }
@@ -259,7 +341,7 @@ async function main(): Promise<void> {
 
   const results: Record<string, { config: Config; summary: Record<string, number | string>; runs: CaseRun[] }> = {}
   for (const cfg of configs) {
-    const runs = await runConfig(container, cfg, cases, vecs, excludes)
+    const runs = await runConfig(container, cfg, cases, vecs, excludes, times)
     results[cfg.name] = { config: cfg, summary: summarize(runs), runs }
   }
 
@@ -274,7 +356,12 @@ async function main(): Promise<void> {
   for (const r of results[base.name].runs) {
     const status = r.kind === 'negative' ? (r.belowFloor ? 'verweigert ✓' : `beantwortet ✗ (best ${r.bestScore?.toFixed(3)})`)
       : r.belowFloor ? `verweigert ✗ (best ${r.bestScore?.toFixed(3)})` : r.expected.length === 0 ? `beantwortet (best ${r.bestScore?.toFixed(3)}) · Quellen: ${r.hits.map((h) => h.fileRel.split('/').pop()?.replace(/\.md$/i, '')).join(' | ')}` : r.hit ? `Treffer Rang ${r.rank} · Quellen: ${r.hits.map((h) => h.fileRel.split('/').pop()?.replace(/\.md$/i, '')).join(' | ')}` : `kein Treffer (Kandidatenrang ${r.candidateRank ?? '>100'})`
-    console.log(`  ${r.id.padEnd(14)} ${status}`)
+    const scopeNote = timeMode ? `  [${r.needsTopic ? 'ohne Thema' : r.scope ?? 'kein Zeitraum'}${r.scopeOk === false ? ' ✗ ERKENNUNG' : r.scopeOk ? ' ✓' : ''}]` : ''
+    console.log(`  ${r.id.padEnd(14)} ${status}${scopeNote}`)
+  }
+  if (timeMode) {
+    const judged = results[base.name].runs.filter((r) => r.scopeOk !== null && r.scopeOk !== undefined)
+    console.log(`\nZeiterkennung: ${judged.filter((r) => r.scopeOk).length}/${judged.length} wie erwartet`)
   }
 
   // Antworten + Protokoll für die Handbewertung
@@ -288,13 +375,11 @@ async function main(): Promise<void> {
         lines.push(`## ${r.id} — verweigert\n\n**Frage:** ${r.question}\n\nKeine Antwort (bester Score ${r.bestScore?.toFixed(3) ?? '–'} unter Floor ${base.floor}).\n\n**Bewertung** (eins ankreuzen):\n- [ ] richtig verweigert\n- [ ] hätte antworten sollen\n`)
         continue
       }
-      const rehydrated: VaultHit[] = r.hits.map((h) => {
-        const row = container.meta.chunks.findIndex((c) => c.fileRel === h.fileRel && c.startLine === h.startLine)
-        const c = container.meta.chunks[row]
-        return { fileRel: c.fileRel, chunkIndex: row, heading: c.heading, text: c.text, score: h.score, sourceStart: c.sourceStart, sourceEnd: c.sourceEnd, startLine: c.startLine, sourceHash: c.sourceHash, chunkHash: c.chunkHash, fresh: 'fresh', kind: c.kind ?? null, dateValue: c.dateValue ?? null } as VaultHit
-      })
+      // Die echten Treffer aus `verifyHits`, nicht aus dem Index nachgebaut: ein nach einer Änderung
+      // verschobener Abschnitt hat eine neue Startzeile und wäre im Index nicht mehr zu finden.
+      const rehydrated: VaultHit[] = r.fullHits ?? []
       const t1 = Date.now()
-      const answer = await chat(buildVaultPrompt(rehydrated, 'de', sanitizeUntrustedText), r.question)
+      const answer = await chat(buildVaultPrompt(rehydrated, 'de', sanitizeUntrustedText, r.scope && r.today ? { today: r.today, scope: r.scope } : undefined), r.question)
       const report = analyzeCitations(answer, rehydrated.map((h) => h.text), { sourceTitles: rehydrated.flatMap((h) => [h.heading, h.fileRel.split('/').pop()?.replace(/\.md$/i, '') ?? '']) })
       const s = report.summary
       r.answer = answer
@@ -315,7 +400,7 @@ async function main(): Promise<void> {
   }
 
   const resFile = path.join(outDir, `eval-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-')}.json`)
-  await fs.writeFile(resFile, JSON.stringify({ vault: vaultReal, index: path.basename(newest.file), chunks: container.meta.chunks.length, excludes, embedModel, chatModel: answerMode ? chatModel : null, results }, null, 2), 'utf-8')
+  await fs.writeFile(resFile, JSON.stringify({ vault: vaultReal, index: path.basename(newest.file), chunks: container.meta.chunks.length, excludes, embedModel, chatModel: answerMode ? chatModel : null, results }, (key, value) => (key === 'fullHits' ? undefined : value), 2), 'utf-8')
   console.log(`Ergebnisse: ${resFile}`)
 }
 

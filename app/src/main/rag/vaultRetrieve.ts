@@ -36,6 +36,8 @@ export interface VaultHit {
   fresh: HitFreshness
   kind: NoteKindId | null
   dateValue: number | null
+  /** Woher `dateValue` stammt — nur ein eigenes Datum zählt für den Zeitraum einer Frage. */
+  dateSource: 'frontmatter' | 'filename' | 'mtime'
 }
 
 export interface VaultQueryOptions {
@@ -315,7 +317,8 @@ export async function verifyHits(
       score,
       chunkHash: chunk.chunkHash,
       kind: fresh.meta.kind,
-      dateValue: fresh.meta.dateValue
+      dateValue: fresh.meta.dateValue,
+      dateSource: fresh.meta.dateSource
     }
     if (fresh.sourceHash === fileMeta.sourceHash) {
       hits.push({
@@ -417,6 +420,12 @@ export async function queryVaultIndex(
     return empty({ belowFloor: true, bestScore, candidatesConsidered: picked.candidatesConsidered })
   }
   const { hits, staleFiles } = await verifyHits(vaultPath, container, selected, assertSafePath, opts.filters)
+  // Fallen alle Treffer allein am Zeitraum-Filter weg (frisches Datum außerhalb, keine geänderte
+  // Datei), ist das „nichts gefunden“. Als „keine frische Quelle (0 geändert)“ gemeldet, schickte
+  // es den Nutzer zum Neuaufbau, der nichts ändert (agy F02).
+  if (hits.length === 0 && staleFiles.length === 0 && opts.filters?.timeScope) {
+    return empty({ belowFloor: true, bestScore, candidatesConsidered: picked.candidatesConsidered })
+  }
   return {
     hits,
     belowFloor: false,

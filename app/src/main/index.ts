@@ -145,6 +145,7 @@ import { WEB_CHAT_CHARS_PER_TOKEN, freezeWebSourcesToFit, stripStrayThink, petro
 import { WebSnapshotStore, sanitizeScopeId, sanitizeSnapshotId } from './llm/petrolWebSnapshots'
 import { PetrolConversations, parseSendRequest, withoutImageBytes, type RouteRunInput, type RouteRunResult, type TurnTap, type VaultRunInput, type VaultRunResult, type WebProgressEvent } from './petrolChats/conversation'
 import { runVaultTurn, sendVaultToCloud } from './petrolChats/vaultTurn'
+import { resolveQuestionTime, type VaultTimeDeps } from './rag/vaultTimeFilter'
 import { followUpHistoryIfEnabled } from '../shared/vaultFollowUp'
 import { chatAnswerCardSource, chatCardSourceLabel } from '../shared/chatFlashcards'
 import { buildRouteMessages, parseRouteReply, resolveRoute } from './llm/petrolRoute'
@@ -6367,6 +6368,16 @@ async function petrolVaultCloudAllowedNow(cloud: { model: string; provider: 'ope
   }
 }
 
+/** Was die Zeitauflösung einer Notiz-Frage von außen braucht — für Petrol-Chat und Notiz-Chat gleich. */
+function vaultTimeDeps(mgr: ReturnType<typeof getVaultRagManager>): VaultTimeDeps {
+  return {
+    realpath: p => fs.realpath(p),
+    readDayLog: (vaultPath, range) => readDayLog(vaultPath, range),
+    policyOutdated: vaultPath => mgr.policyOutdated(vaultPath),
+    now: () => Date.now()
+  }
+}
+
 async function runPetrolVault(event: IpcMainInvokeEvent, i: VaultRunInput): Promise<VaultRunResult> {
   const claimed = claimPetrolRequest(event.sender.id, 'petrol', i.requestId)
   if (claimed === 'duplicate') return { success: false, error: 'Diese Anfrage läuft bereits.' }
@@ -6379,13 +6390,15 @@ async function runPetrolVault(event: IpcMainInvokeEvent, i: VaultRunInput): Prom
       // Folgefragen eigenständig machen (Stufe 3): nur mit ausdrücklich eingeschaltetem Schalter
       // (Opt-in, Codex F17/F21). Der Main liest ihn selbst; fehlt er oder sind die Einstellungen
       // nicht lesbar, gibt es keinen Verlauf.
-      { vault: i.vault, question: i.question, model: i.model, backend: i.backend, cloud: i.cloud, history: followUpHistoryIfEnabled(await loadUISettings().catch(() => null), i.history) },
+      { vault: i.vault, question: i.question, model: i.model, backend: i.backend, cloud: i.cloud, history: followUpHistoryIfEnabled(await loadUISettings().catch(() => null), i.history), ignoreTimeScope: i.ignoreTimeScope === true },
       claimed.controller.signal,
       delta => { if (!event.sender.isDestroyed()) event.sender.send('petrol-chat-chunk', { requestId: i.requestId, delta }) },
       {
         isQueryable: vault => mgr.isQueryable(vault),
         // Die Einbettung der Frage rechnet immer lokal — auch wenn die Antwort über die Cloud geht.
-        query: (vault, question, signal) => withOllamaActivity('vault-query', () => mgr.query(vault, question, undefined, { signal })),
+        query: (vault, question, signal, filters) => withOllamaActivity('vault-query', () => mgr.query(vault, question, filters, { signal })),
+        // Zeitbezug („diese Woche“): Notizdatum und Tagesprotokoll, beides lokal gelesen.
+        questionTime: (vault, question, language, ignoreTimeScope) => resolveQuestionTime(vault, question, language, { ignoreTimeScope }, vaultTimeDeps(mgr)),
         // Jedes Mal frisch von der Platte: die Freigabe kann zwischen Suche und Versand entzogen werden.
         cloudAllowed: petrolVaultCloudAllowedNow,
         resolveLocal: async model => (await resolveLocalModel(model, { fresh: true })).name,
@@ -7952,7 +7965,7 @@ ipcMain.handle('project-rag-answer', wrapIpcWithOllamaActivity('project-rag-answ
 }))
 
 // Vault-Index (Einstellungen, Aufbau, Abfrage, Antwort): main/rag/ipc.ts
-registerVaultRagIpc({ assertApprovedVault, assertSafePath, getVaultRagManager, loadUISettings, sanitizeUntrustedText, ollamaApiUrl: OLLAMA_API_URL })
+registerVaultRagIpc({ assertApprovedVault, assertSafePath, getVaultRagManager, loadUISettings, sanitizeUntrustedText, ollamaApiUrl: OLLAMA_API_URL, vaultTimeDeps: () => vaultTimeDeps(getVaultRagManager()) })
 
 // Semantisches Re-Ranking ambiger Projekt-Kandidaten (Mail→Projekt).
 // WICHTIG: Das deterministische Gate (gateProjectMatch) bleibt die Quelle der

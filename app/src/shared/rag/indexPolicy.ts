@@ -26,8 +26,11 @@ export const VAULT_CHAT_ANSWER_TYPE = 'vault-chat-antwort'
  * 1: Ausgangsstand (nur Nutzer-Ausschlüsse, Vorlagen-Ordner)
  * 2: Skills-Ordner und node_modules permanent aus; Ordnervergleich in Normalform;
  *    gespeicherte Vault-Antworten (`ki-typ`) und Brain-Tagesnotizen nicht mehr indexieren
+ * 3: Notizdatum richtiger (agy F05): `JJJJ-Www` im Dateinamen, Frontmatter-Zeitstempel mit
+ *    Zeitzone als fester Zeitpunkt. Der Neuaufbau rechnet Datum und Kategorie auch für
+ *    unveränderte Dateien neu (agy F13) — sonst stünde im neuen Index das alte Datum.
  */
-export const INDEX_POLICY_VERSION = 2
+export const INDEX_POLICY_VERSION = 3
 
 const FRONTMATTER_RE = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/
 
