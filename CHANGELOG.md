@@ -2,6 +2,18 @@
 
 Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert.
 
+## [1.4.22] - 2026-12-06
+
+**Fragen an Ihre Notizen verstehen jetzt Zeitangaben wie „diese Woche“ oder „gestern“.** Die App sucht dann nur in Notizen aus diesem Zeitraum und zeigt unter der Frage, welchen Zeitraum sie verstanden hat. Passt das nicht, sucht ein Klick auf „Ohne Zeitraum suchen“ in allen Notizen. Das gilt im Chat des Agent-Tabs (Schalter „Notizen“) und im Notes Chat (Kontext „Vault“).
+
+### Hintergrund
+
+- **Auslöser:** Eine Frage wie „Womit habe ich mich diese Woche beschäftigt?“ wurde bisher aus beliebig alten Notizen beantwortet, weil die Suche nur auf ähnliche Wörter achtete.
+- **Was erkannt wird:** Rückblickende Wendungen, deutsch und englisch: heute, gestern, vorgestern, diese Woche, letzte Woche, „in den letzten 3 Tagen“, „seit Montag“. Feste Daten und Monatsnamen lösen keinen Zeitraum aus, ebenso wenig eine Zeitangabe in Anführungszeichen oder in einem Abschnittstitel.
+- **Was „im Zeitraum“ heißt:** Eine Notiz zählt, wenn sie ein eigenes Datum im Zeitraum trägt (in den Eigenschaften oder im Dateinamen) oder wenn Sie sie in diesem Zeitraum auf diesem Rechner in MindGraph bearbeitet haben. Unter jeder Quelle steht, welcher der beiden Gründe gilt. Bearbeitungen auf anderen Geräten oder in anderen Programmen sind nicht erfasst.
+- **Einmal neu aufbauen:** Der Vault-Index merkt sich jetzt das Datum jeder Notiz. Die App meldet deshalb nach dem Update einen veralteten Index; bis zum Neuaufbau (Einstellungen → KI & Modelle → Vault-Index) bleibt die Zeiterkennung aus. Der Neuaufbau übernimmt Vorhandenes und rechnet nicht alles neu.
+- **Grenzen:** Eine Frage ohne Thema, etwa „Was habe ich heute gemacht?“, beantwortet der Chat noch nicht; er bittet um ein Thema und fragt kein Modell. Eine Übersicht aller Notizen eines Zeitraums ist ein eigener, späterer Schritt. Folgefragen übernehmen den Zeitraum der vorigen Frage nicht.
+
 ## [1.4.21] - 2026-12-04
 
 **Der Chat im Agent-Tab beantwortet Fragen jetzt auch aus Ihren eigenen Notizen, mit Quellenangaben.** Schalten Sie im Chat „Notizen“ ein, sucht die App zu jeder Frage passende Stellen in Ihrem Vault und nennt unter der Antwort, aus welchen Notizen sie stammt. Außerdem behoben: Ein fehlendes Signaturbild verhindert den Mailversand nicht mehr.

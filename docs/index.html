@@ -46,7 +46,7 @@
     "url": "https://mindgraph-notes.de/",
     "downloadUrl": "https://github.com/bydb/mindgraph-notes/releases",
     "screenshot": "https://mindgraph-notes.de/og-image.png",
-    "softwareVersion": "1.4.21",
+    "softwareVersion": "1.4.22",
     "author": { "@type": "Person", "name": "Jochen Leeder", "url": "https://bydb.io" },
     "license": "https://opensource.org/licenses/AGPL-3.0",
     "featureList": [
@@ -64,6 +64,7 @@
   }
   </script>
 
+  <script>document.documentElement.classList.add('js');</script>
   <style>
     *, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
     :root {
@@ -72,24 +73,29 @@
       --card: #ffffff;
       --text: #1c1a17;
       --text-mid: #5c574e;
-      --text-muted: #8a8276;
+      --text-muted: #6a6358;
       --accent: #10696b;
       --accent-deep: #0b5254;
       --accent-soft: #e4efef;
       --copper: #c27a36;
+      --copper-deep: #8a531f;
       --copper-soft: #f8ebdc;
+      --copper-light: #f0b77c;
+      --on-accent: #ffffff;
       --border: #e4dfd6;
       --radius: 18px;
       --font: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
       --font-display: Georgia, 'Times New Roman', serif;
       --font-mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
     }
-    html { scroll-behavior: smooth; scroll-padding-top: 76px; }
+    html { scroll-behavior: smooth; scroll-padding-top: 76px; overflow-x: clip; }
     body {
       font-family: var(--font); background: var(--bg); color: var(--text);
-      line-height: 1.6; -webkit-font-smoothing: antialiased; overflow-x: hidden;
+      line-height: 1.6; -webkit-font-smoothing: antialiased; overflow-x: clip;
     }
     a { color: var(--accent); }
+    a:focus-visible, button:focus-visible { outline: 2px solid var(--accent-deep); outline-offset: 3px; border-radius: 4px; }
+    .btn:focus-visible, .dl-btn:focus-visible { border-radius: 12px; }
     em { font-style: italic; }
     .wrap { max-width: 1120px; margin: 0 auto; padding: 0 24px; }
     .narrow { max-width: 760px; }
@@ -149,7 +155,7 @@
       background: #fff; border: 1px solid var(--border); color: var(--text-mid); text-decoration: none;
     }
     .pill.accent { color: var(--accent); border-color: rgba(16,105,107,.3); background: var(--accent-soft); }
-    .hero .audience { font-size: .95rem; font-weight: 600; color: var(--copper); margin-bottom: .9rem; letter-spacing: .01em; }
+    .hero .audience { font-size: .95rem; font-weight: 600; color: var(--copper-deep); margin-bottom: .9rem; letter-spacing: .01em; }
     .hero h1 { max-width: 900px; margin: 0 auto 1.4rem; }
     .hero .lead { margin: 0 auto 2rem; }
     .hero-cta { display: flex; gap: .8rem; justify-content: center; flex-wrap: wrap; }
@@ -211,7 +217,33 @@
     }
     .step p { color: var(--text-mid); font-size: .96rem; }
     .outputs { margin-top: 2.4rem; }
-    .steps-title { font-size: .82rem; text-transform: uppercase; letter-spacing: .08em; color: var(--text-muted); margin-top: 1.8rem; }
+    .steps-title { font-size: .82rem; text-transform: uppercase; letter-spacing: .08em; color: var(--text-muted); }
+    .steps-head { display: flex; align-items: center; gap: .9rem; margin-top: 2.2rem; margin-bottom: 1rem; }
+    .steps-head .steps-title { margin-bottom: 0; }
+    /* Logo in Bewegung (7 s Schleife); bei reduzierter Bewegung steht das Logo still */
+    .mg-flow { width: 56px; height: 56px; flex: none; }
+    .mgf-plate { fill: var(--accent); }
+    .mgf-line { fill: none; stroke: var(--on-accent); stroke-width: 1.5; stroke-linecap: round; opacity: .5; }
+    .mgf-node { fill: var(--on-accent); transform-box: fill-box; transform-origin: center; }
+    .mgf-dot { fill: var(--on-accent); opacity: 0; animation-duration: 7s; animation-timing-function: ease-in-out; animation-iteration-count: infinite; }
+    .mgf-in1 { offset-path: path('M16 7.5 L16 16'); animation-name: mgf-in1; }
+    .mgf-in2 { offset-path: path('M8 23 L16 16'); animation-name: mgf-in2; }
+    .mgf-out { offset-path: path('M16 16 L24 23'); animation-name: mgf-out; }
+    .mgf-hub { animation: mgf-work 7s ease-in-out infinite; }
+    .mgf-result { animation: mgf-result 7s ease-in-out infinite; }
+    .mgf-base { animation: mgf-base 7s ease-in-out infinite; }
+    @keyframes mgf-in1 { 0% { offset-distance: 0%; opacity: 0; } 3% { opacity: 1; } 16% { offset-distance: 100%; opacity: 1; } 19%, 100% { offset-distance: 100%; opacity: 0; } }
+    @keyframes mgf-in2 { 0%, 12% { offset-distance: 0%; opacity: 0; } 15% { opacity: 1; } 28% { offset-distance: 100%; opacity: 1; } 31%, 100% { offset-distance: 100%; opacity: 0; } }
+    @keyframes mgf-out { 0%, 46% { offset-distance: 0%; opacity: 0; } 49% { opacity: 1; } 60% { offset-distance: 100%; opacity: 1; } 63%, 100% { offset-distance: 100%; opacity: 0; } }
+    @keyframes mgf-work { 0%, 28%, 48%, 100% { transform: scale(1); } 33% { transform: scale(1.2); } 38% { transform: scale(.95); } 43% { transform: scale(1.2); } }
+    @keyframes mgf-result {
+      0%, 58% { fill: var(--on-accent); transform: scale(1); }
+      63% { fill: var(--copper-light); transform: scale(1.3); }
+      66%, 82% { fill: var(--copper-light); transform: scale(1.12); }
+      88% { fill: var(--on-accent); transform: scale(1.3); }
+      94%, 100% { fill: var(--on-accent); transform: scale(1); }
+    }
+    @keyframes mgf-base { 0%, 84%, 100% { opacity: .5; } 90% { opacity: 1; } }
     #chat .fineprint { margin-top: 1.6rem; }
     .hero .hero-note { font-size: .92rem; color: var(--text-muted); max-width: 640px; margin: -1.2rem auto 1.8rem; }
     .modes { display: grid; grid-template-columns: 1fr 1fr; gap: 1.2rem; }
@@ -271,7 +303,7 @@
     .qa div { background: #fff; border: 1px solid var(--border); border-left: 4px solid var(--accent); border-radius: 12px; padding: 1.2rem 1.3rem; }
     .qa h3 { font-family: var(--font-display); font-weight: 400; font-size: 1.2rem; }
     .qa p { color: var(--text-mid); font-size: .94rem; }
-    .flow { display: grid; gap: 2.4rem; margin-top: 3.5rem; }
+    .flow { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2.4rem; margin-top: 3.5rem; }
     .flow svg { width: 100%; max-width: 620px; height: auto; justify-self: center; }
     .flow h3 { font-family: var(--font-display); font-weight: 400; font-size: 1.5rem; margin-bottom: 1rem; }
     .table-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; border-radius: 12px; }
@@ -342,11 +374,14 @@
     .modal-content p { font-size: .9rem; color: var(--text-mid); margin-bottom: .75rem; }
 
     /* --- Einblenden --- */
-    .fade-in { opacity: 0; transform: translateY(16px); transition: opacity .6s ease, transform .6s ease; }
-    .fade-in.visible { opacity: 1; transform: none; }
+    /* Ohne Skript bleibt alles sichtbar: versteckt wird nur unter .js */
+    .js .fade-in { opacity: 0; transform: translateY(16px); transition: opacity .6s ease, transform .6s ease; }
+    .js .fade-in.visible { opacity: 1; transform: none; }
     @media (prefers-reduced-motion: reduce) {
       html { scroll-behavior: auto; }
-      .fade-in { opacity: 1; transform: none; transition: none; }
+      .js .fade-in { opacity: 1; transform: none; transition: none; }
+      .mgf-dot, .mgf-hub, .mgf-result, .mgf-base { animation: none; }
+      .mgf-line { opacity: 1; }
     }
 
     /* --- Responsive --- */
@@ -434,7 +469,7 @@
     <div class="wrap">
       <div class="hero-badges">
         <span class="pill" data-i18n="hero.badge">Open Source · Kostenlos · Ohne Konto</span>
-        <a class="pill accent" href="#download" data-i18n="hero.release">Stabil · Version 1.4.21</a>
+        <a class="pill accent" href="#download" data-i18n="hero.release">Stabil · Version 1.4.22</a>
       </div>
       <p class="audience" data-i18n="hero.audience">Für Schule, Hochschule, Verwaltung und Mittelstand</p>
       <h1 data-i18n="hero.title">Der KI-Agent, <em>der im Haus bleibt.</em></h1>
@@ -582,7 +617,20 @@
         </div>
       </div>
       <p class="fineprint modes-note fade-in" data-i18n="ag.mnote">Aus dem Chat können Sie einen Auftrag vorbereiten. Bei Webantworten übernimmt der Agent nur Ihre Frage und recherchiert neu; Antwort und Quellen aus dem Chat werden nicht übernommen.</p>
-      <h3 class="steps-title" id="auftrag" data-i18n="ag.stepsh">So läuft ein Auftrag</h3>
+      <div class="steps-head">
+        <!-- Logo in Bewegung: Auftrag (oben) und Unterlagen (links) laufen zum Agenten, das Ergebnis (rechts) wartet in Kupfer auf die Prüfung -->
+        <svg class="mg-flow" viewBox="0 0 32 32" aria-hidden="true" focusable="false">
+          <rect class="mgf-plate" width="32" height="32" rx="8"/>
+          <path class="mgf-line" d="M16 16V7.5M16 16 8 23M16 16l8 7"/>
+          <path class="mgf-line mgf-base" d="M8 23h16"/>
+          <circle class="mgf-dot mgf-in1" r="1.15"/><circle class="mgf-dot mgf-in2" r="1.15"/><circle class="mgf-dot mgf-out" r="1.15"/>
+          <circle class="mgf-node" cx="16" cy="7.5" r="2.3"/>
+          <circle class="mgf-node" cx="8" cy="23" r="2.3"/>
+          <circle class="mgf-node mgf-result" cx="24" cy="23" r="2.3"/>
+          <circle class="mgf-node mgf-hub" cx="16" cy="16" r="3"/>
+        </svg>
+        <h3 class="steps-title" id="auftrag" data-i18n="ag.stepsh">So läuft ein Auftrag</h3>
+      </div>
       <div class="steps fade-in">
         <div class="step">
           <div class="step-n">1</div>
@@ -913,7 +961,7 @@
       </div>
       <p class="dl-note" data-i18n="dl.winnote">Windows: Die Datei mit <b>Setup</b> im Namen installiert sich und aktualisiert sich später selbst. Die Datei ohne „Setup“ ist die portable Fassung für Rechner ohne Installationsrechte – sie läuft direkt, aktualisiert sich aber nicht.</p>
       <p class="dl-note"><a href="https://github.com/bydb/mindgraph-notes/releases/latest" target="_blank" rel="noopener noreferrer" data-i18n="dl.all">Alle Downloads (deb, snap, zip …)</a></p>
-      <div class="release-line" id="changelog" data-i18n="release.lead"><b>Neu in Version 1.4.21:</b> Der Chat im Agent-Tab beantwortet Fragen jetzt auch aus Ihren eigenen Notizen, mit Quellenangaben unter der Antwort. Gesucht wird immer auf Ihrem Rechner; an einen Anbieter im Netz gehen Auszüge nur, wenn Sie das eigens freigeben. Außerdem behoben: Ein fehlendes Signaturbild verhindert den Mailversand nicht mehr, und Rückfragen zeigen „Abbrechen“ statt „Cancel“. <a href="https://github.com/bydb/mindgraph-notes/releases/latest" target="_blank" rel="noopener noreferrer">Release Notes</a></div>
+      <div class="release-line" id="changelog" data-i18n="release.lead"><b>Neu in Version 1.4.22:</b> Fragen an Ihre Notizen verstehen jetzt Zeitangaben: Bei „diese Woche“, „gestern“ oder „in den letzten 3 Tagen“ sucht die App nur in Notizen aus diesem Zeitraum. Unter der Frage steht, welcher Zeitraum gemeint ist, und ein Klick sucht ohne Zeitraum. Dafür muss der Vault-Index einmal neu aufgebaut werden; das geht schnell, weil Vorhandenes übernommen wird. <a href="https://github.com/bydb/mindgraph-notes/releases/latest" target="_blank" rel="noopener noreferrer">Release Notes</a></div>
     </div>
   </section>
 
@@ -973,7 +1021,7 @@
     const translations = {
       de: {
         "hero.release": "Stabil · Version {vs}",
-        "release.lead": "<b>Neu in Version {vs}:</b> Der Chat im Agent-Tab beantwortet Fragen jetzt auch aus Ihren eigenen Notizen, mit Quellenangaben unter der Antwort. Gesucht wird immer auf Ihrem Rechner; an einen Anbieter im Netz gehen Auszüge nur, wenn Sie das eigens freigeben. Außerdem behoben: Ein fehlendes Signaturbild verhindert den Mailversand nicht mehr, und Rückfragen zeigen „Abbrechen“ statt „Cancel“. <a href=\"https://github.com/bydb/mindgraph-notes/releases/latest\" target=\"_blank\" rel=\"noopener noreferrer\">Release Notes</a>"
+        "release.lead": "<b>Neu in Version {vs}:</b> Fragen an Ihre Notizen verstehen jetzt Zeitangaben: Bei „diese Woche“, „gestern“ oder „in den letzten 3 Tagen“ sucht die App nur in Notizen aus diesem Zeitraum. Unter der Frage steht, welcher Zeitraum gemeint ist, und ein Klick sucht ohne Zeitraum. Dafür muss der Vault-Index einmal neu aufgebaut werden; das geht schnell, weil Vorhandenes übernommen wird. <a href=\"https://github.com/bydb/mindgraph-notes/releases/latest\" target=\"_blank\" rel=\"noopener noreferrer\">Release Notes</a>"
       },
       en: {
         "meta.title": "MindGraph Notes – The AI agent that stays in-house",
@@ -1225,7 +1273,7 @@
         "dl.sub": "Install, choose a folder, get started – a starter folder to try things out is included. Existing Markdown or Obsidian notes open directly.",
         "dl.winnote": "Windows: the file with <b>Setup</b> in its name installs the app and keeps it updated. The file without “Setup” is the portable version for computers without installation rights – it runs directly but does not update itself.",
         "dl.all": "All downloads (deb, snap, zip …)",
-        "release.lead": "<b>New in version {vs}:</b> The chat in the Agent tab now also answers questions from your own notes, with sources listed under the answer. The search always runs on your computer; excerpts go to an online provider only if you explicitly allow it. Also fixed: a missing signature image no longer blocks sending mail. <a href=\"https://github.com/bydb/mindgraph-notes/releases/latest\" target=\"_blank\" rel=\"noopener noreferrer\">Release notes</a>",
+        "release.lead": "<b>New in version {vs}:</b> Questions to your notes now understand time: for “this week”, “yesterday” or “in the last 3 days” the app searches only notes from that period. The period is shown under the question, and one click searches without it. The vault index has to be rebuilt once for this; that is quick because existing data is reused. <a href=\"https://github.com/bydb/mindgraph-notes/releases/latest\" target=\"_blank\" rel=\"noopener noreferrer\">Release notes</a>",
 
         "faq.label": "FAQ",
         "faq.h": "Answered briefly.",
