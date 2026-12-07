@@ -27,7 +27,7 @@ import { isMcpAgentToolName } from '../../shared/mcp'
 import { mcpPromptBlock } from '../mcp/agentTools'
 import { nextSeq, recordToolUse, forgetFolderFileRead, type AgentRun } from './runRegistry'
 import { chatContextBlock } from './chatContext'
-import { CUT_AFTER_RESULT_NOTE, CUT_TEXT_MESSAGE, MAX_OUTPUT_CUTS, cutToolCallMessage, repeatedCutMessage } from './outputCut'
+import { CUT_AFTER_RESULT_NOTE, cutTextMessage, MAX_OUTPUT_CUTS, cutToolCallMessage, repeatedCutMessage } from './outputCut'
 
 // 12 statt 8: recherche-lastige Läufe (viele note_read/note_search vor dem Schreiben)
 // brauchen Luft für die Schreib-Iteration plus eine Fehler-Korrektur — real lief ein
@@ -396,11 +396,17 @@ export async function runNoteAgentLoop(params: NoteAgentLoopParams): Promise<Not
   // Punkt 1 (01.10.2026): Ein PowerPoint-Skill war geladen, aber am Ende liegt keine .pptx
   // vor — real passiert in einem Web-Lauf, als write_pptx dort noch gesperrt war; man sah
   // nur eine .md ohne Erklärung. Der Hinweis steht deterministisch in der Abschlussnachricht.
+  // Endete der Lauf an der Ausgabegrenze (outputCut.ts), ist DAS der Grund für ein fehlendes
+  // Format — nicht das Modell. Real am 07.12.2026: „wähle ein anderes Modell“ unter einem
+  // Abbruch, den die App-eigene Ausgabegrenze ausgelöst hatte.
+  let endedByOutputCut = false
   const pptxHint = (): string => {
     if (!run.expectedPptxSkill) return ''
     if (Array.from(run.results.values()).some(r => r.kind === 'pptx')) return ''
     const why = !allowed.has('write_pptx')
       ? 'In diesem Lauf stand das PowerPoint-Werkzeug nicht zur Verfügung.'
+      : endedByOutputCut
+        ? 'Der Lauf endete an der Ausgabegrenze, bevor die Präsentation geschrieben war. Lass sie in einem eigenen Auftrag erstellen, mit weniger Folien oder kürzeren Texten.'
       : run.results.size > 0
         ? 'Der Agent hat stattdessen ein anderes Format geschrieben. Starte den Auftrag erneut oder wähle ein anderes Modell.'
         : 'Der Lauf hat keine Präsentation erzeugt. Starte den Auftrag erneut oder wähle ein anderes Modell.'
@@ -425,6 +431,8 @@ export async function runNoteAgentLoop(params: NoteAgentLoopParams): Promise<Not
       ? 'Mit eingeschalteter Webrecherche gibt es das Zeichenwerkzeug nicht, weil eine Zeichnung keinen Platz für die Quellenangaben hat. Starte den Auftrag ohne Web. Wenn du Inhalte aus dem Netz brauchst: erst mit Web eine Notiz recherchieren lassen, dann daraus ohne Web die Zeichnung.'
       : !allowed.has('write_excalidraw')
         ? 'In diesem Lauf stand das Zeichenwerkzeug nicht zur Verfügung.'
+        : endedByOutputCut
+          ? 'Der Lauf endete an der Ausgabegrenze, bevor die Zeichnung entstanden ist. Lass sie in einem eigenen Auftrag erstellen.'
         : 'Das Modell hat das Zeichenwerkzeug nicht erfolgreich aufgerufen. Starte den Auftrag erneut oder wähle ein anderes Modell.'
     return `${subject} ${why}`
   }
@@ -727,19 +735,22 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
         // Fertige Ergebnisse gehen nicht verloren: Lauf endet mit Vermerk statt als Fehler.
         // Im Web-Lauf zählt nur das geschriebene Ergebnis — ein Bild allein erfüllt den Vertrag nicht.
         const resultDone = run.web ? run.web.wrote : run.results.size > 0
+        endedByOutputCut = true
         if (resultDone) {
           run.transcript = messages.slice(); run.transcriptTokens = usedTokens(budget)
           return { text: withFormatHint(CUT_AFTER_RESULT_NOTE), hitMaxIterations: false, cost: await costOfCalls(callUsages, chatOptions) }
         }
-        throw failWithHint(repeatedCutMessage(outputCuts))
+        // Cloud: die Grenze ist das von der App gesetzte max_tokens, kein Modellmerkmal.
+        const cloudCap = isCloudChatBackend(chatOptions.backend) ? chatOptions.maxTokens : undefined
+        throw failWithHint(repeatedCutMessage(outputCuts, { cloudCap }))
       }
       if (result.toolCalls.length > 0) {
         // Jeder Aufruf braucht eine Antwort, sonst lehnen OpenAI-kompatible Server den Verlauf ab.
         for (const call of result.toolCalls) {
-          pushMessage({ role: 'tool', tool_call_id: call.id, tool_name: call.name, content: cutToolCallMessage(call.name) })
+          pushMessage({ role: 'tool', tool_call_id: call.id, tool_name: call.name, content: cutToolCallMessage(call.name, { allowSplit: !run.web }) })
         }
       } else {
-        pushMessage({ role: 'user', content: CUT_TEXT_MESSAGE })
+        pushMessage({ role: 'user', content: cutTextMessage({ allowSplit: !run.web }) })
       }
       continue
     }

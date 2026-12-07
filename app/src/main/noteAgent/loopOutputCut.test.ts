@@ -15,6 +15,7 @@ vi.mock('../llm/chatClient', async (orig) => ({
 import { chatWithTools, type ChatMessage } from '../llm/chatClient'
 import { runNoteAgentLoop } from './loop'
 import type { AgentRun } from './runRegistry'
+import { cutToolCallMessage } from './outputCut'
 
 const mockChat = chatWithTools as unknown as ReturnType<typeof vi.fn>
 let vault: string
@@ -88,6 +89,7 @@ describe('abgeschnittene Modellantwort', () => {
     const last = snapshots[1].at(-1)!
     expect(last.role).toBe('user')
     expect(last.content).toContain('abgeschnitten')
+    expect(last.content).toContain('mehrere Dateien im selben Format')
   })
 
   it('meldet auch nach fertigem Ergebnis jedes Abschneiden zurück — darin kann ein zweiter Schreibaufruf stecken (F01)', async () => {
@@ -139,5 +141,54 @@ describe('abgeschnittene Modellantwort', () => {
     // Kein vorzeitiger Erfolg: der Loop meldet das Abschneiden und läuft weiter (danach der Web-Schubs).
     expect(mockChat.mock.calls.length).toBeGreaterThanOrEqual(2)
     expect(snapshots[1].at(-1)!.content).toContain('abgeschnitten')
+  })
+})
+
+// Real am 07.12.2026 (run-4e4109975cca0862): Lehrgang in einer Datei über ein Cloud-Modell,
+// zweimal 8192 Token. Die Meldungen rieten zu einem anderen Modell, obwohl die App die
+// Grenze setzt, und der Begriffsnetz-Hinweis gab dem Modell die Schuld.
+describe('Meldungen nach Abbruch an der Ausgabegrenze', () => {
+  const cloudLoop = (run: AgentRun) =>
+    runNoteAgentLoop({ run, noteContent: '', agentMemory: '', chatOptions: { backend: 'openrouter', maxTokens: 8_192 } as never, onStep: vi.fn() })
+
+  it('nennt im Cloud-Lauf die Grenze der App und rät nicht zu einem anderen Modell', async () => {
+    replies(cutWrite('tc1'), cutWrite('tc2'))
+    const err = await cloudLoop(makeRun()).catch(e => e as Error)
+    expect(err).toBeInstanceOf(Error)
+    const text = (err as Error).message
+    expect(text).toContain('2-mal abgeschnitten')
+    expect(text).toContain('8.192 Token')
+    expect(text).toContain('Teile den Auftrag auf')
+    expect(text).not.toContain('Modell mit längerer Ausgabe')
+  })
+
+  it('lässt lokal den Rat zu einem Modell mit längerer Ausgabe stehen', async () => {
+    replies(cutWrite('tc1'), cutWrite('tc2'))
+    await expect(loop(makeRun())).rejects.toThrow(/Modell mit längerer Ausgabe/)
+  })
+
+  it('begründet die fehlende Zeichnung mit der Ausgabegrenze, nicht mit dem Modell', async () => {
+    const run = makeRun()
+    ;(run as unknown as { expectedMindmapSkill: string }).expectedMindmapSkill = 'Begriffsnetz'
+    replies(cutWrite('tc1'), cutWrite('tc2'))
+    const text = ((await cloudLoop(run).catch(e => e)) as Error).message
+    expect(text).toContain('Der Skill „Begriffsnetz“ verlangt eine Excalidraw-Zeichnung')
+    expect(text).toContain('endete an der Ausgabegrenze')
+    expect(text).not.toContain('anderes Modell')
+    expect(text).not.toContain('nicht erfolgreich aufgerufen')
+  })
+
+  it('schlägt dem Modell nach dem ersten Abschneiden das Aufteilen auf mehrere Dateien vor', async () => {
+    replies(cutWrite('tc1'), { text: 'ok' })
+    await loop(makeRun())
+    const toolReply = snapshots[1].at(-1)!.content ?? ''
+    expect(toolReply).toContain('mehrere Dateien im selben Format')
+    expect(toolReply).toContain('im verlangten Format')
+  })
+
+  it('schlägt das Aufteilen nicht vor, wo nur ein Schreibaufruf erlaubt ist oder das Werkzeug keinen Fließtext schreibt', () => {
+    expect(cutToolCallMessage('write_note', { allowSplit: false })).not.toContain('mehrere Dateien')
+    expect(cutToolCallMessage('write_excalidraw', { allowSplit: true })).not.toContain('mehrere Dateien')
+    expect(cutToolCallMessage('write_html', { allowSplit: true })).toContain('mehrere Dateien')
   })
 })
