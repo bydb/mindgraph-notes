@@ -103,9 +103,9 @@ describe('describe_image im Loop', () => {
 })
 
 describe('Zeitgrenze eines Modellaufrufs', () => {
-  it('lokal 20 Minuten, Cloud 10 Minuten — und der Lauf reicht sie an den Aufruf durch', async () => {
+  it('lokal und Cloud 20 Minuten — und der Lauf reicht sie an den Aufruf durch', async () => {
     expect([agentRequestTimeoutMs('ollama'), agentRequestTimeoutMs('lmstudio'), agentRequestTimeoutMs(undefined)]).toEqual([1_200_000, 1_200_000, 1_200_000])
-    expect([agentRequestTimeoutMs('openrouter'), agentRequestTimeoutMs('llmbase')]).toEqual([600_000, 600_000])
+    expect([agentRequestTimeoutMs('openrouter'), agentRequestTimeoutMs('llmbase')]).toEqual([1_200_000, 1_200_000])
     await offered([await attach('notiz.txt')])
     expect((mockChat.mock.calls[0][2] as { timeoutMs: number }).timeoutMs).toBe(1_200_000)
   })

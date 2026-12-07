@@ -25,7 +25,7 @@ import { isCloudModel, rememberRemoteOllamaModels } from '../../shared/modelComp
 import { parseOllamaModels } from '../ollamaCapabilities'
 import { assertCloudAllowed, assertLocalOllamaModel } from './localOnlyGuard'
 import { recordLlmRun, trackPendingTelemetry } from './telemetry'
-import { getModelContextLength, getModelImageInput, getModelPricing } from './cloudPricing'
+import { getModelContextLength, getModelImageInput, getModelMaxOutput, getModelPricing } from './cloudPricing'
 import { parseCallUsage, parseModelPricing, sumCalls, type CallUsage, type ModelPricing, type RunCost } from '../../shared/llmCost'
 import { friendlyOllamaError, isOllamaToolCallParseError } from '../../shared/ollamaError'
 
@@ -1167,6 +1167,19 @@ export async function catalogContextLength(
     wait.signal?.addEventListener('abort', onAbort, { once: true })
     void lookup.then(finish)
   })
+}
+
+/**
+ * Größte Ausgabe je Antwort laut Katalog des Cloud-Anbieters; null bei lokalen Wegen oder ohne
+ * Angabe. Nutzt denselben Katalogabruf wie catalogContextLength — danach aufgerufen, wartet es nicht.
+ */
+export async function catalogMaxOutputTokens(opts: ChatOptions): Promise<number | null> {
+  if (!isCloudChatBackend(opts.backend)) return null
+  const backend = opts.backend as CloudChatBackend
+  const model = (backend === 'llmbase' ? opts.llmbaseModel : opts.openrouterModel)?.trim()
+  if (!model) return null
+  const apiKey = (backend === 'llmbase' ? opts.llmbaseApiKey : opts.openrouterApiKey)?.trim()
+  return getModelMaxOutput(backend, CLOUD_PROVIDERS[backend].baseUrl, model, apiKey).catch(() => null)
 }
 
 /** Nimmt das Cloud-Modell Bilder an (Katalog)? 'unknown' bei lokalen Wegen oder ohne Angabe. */

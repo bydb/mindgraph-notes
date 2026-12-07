@@ -574,6 +574,7 @@ export function registerNoteAgentIpc(deps: NoteAgentIpcDeps): void {
       if (isCloudChatBackend(chatOptions.backend)) {
         chatOptions = {
           ...chatOptions,
+          // Untergrenze. Kennt der Katalog das Modell, hebt der Loop sie an (chooseCloudOutputCap).
           maxTokens: 8_192,
           zeroDataRetention: chatOptions.backend === 'openrouter'
         }

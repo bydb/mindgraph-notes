@@ -21,6 +21,40 @@ export const ASSUMED_CONTEXT_WINDOW = 32_768
  * ist der Wert eine Planungsgröße, keine Garantie (F36).
  */
 export const ASSUMED_OUTPUT_RESERVE = 8_192
+/**
+ * Obergrenze der Ausgabe je Cloud-Antwort, wenn der Katalog das Modell kennt.
+ *
+ * Anlass (07.12.2026, run-4e4109975cca0862): Die feste Grenze von 8 192 Token schnitt einen
+ * Lehrgang zweimal ab, obwohl das Modell laut Katalog 943 718 Ausgabe-Token erlaubt. Messung
+ * aus der Telemetrie (141 Cloud-Läufe seit 02.09.2026): 17 Läufe mit abgeschnittenem Aufruf,
+ * 4 davon fehlgeschlagen; in 12 von 22 abgeschnittenen Aufrufen verbrauchten allein die
+ * Denkschritte 3 000 bis 8 192 Token — sie zählen bei den Anbietern zur Ausgabe.
+ * Gegenprobe am selben Auftrag (gemini-4-neon über OpenRouter, 07.12.2026): mit 8 192 scheiterten
+ * 3 von 3 Läufen (je zweimal abgeschnitten, rund 0,44 USD ohne Ergebnis), mit 32 768 lieferten
+ * 3 von 3 ein vollständiges Ergebnis (0,51 / 1,14 / 0,57 USD; der Schreibaufruf brauchte rund
+ * 20 000 Token). Ein Lauf stieß auch an die neue Grenze — 15 752 Token Denkschritte — und kam
+ * erst über den Rat zum Aufteilen (outputCut.ts) ans Ziel. Die Grenze allein genügt also nicht.
+ * 32 768 statt des Katalogwerts, weil eine Antwort ohne Streaming in die Zeitgrenze eines
+ * Aufrufs passen muss und ein entgleistes Modell sonst unbegrenzt Kosten erzeugt.
+ */
+export const CLOUD_OUTPUT_CAP_MAX = 32_768
+
+/**
+ * `max_tokens` eines Cloud-Aufrufs. Nie unter `fallback` (bisheriges Verhalten), nie über
+ * dem Katalogwert des Modells, nie mehr als ein Viertel des Fensters — die Ausgabe-Reserve
+ * geht vom Platz zum Lesen ab. Ohne Katalogfenster (LLMBase ohne Angabe, Katalog zu spät)
+ * bleibt es bei `fallback`: bei angenommenen 32 768 Token wäre sonst das halbe Fenster reserviert.
+ */
+export function chooseCloudOutputCap(
+  catalogMaxOutput: number | null | undefined,
+  window: ContextWindow,
+  fallback = ASSUMED_OUTPUT_RESERVE
+): number {
+  if (window.source !== 'catalog') return fallback
+  if (typeof catalogMaxOutput !== 'number' || !Number.isFinite(catalogMaxOutput) || catalogMaxOutput <= 0) return fallback
+  return Math.max(fallback, Math.floor(Math.min(catalogMaxOutput, CLOUD_OUTPUT_CAP_MAX, window.tokens / 4)))
+}
+
 /** Höchstens dieser Anteil des Fensters für EIN Werkzeugergebnis. */
 export const TOOL_RESULT_SHARE = 0.25
 /** Unter dieser Ausgabe-Reserve wird vor dem Senden gestoppt statt überzulaufen. */

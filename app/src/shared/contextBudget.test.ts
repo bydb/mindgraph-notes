@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  chooseCloudOutputCap, CLOUD_OUTPUT_CAP_MAX,
   addToBudget, createContextBudget, estimateTokens, hasRoomForNextCall, isReadLocked, linesFittingTokens,
   maxToolResultTokens, recordServerPromptTokens, remainingForInput, resolveContextWindow, upgradeContextWindow, usedTokens,
   ASSUMED_CONTEXT_WINDOW, CATALOG_WINDOW_MAX, contextGauge, snapshotBudget
@@ -184,5 +185,33 @@ describe('upgradeContextWindow (Katalog kommt nach dem Start)', () => {
     // Kleines Modell im Katalog verkleinert nie.
     expect(upgradeContextWindow(budget, { tokens: ASSUMED_CONTEXT_WINDOW, source: 'assumed' }, 'openrouter', 16_000)).toBeNull()
     expect(budget.window).toBe(ASSUMED_CONTEXT_WINDOW)
+  })
+})
+
+// 07.12.2026: feste 8 192 Token schnitten einen Lehrgang zweimal ab, das Modell erlaubte 943 718.
+describe('chooseCloudOutputCap (Ausgabegrenze je Cloud-Antwort)', () => {
+  const catalog = (tokens: number) => ({ tokens, source: 'catalog' as const })
+
+  it('hebt bei großem Fenster auf die Obergrenze an, nie auf den rohen Katalogwert', () => {
+    expect(chooseCloudOutputCap(943_718, catalog(400_000))).toBe(CLOUD_OUTPUT_CAP_MAX)
+  })
+
+  it('bleibt unter dem Katalogwert des Modells', () => {
+    expect(chooseCloudOutputCap(16_384, catalog(400_000))).toBe(16_384)
+  })
+
+  it('reserviert höchstens ein Viertel des Fensters', () => {
+    expect(chooseCloudOutputCap(128_000, catalog(60_000))).toBe(15_000)
+  })
+
+  it('fällt nie unter die bisherige Grenze', () => {
+    expect(chooseCloudOutputCap(4_096, catalog(400_000))).toBe(8_192)
+  })
+
+  it('bleibt ohne Katalogwert oder ohne Katalogfenster bei der bisherigen Grenze', () => {
+    expect(chooseCloudOutputCap(null, catalog(400_000))).toBe(8_192)
+    expect(chooseCloudOutputCap(undefined, catalog(400_000))).toBe(8_192)
+    expect(chooseCloudOutputCap(943_718, { tokens: 32_768, source: 'assumed' })).toBe(8_192)
+    expect(chooseCloudOutputCap(943_718, { tokens: 65_536, source: 'num_ctx' })).toBe(8_192)
   })
 })

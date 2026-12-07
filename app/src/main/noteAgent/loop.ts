@@ -10,13 +10,13 @@ import { asksForMindmap } from '../../shared/mindmapIntent'
 import { describeShellGuardrails } from '../../shared/shellGuardrails'
 import { computerVerbLabel, COMPUTER_TOOL_BY_VERB } from '../../shared/computerControl'
 import { chatWithTools, type ChatMessage, type ChatOptions } from '../llm/chatClient'
-import { catalogContextLength, costOfCalls, warmPricingCache, isCloudChatBackend } from '../llm/chatClient'
+import { catalogContextLength, catalogMaxOutputTokens, costOfCalls, warmPricingCache, isCloudChatBackend } from '../llm/chatClient'
 import type { CallUsage, RunCost } from '../../shared/llmCost'
 import { endsWithQuestion } from '../../shared/agentClosingQuestion'
 import { looksTruncated, contextTruncationMessage, AGENT_NUM_CTX, AGENT_NUM_CTX_WEB } from '../../shared/contextGuard'
 import {
   addToBudget, createContextBudget, estimateTokens, hasRoomForNextCall, isReadLocked, maxToolResultTokens,
-  recordServerPromptTokens, remainingForInput, resolveContextWindow, upgradeContextWindow, usedTokens, snapshotBudget, creditCompaction, ASSUMED_OUTPUT_RESERVE, TOOL_RESULT_SHARE, type ContextSnapshot
+  recordServerPromptTokens, remainingForInput, resolveContextWindow, upgradeContextWindow, usedTokens, snapshotBudget, creditCompaction, chooseCloudOutputCap, ASSUMED_OUTPUT_RESERVE, TOOL_RESULT_SHARE, type ContextSnapshot
 } from '../../shared/contextBudget'
 import { compactReadResults, refreshCompacted, COMPACTED_PREFIX } from './compaction'
 import { getContextAttachmentInfos, getShellAttachmentPaths, listAllFolderFiles } from './contextFiles'
@@ -272,11 +272,13 @@ ${noteExcerpt}`
  * Zeitgrenze EINES Modellaufrufs im Agent-Lauf. Lokal 20 Minuten (seit 23.11.2026, vorher 10):
  * qwen3.8:27b-mlx schrieb das Veranstaltungsjournal in einem Aufruf mit 13 082 Ausgabe-Token
  * (samt verborgenem Denken) — bei 30 Token/s 533 s, bei 22 Token/s über 600 s. Zwei von drei
- * Läufen brachen deshalb ohne Ergebnis ab. Cloud-Modelle schreiben schneller, dort bleibt es
- * bei 10 Minuten.
+ * Läufen brachen deshalb ohne Ergebnis ab. Cloud seit 07.12.2026 ebenfalls 20 Minuten (vorher
+ * 10): mit der Ausgabegrenze aus dem Katalog (bis 32 768 Token, chooseCloudOutputCap) braucht
+ * eine volle Antwort bei gemessenen 58 Token/s rund 565 s — ohne Streaming wäre sie nach
+ * 600 s samt Kosten verloren.
  */
-export function agentRequestTimeoutMs(backend: ChatOptions['backend'] | undefined): number {
-  return isCloudChatBackend(backend) ? 600_000 : 1_200_000
+export function agentRequestTimeoutMs(_backend: ChatOptions['backend'] | undefined): number {
+  return 1_200_000
 }
 
 /**
@@ -510,6 +512,12 @@ export async function runNoteAgentLoop(params: NoteAgentLoopParams): Promise<Not
     systemMessage.content += `
 
 GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, vom Nutzer eingestellt): Die Warnung vor vollem Kontext gilt hier nicht. Meint der Auftrag den Ordner als Ganzes (Überblick, Abläufe, Zusammenhänge, Zusammenfassung) und zeigt das Manifest höchstens etwa 30 lesbare Dateien, dann lies JEDE lesbare Datei des Manifests mit read_context_file, bevor du schreibst — keine Auswahl, keine Stichprobe. Hilfsdateien ohne Inhalt zum Thema (Schriften, Skripte, Stylesheets, Lizenzen) lässt du aus. Bei mehr Dateien bleibt folder_digest der Weg. Nenne im Ergebnis jede Datei, die du nicht gelesen hast, mit Grund.`
+  }
+  // Cloud: Ausgabegrenze am Modell ausrichten statt fest bei 8 192 (chooseCloudOutputCap).
+  // Erst hier, weil sie vom Fenster abhängt; der Katalog liegt nach dem Abruf oben im Cache.
+  // Kam er nicht rechtzeitig, bleibt dieser Lauf bei der festen Grenze aus ipc.ts.
+  if (isCloudChatBackend(chatOptions.backend) && chatOptions.maxTokens && contextWindow.source === 'catalog') {
+    chatOptions.maxTokens = chooseCloudOutputCap(await catalogMaxOutputTokens(chatOptions), contextWindow, chatOptions.maxTokens)
   }
   ctx.contextWindowTokens = contextWindow.tokens
   const budget = createContextBudget(contextWindow.tokens, chatOptions.maxTokens ?? ASSUMED_OUTPUT_RESERVE)
