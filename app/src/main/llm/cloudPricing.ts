@@ -23,8 +23,8 @@ interface CacheEntry {
   // Bildeingabe laut Katalog: OpenRouter `architecture.input_modalities`, LLMBase laut Codex F34
   // `input_modalities` auf oberster Ebene (dort noch nicht am echten Zugang geprüft).
   imageInputByModel: Map<string, boolean>
-  // Größte Ausgabe je Antwort laut Katalog (OpenRouter `top_provider.max_completion_tokens`).
-  // LLMBase nennt den Wert nicht (Stand 07.12.2026) — dort bleibt die Karte leer.
+  // Größte Ausgabe je Antwort laut Katalog: `top_provider.max_completion_tokens`, bei OpenRouter
+  // und bei LLMBase (dort zusätzlich `max_output_length`; am Livekatalog geprüft, 07.12.2026).
   maxOutputByModel: Map<string, number>
 }
 
@@ -46,7 +46,7 @@ async function refresh(backend: CloudChatBackend, baseUrl: string, apiKey: strin
     signal: AbortSignal.timeout(10000)
   })
   if (!res.ok) throw new Error(`Preiskatalog ${backend}: ${res.status}`)
-  const json = await res.json() as { data?: Array<{ id?: string; pricing?: unknown; context_length?: unknown; input_modalities?: unknown; architecture?: { input_modalities?: unknown }; top_provider?: { max_completion_tokens?: unknown } }> }
+  const json = await res.json() as { data?: Array<{ id?: string; pricing?: unknown; context_length?: unknown; input_modalities?: unknown; architecture?: { input_modalities?: unknown }; top_provider?: { max_completion_tokens?: unknown }; max_output_length?: unknown }> }
   const byModel = new Map<string, ModelPricing>()
   const contextByModel = new Map<string, number>()
   const imageInputByModel = new Map<string, boolean>()
@@ -60,7 +60,7 @@ async function refresh(backend: CloudChatBackend, baseUrl: string, apiKey: strin
     }
     const modalities = m.architecture?.input_modalities ?? m.input_modalities
     if (Array.isArray(modalities)) imageInputByModel.set(m.id, modalities.includes('image'))
-    const maxOut = m.top_provider?.max_completion_tokens
+    const maxOut = m.top_provider?.max_completion_tokens ?? m.max_output_length
     if (typeof maxOut === 'number' && Number.isFinite(maxOut) && maxOut > 0) maxOutputByModel.set(m.id, maxOut)
   }
   cache.set(backend, { fetchedAt: Date.now(), byModel, contextByModel, imageInputByModel, maxOutputByModel })

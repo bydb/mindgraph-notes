@@ -34,6 +34,8 @@ export const ASSUMED_OUTPUT_RESERVE = 8_192
  * 3 von 3 ein vollständiges Ergebnis (0,51 / 1,14 / 0,57 USD; der Schreibaufruf brauchte rund
  * 20 000 Token). Ein Lauf stieß auch an die neue Grenze — 15 752 Token Denkschritte — und kam
  * erst über den Rat zum Aufteilen (outputCut.ts) ans Ziel. Die Grenze allein genügt also nicht.
+ * Gegenprobe mit deepseek-v4.1-flash: fertig in 322 s für 0,04 USD, aber ein Aufruf verbrauchte
+ * 18 202 von 32 000 Token für Denkschritte und wurde abgeschnitten, erst der zweite kam durch.
  * 32 768 statt des Katalogwerts, weil eine Antwort ohne Streaming in die Zeitgrenze eines
  * Aufrufs passen muss und ein entgleistes Modell sonst unbegrenzt Kosten erzeugt.
  */
@@ -42,7 +44,7 @@ export const CLOUD_OUTPUT_CAP_MAX = 32_768
 /**
  * `max_tokens` eines Cloud-Aufrufs. Nie unter `fallback` (bisheriges Verhalten), nie über
  * dem Katalogwert des Modells, nie mehr als ein Viertel des Fensters — die Ausgabe-Reserve
- * geht vom Platz zum Lesen ab. Ohne Katalogfenster (LLMBase ohne Angabe, Katalog zu spät)
+ * geht vom Platz zum Lesen ab. Ohne Katalogfenster (Modell ohne Angabe, Katalog zu spät)
  * bleibt es bei `fallback`: bei angenommenen 32 768 Token wäre sonst das halbe Fenster reserviert.
  */
 export function chooseCloudOutputCap(
