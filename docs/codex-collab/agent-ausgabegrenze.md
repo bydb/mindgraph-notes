@@ -491,3 +491,18 @@ ein Modell, dessen Anbieter Werkzeugaufrufe im Strom anders stückelt, ist nicht
 Zeitgrenze für „kein Byte seit N Sekunden“ gibt es bewusst noch nicht: wie oft LLMBase Lebenszeichen
 schickt, ist nicht gemessen.
 
+
+### Nachtest am Bildschirm (08.12.2026, abends)
+
+- **Fehler gefunden und behoben:** Ein Lauf über OpenRouter starb im dritten Aufruf nach rund 190 s mit
+  `net::ERR_QUIC_PROTOCOL_ERROR`. Der Fehler stand nicht in der Liste der Verbindungsabbrüche: keine
+  Wiederholung, roher Fehlertext beim Nutzer, Lauf verloren. Jetzt zählen Protokollfehler der
+  langlebigen Verbindung (`ERR_QUIC_PROTOCOL_ERROR`, `ERR_HTTP2_PROTOCOL_ERROR`, `ERR_HTTP2_PING_FAILED`,
+  `ERR_INCOMPLETE_CHUNKED_ENCODING`) als Abriss; dazu eine Protokollzeile mit der Dauer bis zum Abbruch.
+  Nur per Test belegt — der Fehler trat in den drei folgenden Läufen nicht wieder auf. Warum der Aufruf
+  190 s stand, ist ungeklärt (Verdacht: Strom ohne Bytes); eine Stillstandsgrenze fehlt weiterhin.
+- **Kostengrenze, Weitermachen:** Grenze 0,01 USD, Lauf hielt nach fünf Aufrufen mit einem Ergebnis an.
+  Das Antwortfeld ist gesperrt, solange das Ergebnis offen ist (Hinweis darunter); nach dem Übernehmen
+  und der Antwort lief der Agent weiter und schrieb das Übungsheft.
+- **Abbrechen im Strom:** mitten in der langen Antwort geklickt, Lauf nach 0,2 s beendet („Abgebrochen.“),
+  keine Wiederholung im Protokoll.
