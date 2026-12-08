@@ -663,6 +663,21 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
   // auch vor dem ersten, wenn davor schon bezahlte Hilfsaufrufe liefen (Auffrischen bei einer
   // Fortsetzung, Verdichten; agy F23). An diesen Stellen ist jeder Werkzeugaufruf beantwortet,
   // der Verlauf also fortsetzbar.
+  // Verlauf für „Antworten und weitermachen“ ablegen. Endet der Lauf direkt nach einer werkzeuglos
+  // abgeschnittenen Antwort, steht ihr Bruchstück noch im Verlauf, und der Hinweis dahinter
+  // entfällt bei der Fortsetzung (F24). Wie in F16 ersetzen und nicht mitzählen — sonst hält das
+  // Modell den halben Text für seine Antwort, und der Folgelauf erbt Platz, den es nicht mehr
+  // braucht (agy F28, F29). Eine Stelle für jeden Ausstieg, an dem ein Bruchstück offen sein kann.
+  const saveTranscript = (): void => {
+    let ghostTokens = 0
+    if (cutFragment && messages.includes(cutFragment)) {
+      ghostTokens = Math.max(0, estimateTokens(cutFragment.content ?? '') - estimateTokens(CUT_FRAGMENT_PLACEHOLDER))
+      messages[messages.indexOf(cutFragment)] = { role: 'assistant', content: CUT_FRAGMENT_PLACEHOLDER }
+      cutFragment = null
+    }
+    run.transcript = messages.slice(); run.transcriptTokens = Math.max(0, usedTokens(budget) - ghostTokens)
+  }
+
   const stopAtCostLimit = async (): Promise<NoteAgentLoopResult | null> => {
     if (!params.costLimitUsd || callUsages.length === 0) return null
     const costSoFar = await costOfCalls(callUsages, chatOptions)
@@ -680,19 +695,13 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
     const text = costLimitMessage(spent, params.costLimitUsd, names, { continuable: !run.web })
     // Web-Lauf ohne geschriebenes Ergebnis: wie beim Runden-Limit ein Fehler, kein Abschluss.
     if (run.web && !run.web.wrote) throw failWithHint(text)
-    // Hielt der Lauf direkt nach einer abgeschnittenen Antwort an, steht ihr Bruchstück noch im
-    // Verlauf, und der Hinweis dahinter entfällt bei der Fortsetzung (F24). Wie in F16 ersetzen,
-    // damit das Modell den halben Text nicht für seine Antwort hält (agy F28).
-    let ghostTokens = 0
-    if (cutFragment && messages.includes(cutFragment)) {
-      ghostTokens = Math.max(0, estimateTokens(cutFragment.content ?? '') - estimateTokens(CUT_FRAGMENT_PLACEHOLDER))
-      messages[messages.indexOf(cutFragment)] = { role: 'assistant', content: CUT_FRAGMENT_PLACEHOLDER }
-    }
-    run.transcript = messages.slice(); run.transcriptTokens = Math.max(0, usedTokens(budget) - ghostTokens)
+    saveTranscript()
     // Ohne Format-Hinweis: der schöbe ein fehlendes Ergebnis auf das Modell, angehalten hat aber die Grenze.
     return { text, hitMaxIterations: false, cost: costSoFar, stoppedAtCostLimit: true }
   }
   let warnedNoUsage = false
+  // In dieser Runde unterblieb das Verdichten wegen der Kostengrenze (agy F30).
+  let compactionSkippedForCost = false
   // Bruchstück der letzten werkzeuglos abgeschnittenen Antwort, solange keine neue Antwort kam.
   let cutFragment: ChatMessage | null = null
   // Preise jetzt holen, nicht erst beim Bilanzieren: sonst wartet der Nutzer am
@@ -706,7 +715,7 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
     if (params.compaction === false || run.web || writeOnly || compactions >= MAX_COMPACTIONS || failedCompactions >= 2) return false
     if (remainingForInput(budget) >= Math.floor(budget.window * TOOL_RESULT_SHARE)) return false
     // Das Verdichten ist ein bezahlter Aufruf — an der Kostengrenze unterbleibt es (agy F26).
-    if (await ctx.overCostLimit?.()) return false
+    if (await ctx.overCostLimit?.()) { compactionSkippedForCost = true; return false }
     const outcome = await compactReadResults({
       messages, instruction: run.instruction, chatOptions, window: budget.window, runId: run.runId,
       recordUsage: usage => { callUsages.push(usage) }, includeUnseen: midRound
@@ -752,6 +761,7 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
     applyLateCatalog()
     const costStop = await stopAtCostLimit()
     if (costStop) return costStop
+    compactionSkippedForCost = false
     // Vor dem Senden: Reicht der Platz noch für eine Antwort? Sonst laut stoppen statt
     // still überzulaufen (F23) — mit Hinweis, wie der Auftrag doch gelingt.
     // Erst Platz schaffen, dann prüfen: Ein Folgelauf beginnt oft mit vollem Verlauf — ohne diese
@@ -772,7 +782,7 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
       // entstanden), weiß hier niemand (Codex F11). Der Text sagt, was vorliegt, und wie es
       // weitergeht; der Verlauf bleibt für „mach weiter" erhalten. Kein weiterer Modellaufruf.
       if (run.results.size > 0 && (!run.web || run.web.wrote)) {
-        run.transcript = messages.slice(); run.transcriptTokens = usedTokens(budget)
+        saveTranscript()
         const names = [...run.results.values()].map(r => `„${r.suggestedName}“`).join(', ')
         return {
           text: withFormatHint(
@@ -990,10 +1000,15 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
       // fremdes Werkzeug nur liest, kann die App nicht wissen.
       const isMcpTool = isMcpAgentToolName(call.name)
       if ((BUDGETED_READ_TOOLS.has(call.name) || LOCK_ONLY_TOOLS.has(call.name) || isMcpTool) && isReadLocked(budget)) {
-        const msg = 'Fehler: Kontext fast voll — es ist nur noch Platz für das Ergebnis. Lies nichts mehr nach, sondern schreibe JETZT das Ergebnis aus dem, was du schon gelesen hast, und nenne im Ergebnis, was du nicht mehr lesen konntest.'
+        // Unterblieb das Verdichten nur wegen der Kostengrenze, ist „Kontext voll, lies nichts mehr“
+        // die falsche Auskunft: der Lauf hält gleich an, und nach der Fortsetzung ist wieder Platz.
+        // Die Antwort bleibt im Verlauf stehen — sie darf das Nachlesen dann nicht verbieten (agy F30).
+        const msg = compactionSkippedForCost
+          ? 'Fehler: Nicht gelesen — die Kostengrenze des Laufs ist erreicht, der Lauf hält gleich an. Nach der Fortsetzung kannst du diese Quelle erneut lesen.'
+          : 'Fehler: Kontext fast voll — es ist nur noch Platz für das Ergebnis. Lies nichts mehr nach, sondern schreibe JETZT das Ergebnis aus dem, was du schon gelesen hast, und nenne im Ergebnis, was du nicht mehr lesen konntest.'
         onStep(nextSeq(run), call.name, shortToolError(msg))
         pushMessage({ role: 'tool', tool_call_id: call.id, tool_name: call.name, content: msg })
-        rejectedReads++
+        if (!compactionSkippedForCost) rejectedReads++
         continue
       }
       // Lese-Abdeckung (shared/folderCoverage.ts): bei angehobenem Fenster den ERSTEN Schreibversuch
@@ -1100,7 +1115,7 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
     throw failWithHint('Iterations-Limit erreicht, ohne dass die Recherche ein Ergebnis geschrieben hat. Der Auftrag war möglicherweise zu umfangreich für das Modell.')
   }
   // Auch nach dem Iterations-Limit fortsetzbar: der Nutzer kann „mach weiter“ sagen.
-  run.transcript = messages.slice(); run.transcriptTokens = usedTokens(budget)
+  saveTranscript()
   return {
     text: withFormatHint(lastText),
     hitMaxIterations: true,
