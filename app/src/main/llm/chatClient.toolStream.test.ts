@@ -1,0 +1,185 @@
+// Gestreamte Cloud-Werkzeugaufrufe (agy F05, docs/codex-collab/agent-ausgabegrenze.md).
+//
+// Vorher lief der Notiz-Agent über die Cloud mit `stream: false`: bis zu 20 Minuten ohne ein
+// Byte auf der Leitung, ohne Fortschritt, und „Abbrechen“ schloss nur den lokalen Socket.
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+const netFetch = vi.fn()
+vi.mock('electron', () => ({
+  net: { fetch: (...args: unknown[]) => netFetch(...args) },
+  BrowserWindow: { getAllWindows: () => [] }
+}))
+
+import { chatWithTools, readToolCallStream, CHAT_RETRY_DELAY_MS } from './chatClient'
+
+const OPTS = { telemetryModule: 'chat' as const, backend: 'openrouter' as const, openrouterApiKey: 'k', openrouterModel: 'v/m' }
+const MSGS = [{ role: 'user' as const, content: 'Los' }]
+const TOOLS = [{ name: 'write_note', description: 'schreibt', parameters: { type: 'object', properties: {} } }]
+
+const ev = (o: unknown) => `data: ${JSON.stringify(o)}\n\n`
+const delta = (d: unknown, finish?: string) => ev({ choices: [{ delta: d, ...(finish ? { finish_reason: finish } : {}) }] })
+
+/** Ereignisstrom; `chunkSize` zerteilt ihn absichtlich mitten in Zeilen. */
+function sse(text: string, chunkSize = 0, failAfter = -1): Response {
+  const bytes = new TextEncoder().encode(text)
+  const size = chunkSize || bytes.length
+  let pos = 0
+  let sent = 0
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (failAfter >= 0 && sent >= failAfter) { controller.error(new Error('net::ERR_CONNECTION_RESET')); return }
+      if (pos >= bytes.length) { controller.close(); return }
+      controller.enqueue(bytes.slice(pos, pos + size))
+      pos += size
+      sent++
+    }
+  })
+  return new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } })
+}
+
+const TOOL_STREAM =
+  ': OPENROUTER PROCESSING\n\n' +
+  delta({ role: 'assistant', content: '' }) +
+  delta({ tool_calls: [{ index: 0, id: 'call_1', function: { name: 'write_note', arguments: '' } }] }) +
+  delta({ tool_calls: [{ index: 0, function: { arguments: '{"title":"Über' } }] }) +
+  delta({ tool_calls: [{ index: 0, function: { arguments: 'sicht","content":"Zeile 1\\nZeile 2"}' } }] }) +
+  delta({}, 'tool_calls') +
+  ev({ choices: [], usage: { prompt_tokens: 120, completion_tokens: 40 } }) +
+  'data: [DONE]\n\n'
+
+beforeEach(() => {
+  netFetch.mockReset()
+  vi.useRealTimers()
+})
+
+describe('readToolCallStream', () => {
+  it('setzt Werkzeugaufruf, Abschlussgrund und Verbrauch aus den Stücken zusammen', async () => {
+    const body = await readToolCallStream(sse(TOOL_STREAM))
+    expect(body.choices?.[0].finish_reason).toBe('tool_calls')
+    expect(body.usage).toEqual({ prompt_tokens: 120, completion_tokens: 40 })
+    const call = body.choices?.[0].message?.tool_calls?.[0]
+    expect(call?.id).toBe('call_1')
+    expect(call?.function?.name).toBe('write_note')
+    expect(JSON.parse(call!.function!.arguments!)).toEqual({ title: 'Übersicht', content: 'Zeile 1\nZeile 2' })
+  })
+
+  it('übersteht Stücke, die mitten in einer Zeile und mitten in einem Umlaut enden', async () => {
+    const body = await readToolCallStream(sse(TOOL_STREAM, 7))
+    expect(JSON.parse(body.choices![0].message!.tool_calls![0].function!.arguments!).title).toBe('Übersicht')
+  })
+
+  it('hält zwei Werkzeugaufrufe über ihren Index auseinander', async () => {
+    const body = await readToolCallStream(sse(
+      delta({ tool_calls: [{ index: 0, id: 'a', function: { name: 'read_note', arguments: '{"p":' } }] }) +
+      delta({ tool_calls: [{ index: 1, id: 'b', function: { name: 'write_note', arguments: '{"t":' } }] }) +
+      delta({ tool_calls: [{ index: 0, function: { arguments: '1}' } }] }) +
+      delta({ tool_calls: [{ index: 1, function: { arguments: '2}' } }] })
+    ))
+    const calls = body.choices![0].message!.tool_calls!
+    expect(calls.map(c => [c.id, c.function?.name, c.function?.arguments])).toEqual([
+      ['a', 'read_note', '{"p":1}'], ['b', 'write_note', '{"t":2}']
+    ])
+  })
+
+  it('sammelt Text und Denktext getrennt und meldet den Fortschritt', async () => {
+    const seen: number[] = []
+    const body = await readToolCallStream(
+      sse(delta({ reasoning: 'überlege' }) + delta({ content: 'Hallo ' }) + delta({ content: 'Welt' }, 'stop'), 40),
+      p => seen.push(p.receivedChars)
+    )
+    expect(body.choices![0].message).toMatchObject({ content: 'Hallo Welt', reasoning: 'überlege' })
+    expect(seen.at(-1)).toBe('überlegeHallo Welt'.length)
+  })
+
+  it('macht aus einem Fehler-Ereignis einen Fehlerkörper und behält den Verbrauch', async () => {
+    const body = await readToolCallStream(sse(
+      delta({ content: 'halb' }) +
+      ev({ error: { code: 429, message: 'temporarily rate-limited upstream' }, usage: { prompt_tokens: 9, completion_tokens: 1 } })
+    ))
+    expect(body.choices).toBeUndefined()
+    expect(body.error).toMatchObject({ code: 429 })
+    expect(body.usage).toEqual({ prompt_tokens: 9, completion_tokens: 1 })
+  })
+})
+
+describe('chatWithTools über die Cloud, gestreamt', () => {
+  const bodyOf = (i: number) => JSON.parse((netFetch.mock.calls[i][1] as RequestInit).body as string)
+
+  it('fordert den Strom samt Verbrauch an und liefert den Werkzeugaufruf wie bisher', async () => {
+    netFetch.mockResolvedValue(sse(TOOL_STREAM, 11))
+    const res = await chatWithTools(MSGS, TOOLS, { ...OPTS, maxTokens: 8192 })
+    expect(bodyOf(0)).toMatchObject({ stream: true, stream_options: { include_usage: true } })
+    expect(res.toolCalls).toEqual([{ id: 'call_1', name: 'write_note', arguments: { title: 'Übersicht', content: 'Zeile 1\nZeile 2' } }])
+    expect(res.promptTokens).toBe(120)
+    expect(res.outputCut).toBe(false)
+  })
+
+  it('erkennt die abgeschnittene Antwort auch im Strom', async () => {
+    netFetch.mockResolvedValue(sse(
+      delta({ tool_calls: [{ index: 0, id: 'c', function: { name: 'write_note', arguments: '{"title":"halb' } }] }) +
+      delta({}, 'length') + ev({ choices: [], usage: { prompt_tokens: 5, completion_tokens: 8192 } })
+    ))
+    const res = await chatWithTools(MSGS, TOOLS, { ...OPTS, maxTokens: 8192 })
+    expect(res.outputCut).toBe(true)
+    expect(res.toolCalls[0]).toMatchObject({ name: 'write_note', arguments: {} })
+  })
+
+  it('liest auch einen Anbieter, der trotz Anforderung gewöhnliches JSON schickt', async () => {
+    netFetch.mockResolvedValue(new Response(JSON.stringify({ choices: [{ message: { content: 'fertig' } }] }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+    await expect(chatWithTools(MSGS, [], OPTS)).resolves.toMatchObject({ text: 'fertig' })
+  })
+
+  it('meldet einen Fehler mitten im Strom verständlich statt eine halbe Antwort zu liefern', async () => {
+    netFetch.mockResolvedValue(sse(delta({ content: 'halb' }) + ev({ error: { code: 429, message: 'temporarily rate-limited upstream' } })))
+    await expect(chatWithTools(MSGS, [], OPTS)).rejects.toThrow(/429/)
+  })
+
+  it('streamt LM Studio nicht', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{"data":[]}', { status: 200 })))
+    netFetch.mockResolvedValue(new Response(JSON.stringify({ choices: [{ message: { content: 'lokal' } }] }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+    await chatWithTools(MSGS, [], { telemetryModule: 'chat', backend: 'lmstudio', lmstudioModel: 'm' })
+    expect(bodyOf(0).stream).toBe(false)
+    expect(bodyOf(0).stream_options).toBeUndefined()
+    vi.unstubAllGlobals()
+  })
+
+  describe('Abriss mitten im Strom', () => {
+    it('wiederholt genau einmal, meldet es und liefert die zweite Antwort', async () => {
+      vi.useFakeTimers()
+      let attempts = 0
+      netFetch.mockImplementation(async () => (++attempts === 1 ? sse(TOOL_STREAM, 20, 2) : sse(TOOL_STREAM)))
+      const progress: Array<{ retry?: boolean }> = []
+      const p = chatWithTools(MSGS, TOOLS, { ...OPTS, timeoutMs: 600_000, onStreamProgress: x => progress.push(x) })
+      await vi.advanceTimersByTimeAsync(CHAT_RETRY_DELAY_MS + 10)
+      const res = await p
+      expect(attempts).toBe(2)
+      expect(progress.some(x => x.retry)).toBe(true)
+      expect(res.toolCalls[0].name).toBe('write_note')
+    })
+
+    it('wiederholt nicht, wenn vom Zeitfenster des Aufrufs kaum etwas übrig ist', async () => {
+      let attempts = 0
+      netFetch.mockImplementation(async () => { attempts++; return sse(TOOL_STREAM, 20, 2) })
+      await expect(chatWithTools(MSGS, TOOLS, { ...OPTS, timeoutMs: 10_000 })).rejects.toThrow(/während der Antwort unterbrochen/)
+      expect(attempts).toBe(1)
+    })
+
+    it('wiederholt nicht nach einem Abbruch durch den Nutzer', async () => {
+      const abort = new AbortController()
+      let attempts = 0
+      netFetch.mockImplementation(async () => { attempts++; abort.abort(); return sse(TOOL_STREAM, 20, 2) })
+      await expect(chatWithTools(MSGS, TOOLS, { ...OPTS, timeoutMs: 600_000, signal: abort.signal })).rejects.toThrow()
+      expect(attempts).toBe(1)
+    })
+
+    it('gibt nach dem zweiten Abriss eine verständliche Meldung', async () => {
+      vi.useFakeTimers()
+      netFetch.mockImplementation(async () => sse(TOOL_STREAM, 20, 2))
+      const p = chatWithTools(MSGS, TOOLS, { ...OPTS, timeoutMs: 600_000 })
+      const failed = expect(p).rejects.toThrow(/während der Antwort unterbrochen/)
+      await vi.advanceTimersByTimeAsync(CHAT_RETRY_DELAY_MS + 10)
+      await failed
+      expect(netFetch).toHaveBeenCalledTimes(2)
+    })
+  })
+})

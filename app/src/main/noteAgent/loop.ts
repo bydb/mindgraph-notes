@@ -272,6 +272,9 @@ AKTUELLE NOTIZ (der Auftrag bezieht sich hierauf):
 ${noteExcerpt}`
 }
 
+/** Abstand der Fortschrittszeilen während einer gestreamten Cloud-Antwort. */
+export const STREAM_PROGRESS_STEP_MS = 60_000
+
 /**
  * Zeitgrenze EINES Modellaufrufs im Agent-Lauf. Lokal 20 Minuten (seit 23.11.2026, vorher 10):
  * qwen3.8:27b-mlx schrieb das Veranstaltungsjournal in einem Aufruf mit 13 082 Ausgabe-Token
@@ -279,7 +282,8 @@ ${noteExcerpt}`
  * Läufen brachen deshalb ohne Ergebnis ab. Cloud seit 07.12.2026 ebenfalls 20 Minuten (vorher
  * 10): mit der Ausgabegrenze aus dem Katalog (bis 32 768 Token, chooseCloudOutputCap) braucht
  * eine volle Antwort bei gemessenen 58 Token/s rund 565 s — ohne Streaming wäre sie nach
- * 600 s samt Kosten verloren.
+ * 600 s samt Kosten verloren. Seit 08.12.2026 wird die Cloud-Antwort gestreamt
+ * (agy F05); die 20 Minuten bleiben als Notbremse für den ganzen Aufruf samt Wiederholung.
  */
 export function agentRequestTimeoutMs(_backend: ChatOptions['backend'] | undefined): number {
   return 1_200_000
@@ -764,7 +768,20 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
     const callCap = isCloudChatBackend(chatOptions.backend) && chatOptions.maxTokens
       ? outputCapForCall(budget, chatOptions.maxTokens)
       : undefined
-    const result = await chatWithTools(messages, writeOnly && !hasResult() ? resultTools : tools, { ...chatOptions, ...(callCap ? { maxTokens: callCap, reasoningMaxTokens: reasoningCapable ? reasoningBudgetForCall(callCap) : undefined } : {}), telemetryModule: 'note-agent', telemetryRunId: run.runId })
+    // Cloud-Antworten kommen gestreamt (agy F05): bei langen Antworten einmal je Minute zeigen,
+    // dass etwas ankommt — vorher stand der Lauf bis zu 20 Minuten ohne jedes Zeichen.
+    let lastProgressAt = Date.now()
+    const onStreamProgress: ChatOptions['onStreamProgress'] = progress => {
+      if (progress.retry) {
+        onStep(nextSeq(run), 'modell', 'Verbindung zum Anbieter unterbrochen — der Aufruf wird einmal wiederholt (der abgebrochene Versuch kann berechnet worden sein)')
+        lastProgressAt = Date.now()
+        return
+      }
+      if (Date.now() - lastProgressAt < STREAM_PROGRESS_STEP_MS) return
+      lastProgressAt = Date.now()
+      onStep(nextSeq(run), 'modell', `Antwort läuft — bisher rund ${progress.receivedChars.toLocaleString('de-DE')} Zeichen empfangen`)
+    }
+    const result = await chatWithTools(messages, writeOnly && !hasResult() ? resultTools : tools, { ...chatOptions, ...(callCap ? { maxTokens: callCap, reasoningMaxTokens: reasoningCapable ? reasoningBudgetForCall(callCap) : undefined } : {}), onStreamProgress, telemetryModule: 'note-agent', telemetryRunId: run.runId })
     callUsages.push(result.usage ?? null)
     if (run.abort.signal.aborted) throw new Error('Abgebrochen')
 

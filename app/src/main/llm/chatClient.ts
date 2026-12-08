@@ -112,9 +112,12 @@ export interface ChatOptions {
   // OpenRouter/LLMBase). Wirft sie, geht nichts hinaus.
   beforeEachSend?: () => Promise<void>
   // Request-Timeout-Override in ms. Default: 120s (chat) / 180s (chatWithTools).
-  // Der Notiz-Agent setzt 600s: große lokale Modelle brauchen mit gewachsenem
-  // Tool-Kontext länger, und der Nutzer hat einen echten Abbrechen-Button.
+  // Der Notiz-Agent setzt 20 Minuten (agentRequestTimeoutMs): große Modelle brauchen mit
+  // gewachsenem Tool-Kontext länger, und der Nutzer hat einen echten Abbrechen-Button.
   timeoutMs?: number
+  // Nur Cloud-Werkzeugaufrufe (gestreamt, agy F05): meldet, wie viele Zeichen der Antwort schon
+  // da sind, und mit `retry`, dass der Aufruf nach einem Verbindungsabbruch wiederholt wird.
+  onStreamProgress?: (progress: { receivedChars: number; retry?: boolean }) => void
   // Kontextfenster in Token (nur Ollama: `options.num_ctx`).
   //
   // OHNE diesen Wert erbt der Request Ollamas GLOBALE Einstellung — und die kennt
@@ -880,6 +883,108 @@ function openrouterMessageToWire(m: ChatMessage): Record<string, unknown> {
   return { role: m.role, content: m.content }
 }
 
+type ToolChatBody = { choices?: OpenAIChatChoice[]; usage?: { prompt_tokens?: number; completion_tokens?: number }; error?: unknown }
+
+function isEventStream(res: Response): boolean {
+  return /text\/event-stream/i.test(res.headers.get('content-type') ?? '')
+}
+
+/**
+ * Liest die gestreamte Antwort eines Cloud-Werkzeugaufrufs und setzt sie zu demselben Körper
+ * zusammen, den `stream: false` geliefert hätte (agy F05).
+ *
+ * Warum gestreamt: Ohne Strom fließt minutenlang kein Byte, bis die ganze Antwort (bis 32 000
+ * Token) fertig ist. Stille Verbindungen werden unterwegs getrennt, der Nutzer sieht nichts, und
+ * „Abbrechen“ schließt nur den lokalen Socket, während der Anbieter weiterschreibt. Im Strom
+ * halten Lebenszeichen die Leitung offen, und das Schließen beendet die Erzeugung.
+ *
+ * Werkzeugaufrufe kommen stückweise: Name und Kennung im ersten Stück je `index`, die Argumente
+ * als Textfetzen, die erst zusammen gültiges JSON ergeben. Ein Fehler-Ereignis mitten im Strom
+ * wird zum Fehlerkörper ohne `choices` — der bis dahin gemeldete Verbrauch bleibt dabei.
+ */
+export async function readToolCallStream(
+  res: Response,
+  onProgress?: (progress: { receivedChars: number }) => void
+): Promise<ToolChatBody> {
+  const reader = res.body?.getReader()
+  if (!reader) throw new Error('Keine Antwortdaten vom Anbieter')
+  const decoder = new TextDecoder()
+  let buffer = ''
+  let content = ''
+  let reasoning = ''
+  let finishReason: string | null | undefined
+  let usage: ToolChatBody['usage']
+  let error: unknown
+  let received = 0
+  const calls: Array<{ id?: string; name: string; args: string }> = []
+
+  const handle = (line: string) => {
+    const trimmed = line.trim()
+    if (!trimmed.startsWith('data:')) return // Leerzeile oder Lebenszeichen (": OPENROUTER PROCESSING")
+    const data = trimmed.slice(5).trim()
+    if (!data || data === '[DONE]') return
+    let json: {
+      choices?: Array<{
+        finish_reason?: string | null
+        delta?: {
+          content?: string | null
+          reasoning?: string | null
+          reasoning_content?: string | null
+          tool_calls?: Array<{ index?: number; id?: string; function?: { name?: string; arguments?: string } }>
+        }
+      }>
+      usage?: ToolChatBody['usage']
+      error?: unknown
+    }
+    try { json = JSON.parse(data) } catch { return }
+    if (json.usage) usage = json.usage
+    if (json.error !== undefined && json.error !== null) error = json.error
+    const choice = json.choices?.[0]
+    if (!choice) return
+    if (choice.finish_reason) finishReason = choice.finish_reason
+    const delta = choice.delta
+    if (!delta) return
+    if (delta.content) { content += delta.content; received += delta.content.length }
+    const think = delta.reasoning ?? delta.reasoning_content
+    if (think) { reasoning += think; received += think.length }
+    for (const tc of delta.tool_calls ?? []) {
+      const index = typeof tc.index === 'number' ? tc.index : Math.max(0, calls.length - 1)
+      const slot = (calls[index] ??= { name: '', args: '' })
+      if (tc.id) slot.id = tc.id
+      if (tc.function?.name) slot.name += tc.function.name
+      if (tc.function?.arguments) { slot.args += tc.function.arguments; received += tc.function.arguments.length }
+    }
+  }
+
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done) break
+    buffer += decoder.decode(value, { stream: true })
+    const lines = buffer.split('\n')
+    buffer = lines.pop() ?? ''
+    for (const line of lines) handle(line)
+    onProgress?.({ receivedChars: received })
+  }
+  if (buffer) handle(buffer)
+
+  if (error !== undefined) return { error, usage }
+  return {
+    choices: [{
+      finish_reason: finishReason,
+      message: {
+        role: 'assistant',
+        content,
+        reasoning: reasoning || null,
+        tool_calls: calls.filter(Boolean).map(c => ({ id: c.id, type: 'function', function: { name: c.name, arguments: c.args } }))
+      }
+    }],
+    usage
+  }
+}
+
+/** Unter dieser Restzeit lohnt die Wiederholung eines abgerissenen Stroms nicht mehr. */
+const STREAM_RETRY_MIN_REMAINING_MS = 30_000
+
 async function chatWithToolsViaOpenAiCompatible(
   backend: ChatBackend,
   messages: ChatMessage[],
@@ -892,27 +997,65 @@ async function chatWithToolsViaOpenAiCompatible(
     function: { name: t.name, description: t.description, parameters: t.parameters }
   }))
 
+  // Cloud wird gestreamt (agy F05); LM Studio bleibt beim einteiligen Körper — dort gibt es
+  // weder Zwischenstationen, die stille Leitungen trennen, noch Kosten nach dem Abbruch.
+  const streaming = isCloudChatBackend(backend)
+  const totalMs = opts.timeoutMs ?? 180000
   const startedAt = Date.now()
-  const res = await chatFetch(target.endpoint, {
-    method: 'POST',
-    headers: target.headers,
-    body: JSON.stringify({
-      model: target.model,
-      messages: messages.map(openrouterMessageToWire),
-      ...(wireTools.length ? { tools: wireTools } : {}),
-      stream: false,
-      ...cloudRequestPolicy(backend, opts),
-      ...(typeof opts.temperature === 'number' ? { temperature: opts.temperature } : {}),
-      ...(typeof opts.topP === 'number' ? { top_p: opts.topP } : {}),
-      ...(opts.maxTokens ? { max_tokens: opts.maxTokens } : {}),
-      // Denkschritte zählen gegen max_tokens; ohne Budget fraßen sie die Antwort auf (F08).
-      ...(backend === 'openrouter' && opts.reasoningMaxTokens ? { reasoning: { max_tokens: opts.reasoningMaxTokens } } : {})
-    }),
-  }, { timeoutMs: opts.timeoutMs ?? 180000, userSignal: opts.signal })
-  if (!res.ok) {
-    throw new Error(target.friendlyError(res.status, await res.text()))
+  const send = async (timeoutMs: number): Promise<Response> => {
+    const r = await chatFetch(target.endpoint, {
+      method: 'POST',
+      headers: target.headers,
+      body: JSON.stringify({
+        model: target.model,
+        messages: messages.map(openrouterMessageToWire),
+        ...(wireTools.length ? { tools: wireTools } : {}),
+        stream: streaming,
+        // Ohne diese Angabe fehlt bei manchen Anbietern der Verbrauch im Strom — an ihm hängen
+        // Kostenbilanz, Kostengrenze und die Erkennung der ausgeschöpften Ausgabegrenze.
+        ...(streaming ? { stream_options: { include_usage: true } } : {}),
+        ...cloudRequestPolicy(backend, opts),
+        ...(typeof opts.temperature === 'number' ? { temperature: opts.temperature } : {}),
+        ...(typeof opts.topP === 'number' ? { top_p: opts.topP } : {}),
+        ...(opts.maxTokens ? { max_tokens: opts.maxTokens } : {}),
+        // Denkschritte zählen gegen max_tokens; ohne Budget fraßen sie die Antwort auf (F08).
+        ...(backend === 'openrouter' && opts.reasoningMaxTokens ? { reasoning: { max_tokens: opts.reasoningMaxTokens } } : {})
+      }),
+    }, { timeoutMs, userSignal: opts.signal })
+    if (!r.ok) throw new Error(target.friendlyError(r.status, await r.text()))
+    return r
   }
-  const json = await res.json() as { choices?: OpenAIChatChoice[]; usage?: { prompt_tokens?: number; completion_tokens?: number } }
+  // Ein Anbieter, der `stream` übergeht, antwortet mit gewöhnlichem JSON — auch das wird gelesen.
+  const readBody = async (r: Response): Promise<ToolChatBody> =>
+    streaming && isEventStream(r) ? readToolCallStream(r, opts.onStreamProgress) : await r.json() as ToolChatBody
+
+  let json: ToolChatBody
+  const res = await send(totalMs)
+  try {
+    json = await readBody(res)
+  } catch (e) {
+    // Abriss MITTEN im Strom (Ruhezustand, Netzwechsel). chatFetch sieht ihn nicht mehr — es hat
+    // die Antwort mit den Kopfzeilen schon übergeben. Die Zusage bleibt „einmal wiederholen“,
+    // aber nur in der Restzeit des Aufrufs statt mit frischem Zeitfenster, und sichtbar im Lauf:
+    // der abgerissene Versuch kann beim Anbieter berechnet worden sein, ohne dass ein Verbrauch ankam.
+    if (opts.signal?.aborted || !streaming || !isTransientNetworkError(e)) throw e
+    const remaining = totalMs - (Date.now() - startedAt)
+    const lost = (detail: unknown) => new Error(
+      'Die Netzwerkverbindung wurde während der Antwort unterbrochen (z. B. Ruhezustand, WLAN- oder VPN-Wechsel). ' +
+      `Bitte die Verbindung prüfen und den Vorgang erneut starten. (${errorChainText(detail)})`
+    )
+    if (remaining < STREAM_RETRY_MIN_REMAINING_MS) throw lost(e)
+    await new Promise(resolve => setTimeout(resolve, CHAT_RETRY_DELAY_MS))
+    if (opts.signal?.aborted) throw e
+    console.log('[LLM] Antwortstrom abgerissen — Anfrage wird einmal wiederholt')
+    opts.onStreamProgress?.({ receivedChars: 0, retry: true })
+    try {
+      json = await readBody(await send(remaining))
+    } catch (e2) {
+      if (opts.signal?.aborted || !isTransientNetworkError(e2)) throw e2
+      throw lost(e2)
+    }
+  }
   const bodyError = errorInOkBody(json)
   if (bodyError) {
     // Meldet der Anbieter trotz Fehler einen Verbrauch, gehört er in die Kostenbilanz (Codex F16).
