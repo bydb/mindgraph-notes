@@ -887,6 +887,21 @@ function openrouterMessageToWire(m: ChatMessage): Record<string, unknown> {
   return { role: m.role, content: m.content }
 }
 
+/**
+ * So lange darf ein Antwortstrom ohne ein einziges Byte bleiben. Gemessen (08.12.2026,
+ * deepseek-v4.1-flash, elf Aufrufe über OpenRouter und LLMBase): längste Pause 0,7 s, auch in
+ * Aufrufen mit 8 600 Denk-Token. Zwei Minuten lassen reichlich Luft für langsamere Modelle. Gilt
+ * erst ab den Kopfzeilen der Antwort — die Wartezeit davor deckt weiter nur die Notbremse.
+ */
+export const STREAM_IDLE_LIMIT_MS = 120_000
+
+export class StreamStalledError extends Error {
+  constructor(limitMs: number) {
+    super(`Antwortstrom steht: seit ${Math.round(limitMs / 1000)} s kam kein Byte mehr`)
+    this.name = 'StreamStalledError'
+  }
+}
+
 type ToolChatBody = { choices?: OpenAIChatChoice[]; usage?: { prompt_tokens?: number; completion_tokens?: number }; error?: unknown }
 
 function isEventStream(res: Response): boolean {
@@ -908,10 +923,31 @@ function isEventStream(res: Response): boolean {
  */
 export async function readToolCallStream(
   res: Response,
-  onProgress?: (progress: { receivedChars: number }) => void
+  onProgress?: (progress: { receivedChars: number }) => void,
+  idleLimitMs: number = STREAM_IDLE_LIMIT_MS
 ): Promise<ToolChatBody> {
   const reader = res.body?.getReader()
   if (!reader) throw new Error('Keine Antwortdaten vom Anbieter')
+  let longestGapMs = 0
+  let chunks = 0
+  let lastByteAt = Date.now()
+  // Stillstandsgrenze: Zählt JEDES Byte, auch Lebenszeichen ohne Inhalt. Kommt so lange nichts,
+  // ist die Verbindung faktisch tot — der Strom wird geschlossen (das beendet auch die Erzeugung
+  // beim Anbieter), statt bis zur 20-Minuten-Notbremse zu warten.
+  const readOrStall = async (): Promise<ReadableStreamReadResult<Uint8Array>> => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const stalled = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new StreamStalledError(idleLimitMs)), idleLimitMs)
+    })
+    try {
+      return await Promise.race([reader.read(), stalled])
+    } catch (e) {
+      if (e instanceof StreamStalledError) void reader.cancel().catch(() => {})
+      throw e
+    } finally {
+      clearTimeout(timer)
+    }
+  }
   const decoder = new TextDecoder()
   let buffer = ''
   let content = ''
@@ -961,8 +997,12 @@ export async function readToolCallStream(
   }
 
   while (true) {
-    const { done, value } = await reader.read()
+    const { done, value } = await readOrStall()
     if (done) break
+    const now = Date.now()
+    longestGapMs = Math.max(longestGapMs, now - lastByteAt)
+    lastByteAt = now
+    chunks++
     buffer += decoder.decode(value, { stream: true })
     const lines = buffer.split('\n')
     buffer = lines.pop() ?? ''
@@ -970,6 +1010,8 @@ export async function readToolCallStream(
     onProgress?.({ receivedChars: received })
   }
   if (buffer) handle(buffer)
+  // Messwert für die Stillstandsgrenze: die längste Pause zwischen zwei Datenstücken.
+  console.log(`[LLM] Antwortstrom: ${chunks} Stücke, längste Pause ${(longestGapMs / 1000).toFixed(1)} s`)
 
   if (error !== undefined) return { error, usage }
   return {
@@ -1045,7 +1087,8 @@ async function chatWithToolsViaOpenAiCompatible(
     if (streaming && !opts.signal?.aborted) {
       console.log(`[LLM] Antwortstrom nach ${Math.round((Date.now() - startedAt) / 1000)} s abgebrochen: ${errorChainText(e)}`)
     }
-    if (opts.signal?.aborted || !streaming || !isTransientNetworkError(e)) throw e
+    const broken = (x: unknown) => x instanceof StreamStalledError || isTransientNetworkError(x)
+    if (opts.signal?.aborted || !streaming || !broken(e)) throw e
     const remaining = totalMs - (Date.now() - startedAt)
     const lost = (detail: unknown) => new Error(
       'Die Netzwerkverbindung wurde während der Antwort unterbrochen (z. B. Ruhezustand, WLAN- oder VPN-Wechsel). ' +
@@ -1059,7 +1102,7 @@ async function chatWithToolsViaOpenAiCompatible(
     try {
       json = await readBody(await send(remaining))
     } catch (e2) {
-      if (opts.signal?.aborted || !isTransientNetworkError(e2)) throw e2
+      if (opts.signal?.aborted || !broken(e2)) throw e2
       throw lost(e2)
     }
   }

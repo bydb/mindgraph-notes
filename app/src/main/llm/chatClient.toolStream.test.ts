@@ -10,7 +10,7 @@ vi.mock('electron', () => ({
   BrowserWindow: { getAllWindows: () => [] }
 }))
 
-import { chatWithTools, readToolCallStream, CHAT_RETRY_DELAY_MS } from './chatClient'
+import { chatWithTools, readToolCallStream, CHAT_RETRY_DELAY_MS, STREAM_IDLE_LIMIT_MS, StreamStalledError } from './chatClient'
 
 const OPTS = { telemetryModule: 'chat' as const, backend: 'openrouter' as const, openrouterApiKey: 'k', openrouterModel: 'v/m' }
 const MSGS = [{ role: 'user' as const, content: 'Los' }]
@@ -99,6 +99,60 @@ describe('readToolCallStream', () => {
     expect(body.choices).toBeUndefined()
     expect(body.error).toMatchObject({ code: 429 })
     expect(body.usage).toEqual({ prompt_tokens: 9, completion_tokens: 1 })
+  })
+})
+
+/** Strom, der nach dem ersten Stück verstummt, ohne zu enden. `cancelled` zeigt, ob er geschlossen wurde. */
+function stalling(first: string): { res: Response; cancelled: () => boolean } {
+  let cancelled = false
+  let sent = false
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (!sent) { sent = true; controller.enqueue(new TextEncoder().encode(first)); return }
+      return new Promise<void>(() => {})
+    },
+    cancel() { cancelled = true }
+  })
+  return { res: new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } }), cancelled: () => cancelled }
+}
+
+describe('Stillstandsgrenze im Antwortstrom', () => {
+  it('bricht ab und schließt den Strom, wenn kein Byte mehr kommt', async () => {
+    vi.useFakeTimers()
+    const s = stalling(delta({ content: 'halb' }))
+    const p = readToolCallStream(s.res, undefined, 5_000)
+    const failed = expect(p).rejects.toBeInstanceOf(StreamStalledError)
+    await vi.advanceTimersByTimeAsync(5_100)
+    await failed
+    expect(s.cancelled()).toBe(true)
+  })
+
+  it('lässt einen langsamen Strom durch, solange Lebenszeichen kommen', async () => {
+    vi.useFakeTimers()
+    const parts = [': OPENROUTER PROCESSING\n\n', ': OPENROUTER PROCESSING\n\n', delta({ content: 'fertig' }, 'stop')]
+    let i = 0
+    const body = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        if (i >= parts.length) { controller.close(); return }
+        await new Promise(r => setTimeout(r, 4_000))
+        controller.enqueue(new TextEncoder().encode(parts[i++]))
+      }
+    })
+    const p = readToolCallStream(new Response(body, { status: 200 }), undefined, 5_000)
+    await vi.advanceTimersByTimeAsync(20_000)
+    await expect(p).resolves.toMatchObject({ choices: [{ message: { content: 'fertig' } }] })
+  })
+
+  it('führt im Aufruf zu genau einer Wiederholung', async () => {
+    vi.useFakeTimers()
+    let attempts = 0
+    netFetch.mockImplementation(async () => (++attempts === 1 ? stalling(delta({ content: 'halb' })).res : sse(TOOL_STREAM)))
+    const progress: Array<{ retry?: boolean }> = []
+    const p = chatWithTools(MSGS, TOOLS, { ...OPTS, timeoutMs: 1_200_000, onStreamProgress: x => progress.push(x) })
+    await vi.advanceTimersByTimeAsync(STREAM_IDLE_LIMIT_MS + CHAT_RETRY_DELAY_MS + 100)
+    await expect(p).resolves.toMatchObject({ toolCalls: [{ name: 'write_note' }] })
+    expect(attempts).toBe(2)
+    expect(progress.some(x => x.retry)).toBe(true)
   })
 })
 
