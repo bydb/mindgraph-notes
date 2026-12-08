@@ -396,6 +396,41 @@ und die Abbruchbremse greift nicht (O3: sechs Aufrufe mit genau 8 192 Token in F
 eine Antwort auch dann als abgeschnitten werten, wenn die gemeldeten Ausgabe-Token die angeforderte
 Grenze erreichen.
 
+### Messung zu F08: Denkschritte bremsen (08.12.2026)
+
+Derselbe Auftrag, deepseek-v4.1-flash über OpenRouter, Grenze 32 000, Stand 175973c6 plus ein
+vorübergehender Schalter, der `reasoning` in den Aufruf schreibt (wieder entfernt). Vergleich: N1–N3
+von oben (ohne Steuerung). Denk-Token = die des Schreibaufrufs.
+
+| Variante | Läufe am Ziel | Aufrufe an der Grenze | Denk-Token | Dauer | Kosten |
+|---|---|---|---|---|---|
+| ohne Steuerung (N1–N3) | 3/3 | 3 in 2 Läufen | 11 268 – 31 984 | 147 – 451 s | 0,020 – 0,079 USD |
+| `reasoning.max_tokens: 8000` | 3/3 | 0 | 2 335 / 2 347 / 6 997 | 83 – 111 s | 0,015 – 0,022 USD |
+| `reasoning.effort: "low"` | 3/3 | 0 | 9 613 / 7 011 / 10 775 | 120 – 138 s | 0,020 – 0,026 USD |
+
+Beide Varianten wirken; das feste Budget bremst stärker und wird eingehalten. HTML-Größe 47–50 KB
+gegen 56–62 KB ohne Steuerung; Inhalt nicht bewertet. Ein Modell, je drei Läufe. Nicht gemessen:
+gemini-4-neon (Denken laut Katalog Pflicht, nur Stufen), LLMBase (Katalog nennt nur `reasoning_effort`
+mit high/max — dort gibt es nichts zu bremsen). Der Katalog von OpenRouter nennt je Modell, ob es
+`reasoning` annimmt (`supported_parameters`) und welche Stufen.
+
+### F08 Teil 1 umgesetzt: Denkbudget (08.12.2026, uncommittet)
+
+Nach Freigabe des Nutzers, ohne Gemini-Läufe. OpenRouter-Läufe des Notiz-Agenten schicken
+`reasoning.max_tokens` = ein Viertel der Antwortgrenze des Aufrufs (`reasoningBudgetForCall`), nur wenn
+der Katalog für das Modell `reasoning` in `supported_parameters` nennt (`catalogReasoningParam`); unter
+1 024 nichts. Verdichten und Ordner-Auszug: 1 024. LLMBase bekommt nichts. Der Wert steht im
+Protokollschritt („Antwort bis 32.000 Token, davon Denkschritte bis 8.000“) und wird mit dem späten
+Katalog nachgezogen.
+
+Zwei echte Läufe mit der eingebauten Fassung (deepseek-v4.1-flash): 111 s / 0,025 USD / 8 932
+Denk-Token und 93 s / 0,022 USD / 4 973 Denk-Token, kein Aufruf an der Grenze. Das Budget ist bei
+diesem Modell ein Richtwert, keine harte Grenze (8 932 bei 8 000).
+
+Offen: gemini-4-neon und andere Modelle ungemessen; Inhalt nicht bewertet; Modelle, die den Parameter
+trotz Katalogkennzeichen ablehnen, würden den Aufruf scheitern lassen (kein Rückfall). F08 Teil 2
+(Kostenbremse je Lauf) nicht begonnen.
+
 ## Status
 
 - 08.12.2026 — Code am 07.12. gebaut, gemessen, committet und gepusht (Nutzerentscheidung). Prüfung
@@ -407,3 +442,5 @@ Grenze erreichen.
 - 08.12.2026 — Runde 3: agy F16 (Fehler in der F13-Korrektur), behoben. typecheck, 5043 Tests und build grün. Nicht committet; Nachmessung steht aus.
 - 08.12.2026 — Gepaarte Nachmessung mit deepseek (6 Läufe OpenRouter, 1 LLMBase, rund 0,30 USD) eingetragen. Messschalter entfernt. Neuer Befund: unerkannter Abbruch bei Werkzeugaufrufen. Nicht committet.
 - 08.12.2026 — Unerkannter Abbruch behoben (`isCloudOutputCut`: ausgeschöpfte Ausgabe-Token gelten als abgeschnitten), nur per Test geprüft, nicht im echten Lauf. typecheck, 5046 Tests, build grün. Vom Nutzer zum Commit freigegeben. Offen: F05, F08, Lesedruck-Messung.
+- 08.12.2026 — F08: Messung zur Denk-Bremse eingetragen (6 Läufe, rund 0,13 USD). Messschalter entfernt, nichts umgesetzt.
+- 08.12.2026 — F08 Teil 1 (Denkbudget) umgesetzt und in zwei echten Läufen bestätigt. typecheck, 5054 Tests, build grün. Nicht committet.
