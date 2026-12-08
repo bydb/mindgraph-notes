@@ -506,3 +506,19 @@ schickt, ist nicht gemessen.
   und der Antwort lief der Agent weiter und schrieb das Übungsheft.
 - **Abbrechen im Strom:** mitten in der langen Antwort geklickt, Lauf nach 0,2 s beendet („Abgebrochen.“),
   keine Wiederholung im Protokoll.
+
+### Stillstandsgrenze im Antwortstrom (08.12.2026)
+
+Anlass: der ungeklärte 190-s-Stand vor dem `ERR_QUIC_PROTOCOL_ERROR`. Kommt im Strom 120 s lang kein
+Byte (Lebenszeichen zählen mit), schließt die App den Strom und wiederholt den Aufruf einmal in der
+Restzeit — wie bei einem Abriss. Jeder Aufruf schreibt Stückzahl und längste Pause ins Protokoll.
+
+Messung der Pausen (deepseek-v4.1-flash, gleicher Auftrag):
+
+| Weg | Aufrufe | längster Aufruf | längste Pause im Strom |
+|---|---|---|---|
+| OpenRouter | 5 | 91 s, 20 984 Ausgabe-Token (davon 5 379 Denken) | 0,7 s |
+| LLMBase | 6 | 45 s, 12 799 Ausgabe-Token | 0,3 s |
+
+Nicht belegt: ein echter Stillstand (nur Tests); andere Modelle; die Wartezeit VOR den Kopfzeilen
+der Antwort deckt die Grenze nicht.
