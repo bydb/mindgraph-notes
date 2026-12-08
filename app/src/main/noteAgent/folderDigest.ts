@@ -54,6 +54,12 @@ export interface FolderDigestDeps {
   contextWindowTokens?: number
   maxResultTokens: () => number
   recordUsage: (usage: CallUsage | null) => void
+  /**
+   * Hat der Lauf seine Kostengrenze erreicht? Wird vor jedem weiteren Auswertungsaufruf gefragt
+   * (agy F23): eine Ordner-Auswertung macht bis zu 50 bezahlte Aufrufe, bevor der Agent selbst
+   * wieder an seiner Kostenprüfung vorbeikommt.
+   */
+  overCostLimit?: () => Promise<boolean>
   onStep?: (summary: string) => void
 }
 
@@ -284,11 +290,18 @@ export async function runFolderDigest(args: FolderDigestArgs, deps: FolderDigest
   //    Ein Abbruch durch den Nutzer beendet den ganzen Agent-Lauf (loop.ts) — ein Teilergebnis
   //    hätte keinen Empfänger, deshalb wird hier geworfen statt serialisiert (F49).
   let done = 0
+  let costStopped = false
   while (queue.length > 0) {
     if (signal.aborted) throw new Error('Abgebrochen')
     if (calls >= MAX_DIGEST_TOTAL_CALLS) {
       coverage.incomplete = `Aufrufgrenze (${MAX_DIGEST_TOTAL_CALLS}) erreicht — ${queue.length} Pakete nicht ausgewertet.`
       for (const q of queue) for (const p of q.pkg.pieces) statuses.set(p.relPath, { relPath: p.relPath, status: 'ausgelassen', reason: 'Aufrufgrenze erreicht' })
+      break
+    }
+    if (calls > 0 && await deps.overCostLimit?.()) {
+      costStopped = true
+      coverage.incomplete = `Kostengrenze des Laufs erreicht — ${queue.length} Pakete nicht ausgewertet.`
+      for (const q of queue) for (const p of q.pkg.pieces) statuses.set(p.relPath, { relPath: p.relPath, status: 'ausgelassen', reason: 'Kostengrenze erreicht' })
       break
     }
     const { pkg, splits } = queue.shift()!
@@ -359,14 +372,15 @@ export async function runFolderDigest(args: FolderDigestArgs, deps: FolderDigest
   const bodyLimit = (): number => available() - estimateTokens(assemble('', finish()))
 
   let guard = 0
-  while (estimateTokens(render()) > bodyLimit() && calls < MAX_DIGEST_TOTAL_CALLS && guard++ < 20) {
+  while (!costStopped && estimateTokens(render()) > bodyLimit() && calls < MAX_DIGEST_TOTAL_CALLS && guard++ < 20) {
     if (signal.aborted) throw new Error('Abgebrochen')
     const [group, lines] = [...findingsByGroup.entries()].sort((a, b) => b[1].length - a[1].length)[0] ?? []
     if (!group || !lines || lines.length <= 3) break
     deps.onStep?.(`Führe Befunde zu „${group}“ zusammen (${lines.length} Zeilen)`)
     const merged: string[] = []
     for (const chunk of chunkByTokens(lines, packageTokens)) {
-      if (calls >= MAX_DIGEST_TOTAL_CALLS) { merged.push(...chunk); continue }
+      if (!costStopped && await deps.overCostLimit?.()) costStopped = true
+      if (costStopped || calls >= MAX_DIGEST_TOTAL_CALLS) { merged.push(...chunk); continue }
       calls++
       const messages = reduceMessages(args.question, group, chunk, Math.max(3, Math.ceil(chunk.length / 2)))
       const sentChars = messages.reduce((n, m) => n + (m.content?.length ?? 0), 0)

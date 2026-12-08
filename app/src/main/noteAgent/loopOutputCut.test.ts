@@ -456,4 +456,43 @@ describe('Kostengrenze je Cloud-Lauf', () => {
     })
     expect(cont.text).toContain('Weiter und fertig.')
   })
+
+  it('meldet den Halt am Ergebnis, damit danach kein bezahlter Folgeaufruf mehr kommt (agy F23)', async () => {
+    replies(paid(2.5, { toolCalls: [toolCall('a')] }))
+    expect((await costLoop(makeRun(), 2)).stoppedAtCostLimit).toBe(true)
+    mockChat.mockReset()
+    replies(paid(0.1, { text: 'Fertig.' }))
+    expect((await costLoop(makeRun(), 2)).stoppedAtCostLimit).toBeUndefined()
+  })
+
+  // agy F24: Halt direkt nach einem internen Schubs → gespeicherter Verlauf endet auf `user`.
+  it('setzt nach einem Halt hinter einem internen Schubs ohne zwei Nutzer-Nachrichten in Folge fort', async () => {
+    const run = makeRun()
+    replies(paid(2.5, { text: '' }))
+    const res = await costLoop(run, 2)
+    expect(res.stoppedAtCostLimit).toBe(true)
+    const transcript = (run as unknown as { transcript: ChatMessage[] }).transcript
+    expect(transcript.at(-1)!.role).toBe('user')
+    mockChat.mockReset()
+    replies(paid(0.1, { text: 'Weiter und fertig.' }))
+    await runNoteAgentLoop({
+      run: makeRun(), noteContent: '', agentMemory: '', chatOptions: { backend: 'openrouter', maxTokens: 8_192, openrouterModel: 'anbieter/modell', openrouterApiKey: 'k' } as never, costLimitUsd: 2, onStep: vi.fn(),
+      continuation: { priorMessages: transcript, answer: 'mach weiter', priorTokens: 2_000 }
+    })
+    const sent = mockChat.mock.calls[0][0] as ChatMessage[]
+    const roles = sent.map(m => m.role)
+    expect(roles.some((r, i) => r === 'user' && roles[i + 1] === 'user')).toBe(false)
+    // Der Mock hält den Verlauf als Referenz — nach dem Aufruf hängt die Antwort schon daran.
+    expect(sent.filter(m => m.role === 'user').at(-1)!.content).toContain('mach weiter')
+  })
+
+  it('warnt einmal, wenn der Anbieter keinen Verbrauch meldet (agy F21)', async () => {
+    replies({ toolCalls: [toolCall('a')] }, { toolCalls: [toolCall('b')] }, { text: 'Fertig.' })
+    await costLoop(makeRun(), 2)
+    expect(steps.filter(s => s.includes('keinen Verbrauch gemeldet'))).toHaveLength(1)
+    mockChat.mockReset()
+    replies({ text: 'Fertig.' })
+    await costLoop(makeRun(), 0)
+    expect(steps.some(s => s.includes('keinen Verbrauch gemeldet'))).toBe(false)
+  })
 })

@@ -118,6 +118,18 @@ describe('folder_digest', () => {
     expect(d.recordUsage).toHaveBeenCalledTimes(3)
   })
 
+  // agy F23: bis zu 50 bezahlte Aufrufe, bevor der Agent wieder an seiner Kostenprüfung vorbeikommt.
+  it('hört an der Kostengrenze des Laufs auf und meldet die ausgelassenen Pakete', async () => {
+    const run = await setup(await journal(['01', '02', '03'], 3))
+    mockChat.mockImplementation(answerWithRefs())
+    let asked = 0
+    const d = deps(run, { overCostLimit: vi.fn(async () => ++asked >= 1) })
+    const res = await runFolderDigest(args(), d)
+    expect(mockChat).toHaveBeenCalledTimes(1)
+    expect(res.content).toContain('Kostengrenze des Laufs erreicht — 2 Pakete nicht ausgewertet')
+    expect(res.content).toContain('## 2026-01')
+  })
+
   it('verwirft Befunde mit fremder Fundstelle und zählt sie', async () => {
     const run = await setup(await journal(['01'], 2))
     mockChat.mockImplementation(answerWithRefs('\n- erfunden [anderer/ordner.md]\n- ohne Fundstelle'))

@@ -47,4 +47,14 @@ describe('costLimitMessage', () => {
     expect(text).toContain('Antworten und weitermachen')
     expect(costLimitMessage(2.1, 2, [])).toContain('bisher nichts')
   })
+
+  // agy F22: Das Antwortfeld ist gesperrt, solange ein Ergebnis offen ist; Web-Läufe lassen sich nie fortsetzen.
+  it('nennt bei fertigem Ergebnis den Zwischenschritt und verspricht im Web-Lauf kein Weitermachen', () => {
+    expect(costLimitMessage(2.1, 2, ['a.html'])).toContain('Übernimm oder verwirf zuerst')
+    expect(costLimitMessage(2.1, 2, [])).not.toContain('Übernimm oder verwirf')
+    const web = costLimitMessage(2.1, 2, ['a.md'], { continuable: false })
+    expect(web).not.toContain('Antworten und weitermachen')
+    expect(web).toContain('lässt sich nicht fortsetzen')
+    expect(web).toContain('„a.md“')
+  })
 })

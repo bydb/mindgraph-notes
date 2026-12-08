@@ -55,6 +55,22 @@ describe('getModelMaxOutput', () => {
   })
 })
 
+// agy F23: Der Agent fragt die Kosten vor jeder Runde ab — ein toter Katalog darf nicht jedes Mal 10 s kosten.
+describe('gescheiterter Katalogabruf', () => {
+  it('wird eine Minute lang nicht wiederholt', async () => {
+    vi.useFakeTimers()
+    const offline = vi.fn(async () => { throw new Error('offline') })
+    vi.stubGlobal('fetch', offline)
+    await getModelMaxOutput('openrouter', 'https://x/v1', 'a/haupt')
+    await getModelMaxOutput('openrouter', 'https://x/v1', 'a/haupt')
+    expect(offline).toHaveBeenCalledTimes(1)
+    vi.advanceTimersByTime(61_000)
+    await getModelMaxOutput('openrouter', 'https://x/v1', 'a/haupt')
+    expect(offline).toHaveBeenCalledTimes(2)
+    vi.useRealTimers()
+  })
+})
+
 // F08: Das Denkbudget geht nur an Modelle, die den Parameter laut Katalog annehmen.
 describe('getModelReasoningParam', () => {
   it('liest das Kennzeichen aus supported_parameters — reasoning_effort allein zählt nicht', async () => {

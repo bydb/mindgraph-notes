@@ -117,7 +117,8 @@ export interface ChatOptions {
   timeoutMs?: number
   // Nur Cloud-Werkzeugaufrufe (gestreamt, agy F05): meldet, wie viele Zeichen der Antwort schon
   // da sind, und mit `retry`, dass der Aufruf nach einem Verbindungsabbruch wiederholt wird.
-  onStreamProgress?: (progress: { receivedChars: number; retry?: boolean }) => void
+  // `stalled`: die Wiederholung folgt auf einen Stillstand beim Anbieter, nicht auf einen Netzabriss.
+  onStreamProgress?: (progress: { receivedChars: number; retry?: boolean; stalled?: boolean }) => void
   // Kontextfenster in Token (nur Ollama: `options.num_ctx`).
   //
   // OHNE diesen Wert erbt der Request Ollamas GLOBALE Einstellung — und die kennt
@@ -297,6 +298,11 @@ export interface ChatFetchDeadline {
    * Wiederholung (1,5 s) entzogen worden sein können.
    */
   beforeEachSend?: () => Promise<void>
+  /**
+   * Keine eigene Wiederholung: der Aufrufer fährt EINE Klammer über Verbindungsaufbau und
+   * Antwortstrom (agy F19). Zwei geschachtelte Wiederholungen ergaben bis zu vier Versuche.
+   */
+  noRetry?: boolean
 }
 
 async function chatFetch(url: string, init: Omit<RequestInit, 'signal'>, deadline: ChatFetchDeadline): Promise<Response> {
@@ -308,6 +314,7 @@ async function chatFetch(url: string, init: Omit<RequestInit, 'signal'>, deadlin
     return net.fetch(url, { ...init, signal: requestSignal(deadline.timeoutMs, deadline.userSignal) })
   }
 
+  if (deadline.noRetry) return attempt()
   try {
     return await attempt()
   } catch (e) {
@@ -902,6 +909,14 @@ export class StreamStalledError extends Error {
   }
 }
 
+/** Der Strom endete ohne Abschlusszeichen — die Antwort ist unvollständig (agy F18). */
+export class StreamIncompleteError extends Error {
+  constructor() {
+    super('Antwortstrom endete vorzeitig, ohne Abschluss')
+    this.name = 'StreamIncompleteError'
+  }
+}
+
 type ToolChatBody = { choices?: OpenAIChatChoice[]; usage?: { prompt_tokens?: number; completion_tokens?: number }; error?: unknown }
 
 function isEventStream(res: Response): boolean {
@@ -939,8 +954,12 @@ export async function readToolCallStream(
     const stalled = new Promise<never>((_, reject) => {
       timer = setTimeout(() => reject(new StreamStalledError(idleLimitMs)), idleLimitMs)
     })
+    // Verliert `read()` das Rennen, bleibt es offen und wird durch `cancel()` oder einen
+    // Verbindungsfehler später abgelehnt — ohne Fänger wäre das eine unbehandelte Ablehnung (agy F20).
+    const read = reader.read()
+    read.catch(() => {})
     try {
-      return await Promise.race([reader.read(), stalled])
+      return await Promise.race([read, stalled])
     } catch (e) {
       if (e instanceof StreamStalledError) void reader.cancel().catch(() => {})
       throw e
@@ -956,13 +975,15 @@ export async function readToolCallStream(
   let usage: ToolChatBody['usage']
   let error: unknown
   let received = 0
+  let sawDone = false
   const calls: Array<{ id?: string; name: string; args: string }> = []
 
   const handle = (line: string) => {
     const trimmed = line.trim()
     if (!trimmed.startsWith('data:')) return // Leerzeile oder Lebenszeichen (": OPENROUTER PROCESSING")
     const data = trimmed.slice(5).trim()
-    if (!data || data === '[DONE]') return
+    if (data === '[DONE]') { sawDone = true; return }
+    if (!data) return
     let json: {
       choices?: Array<{
         finish_reason?: string | null
@@ -970,7 +991,7 @@ export async function readToolCallStream(
           content?: string | null
           reasoning?: string | null
           reasoning_content?: string | null
-          tool_calls?: Array<{ index?: number; id?: string; function?: { name?: string; arguments?: string } }>
+          tool_calls?: Array<{ index?: number; id?: string; function?: { name?: string; arguments?: unknown } }>
         }
       }>
       usage?: ToolChatBody['usage']
@@ -985,14 +1006,32 @@ export async function readToolCallStream(
     const delta = choice.delta
     if (!delta) return
     if (delta.content) { content += delta.content; received += delta.content.length }
-    const think = delta.reasoning ?? delta.reasoning_content
+    // `||`, nicht `??`: ein leeres `reasoning` darf ein gefülltes `reasoning_content` nicht verdecken (agy F17).
+    const think = delta.reasoning || delta.reasoning_content
     if (think) { reasoning += think; received += think.length }
     for (const tc of delta.tool_calls ?? []) {
-      const index = typeof tc.index === 'number' ? tc.index : Math.max(0, calls.length - 1)
+      // Nicht jeder Anbieter stückelt wie OpenAI (agy F17): ohne `index` beginnt mit einer neuen
+      // Kennung — oder einem neuen Namen, wenn der letzte Aufruf schon einen hat — ein neuer Aufruf.
+      let index: number
+      if (typeof tc.index === 'number' && Number.isInteger(tc.index) && tc.index >= 0) {
+        index = tc.index
+      } else {
+        const last = calls[calls.length - 1]
+        const startsNew = !last || (tc.id ? tc.id !== last.id : !!tc.function?.name && !!last.name)
+        index = startsNew ? calls.length : calls.length - 1
+      }
       const slot = (calls[index] ??= { name: '', args: '' })
       if (tc.id) slot.id = tc.id
       if (tc.function?.name) slot.name += tc.function.name
-      if (tc.function?.arguments) { slot.args += tc.function.arguments; received += tc.function.arguments.length }
+      const args = tc.function?.arguments
+      if (typeof args === 'string') {
+        slot.args += args
+        received += args.length
+      } else if (args && typeof args === 'object') {
+        // Argumente als fertiges Objekt statt als Textfetzen (wie auf dem Ollama-Weg).
+        slot.args = JSON.stringify(args)
+        received += slot.args.length
+      }
     }
   }
 
@@ -1014,6 +1053,10 @@ export async function readToolCallStream(
   console.log(`[LLM] Antwortstrom: ${chunks} Stücke, längste Pause ${(longestGapMs / 1000).toFixed(1)} s`)
 
   if (error !== undefined) return { error, usage }
+  // Ein Strom ohne Abschlussgrund und ohne `[DONE]` wurde unterwegs beendet, auch wenn die
+  // Verbindung „ordentlich“ schloss. Als fertig durchgereicht, würde ein halber Werkzeugaufruf mit
+  // leeren Angaben ausgeführt oder halber Text als Ergebnis gewertet (agy F18).
+  if (!finishReason && !sawDone) throw new StreamIncompleteError()
   return {
     choices: [{
       finish_reason: finishReason,
@@ -1030,6 +1073,9 @@ export async function readToolCallStream(
 
 /** Unter dieser Restzeit lohnt die Wiederholung eines abgerissenen Stroms nicht mehr. */
 const STREAM_RETRY_MIN_REMAINING_MS = 30_000
+
+/** Modelle, deren Endpunkt `stream_options` abgelehnt hat (`backend:modell`), für diese App-Sitzung. */
+const STREAM_USAGE_OPTION_REJECTED = new Set<string>()
 
 async function chatWithToolsViaOpenAiCompatible(
   backend: ChatBackend,
@@ -1048,8 +1094,9 @@ async function chatWithToolsViaOpenAiCompatible(
   const streaming = isCloudChatBackend(backend)
   const totalMs = opts.timeoutMs ?? 180000
   const startedAt = Date.now()
-  const send = async (timeoutMs: number): Promise<Response> => {
-    const r = await chatFetch(target.endpoint, {
+  const usageOptionKey = `${backend}:${target.model}`
+  const post = (timeoutMs: number, withUsageOption: boolean): Promise<Response> =>
+    chatFetch(target.endpoint, {
       method: 'POST',
       headers: target.headers,
       body: JSON.stringify({
@@ -1059,7 +1106,7 @@ async function chatWithToolsViaOpenAiCompatible(
         stream: streaming,
         // Ohne diese Angabe fehlt bei manchen Anbietern der Verbrauch im Strom — an ihm hängen
         // Kostenbilanz, Kostengrenze und die Erkennung der ausgeschöpften Ausgabegrenze.
-        ...(streaming ? { stream_options: { include_usage: true } } : {}),
+        ...(withUsageOption ? { stream_options: { include_usage: true } } : {}),
         ...cloudRequestPolicy(backend, opts),
         ...(typeof opts.temperature === 'number' ? { temperature: opts.temperature } : {}),
         ...(typeof opts.topP === 'number' ? { top_p: opts.topP } : {}),
@@ -1067,43 +1114,85 @@ async function chatWithToolsViaOpenAiCompatible(
         // Denkschritte zählen gegen max_tokens; ohne Budget fraßen sie die Antwort auf (F08).
         ...(backend === 'openrouter' && opts.reasoningMaxTokens ? { reasoning: { max_tokens: opts.reasoningMaxTokens } } : {})
       }),
-    }, { timeoutMs, userSignal: opts.signal })
-    if (!r.ok) throw new Error(target.friendlyError(r.status, await r.text()))
+      // Gestreamt fährt DIESE Funktion die eine Wiederholung über Aufbau und Strom (agy F19).
+    }, { timeoutMs, userSignal: opts.signal, noRetry: streaming })
+  const send = async (timeoutMs: number): Promise<Response> => {
+    const withUsageOption = streaming && !STREAM_USAGE_OPTION_REJECTED.has(usageOptionKey)
+    let r = await post(timeoutMs, withUsageOption)
+    if (!r.ok) {
+      const body = await r.text()
+      // Nicht jeder Endpunkt nimmt `stream_options` an (agy F21): einmal ohne senden und es sich
+      // für dieses Modell merken. Der Verbrauch fehlt dann im Strom — der Aufrufer sieht das an
+      // `usage: undefined` und warnt.
+      if (!(withUsageOption && r.status === 400 && /stream_options|include_usage/i.test(body))) {
+        throw new Error(target.friendlyError(r.status, body))
+      }
+      console.log(`[LLM] ${target.model} lehnt stream_options ab — Aufruf ohne Verbrauchsangabe im Strom`)
+      STREAM_USAGE_OPTION_REJECTED.add(usageOptionKey)
+      r = await post(timeoutMs, false)
+      if (!r.ok) throw new Error(target.friendlyError(r.status, await r.text()))
+    }
     return r
   }
   // Ein Anbieter, der `stream` übergeht, antwortet mit gewöhnlichem JSON — auch das wird gelesen.
-  const readBody = async (r: Response): Promise<ToolChatBody> =>
-    streaming && isEventStream(r) ? readToolCallStream(r, opts.onStreamProgress) : await r.json() as ToolChatBody
+  const attempt = async (timeoutMs: number): Promise<ToolChatBody> => {
+    const r = await send(timeoutMs)
+    return streaming && isEventStream(r) ? readToolCallStream(r, opts.onStreamProgress) : await r.json() as ToolChatBody
+  }
 
   let json: ToolChatBody
-  const res = await send(totalMs)
-  try {
-    json = await readBody(res)
-  } catch (e) {
-    // Abriss MITTEN im Strom (Ruhezustand, Netzwechsel). chatFetch sieht ihn nicht mehr — es hat
-    // die Antwort mit den Kopfzeilen schon übergeben. Die Zusage bleibt „einmal wiederholen“,
-    // aber nur in der Restzeit des Aufrufs statt mit frischem Zeitfenster, und sichtbar im Lauf:
-    // der abgerissene Versuch kann beim Anbieter berechnet worden sein, ohne dass ein Verbrauch ankam.
-    if (streaming && !opts.signal?.aborted) {
-      console.log(`[LLM] Antwortstrom nach ${Math.round((Date.now() - startedAt) / 1000)} s abgebrochen: ${errorChainText(e)}`)
+  if (!streaming) {
+    json = await attempt(totalMs)
+  } else {
+    // EINE Klammer über Verbindungsaufbau und Antwortstrom: höchstens zwei Versuche, egal an
+    // welcher Stelle es reißt (agy F19). Wiederholt wird nach Verbindungsabriss, Stillstand und
+    // vorzeitigem Strom-Ende — nie nach Nutzer-Abbruch, Zeitüberschreitung oder HTTP-Fehler.
+    // Der abgerissene Versuch kann beim Anbieter berechnet worden sein, ohne dass ein Verbrauch ankam.
+    const broken = (x: unknown) => x instanceof StreamStalledError || x instanceof StreamIncompleteError || isTransientNetworkError(x)
+    const failure = (x: unknown, retried: boolean): Error => {
+      const again = retried ? ' — auch der Wiederholungsversuch schlug fehl' : ''
+      if (x instanceof StreamStalledError) {
+        return new Error(`Der Anbieter hat ${Math.round(STREAM_IDLE_LIMIT_MS / 1000)} Sekunden lang keine Daten mehr gesendet${again}. Später erneut versuchen oder ein anderes Modell wählen.`)
+      }
+      if (x instanceof StreamIncompleteError) {
+        return new Error(`Die Antwort des Anbieters endete vorzeitig und ist unvollständig${again}. Später erneut versuchen oder ein anderes Modell wählen.`)
+      }
+      return new Error(
+        `Die Netzwerkverbindung wurde während der Anfrage unterbrochen (z. B. Ruhezustand, WLAN- oder VPN-Wechsel)${again}. ` +
+        `Bitte die Verbindung prüfen und den Vorgang erneut starten. (${errorChainText(x)})`
+      )
     }
-    const broken = (x: unknown) => x instanceof StreamStalledError || isTransientNetworkError(x)
-    if (opts.signal?.aborted || !streaming || !broken(e)) throw e
-    const remaining = totalMs - (Date.now() - startedAt)
-    const lost = (detail: unknown) => new Error(
-      'Die Netzwerkverbindung wurde während der Antwort unterbrochen (z. B. Ruhezustand, WLAN- oder VPN-Wechsel). ' +
-      `Bitte die Verbindung prüfen und den Vorgang erneut starten. (${errorChainText(detail)})`
-    )
-    if (remaining < STREAM_RETRY_MIN_REMAINING_MS) throw lost(e)
-    await new Promise(resolve => setTimeout(resolve, CHAT_RETRY_DELAY_MS))
-    if (opts.signal?.aborted) throw e
-    console.log('[LLM] Antwortstrom abgerissen — Anfrage wird einmal wiederholt')
-    opts.onStreamProgress?.({ receivedChars: 0, retry: true })
     try {
-      json = await readBody(await send(remaining))
-    } catch (e2) {
-      if (opts.signal?.aborted || !broken(e2)) throw e2
-      throw lost(e2)
+      json = await attempt(totalMs)
+    } catch (e) {
+      if (opts.signal?.aborted) throw e
+      if (!broken(e)) {
+        console.log(`[LLM] Anfrage fehlgeschlagen, kein Wiederholungsfall: ${errorChainText(e)}`)
+        throw e
+      }
+      console.log(`[LLM] Cloud-Aufruf nach ${Math.round((Date.now() - startedAt) / 1000)} s abgerissen: ${errorChainText(e)}`)
+      // Abbrechbare Pause — „Abbrechen“ wartet nicht die 1,5 s ab (agy F20).
+      await new Promise<void>(resolve => {
+        const timer = setTimeout(done, CHAT_RETRY_DELAY_MS)
+        function done() { clearTimeout(timer); opts.signal?.removeEventListener('abort', done); resolve() }
+        opts.signal?.addEventListener('abort', done, { once: true })
+      })
+      if (opts.signal?.aborted) throw e
+      // Zeitfenster der Wiederholung: die Restzeit des Aufrufs, damit er insgesamt bei der
+      // Zeitgrenze bleibt. Ausnahme Ruhezustand: dort ist die verstrichene Zeit keine Arbeitszeit —
+      // die Restzeit wäre nach dem Aufwachen längst negativ, und genau für diesen Fall gibt es
+      // die Wiederholung. Sie bekommt deshalb ein frisches Fenster.
+      const suspended = /ERR_NETWORK_IO_SUSPENDED/i.test(errorChainText(e))
+      const retryMs = suspended ? totalMs : totalMs - (Date.now() - startedAt)
+      if (!suspended && retryMs < STREAM_RETRY_MIN_REMAINING_MS) throw failure(e, false)
+      console.log('[LLM] Netzverbindung war unterbrochen — Anfrage wird einmal wiederholt')
+      opts.onStreamProgress?.({ receivedChars: 0, retry: true, stalled: e instanceof StreamStalledError })
+      try {
+        json = await attempt(retryMs)
+      } catch (e2) {
+        if (opts.signal?.aborted || !broken(e2)) throw e2
+        throw failure(e2, true)
+      }
     }
   }
   const bodyError = errorInOkBody(json)

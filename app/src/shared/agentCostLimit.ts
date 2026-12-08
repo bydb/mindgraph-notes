@@ -38,14 +38,26 @@ export function costLimitReached(cost: RunCost | undefined, limitUsd: number | u
 
 const usd = (n: number): string => n.toLocaleString('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 
-/** Abschlusstext, wenn der Lauf an der Kostengrenze angehalten hat. `results` = Namen der geschriebenen Dateien. */
-export function costLimitMessage(spentUsd: number, limitUsd: number, results: string[]): string {
+/**
+ * Abschlusstext, wenn der Lauf an der Kostengrenze angehalten hat. `results` = Namen der
+ * geschriebenen Dateien. `continuable: false` für Läufe, die sich nicht fortsetzen lassen
+ * (Webrecherche) — dort darf der Text kein „Weitermachen“ versprechen (agy F22).
+ */
+export function costLimitMessage(spentUsd: number, limitUsd: number, results: string[], opts: { continuable?: boolean } = {}): string {
   const written = results.length > 0
     ? `Geschrieben ist bisher: ${results.map(r => `„${r}“`).join(', ')}.`
     : 'Geschrieben ist bisher nichts.'
-  return (
-    `Der Lauf hält an: Er hat bisher ${usd(spentUsd)} USD gekostet und damit die Kostengrenze von ${usd(limitUsd)} USD je Lauf erreicht. ${written} ` +
-    'Mit „Antworten und weitermachen“ (zum Beispiel „mach weiter“) setzt du ihn fort; die Grenze gilt dann neu. ' +
-    'Den Betrag änderst du unter Einstellungen → KI.'
-  )
+  const head = `Er hat bisher ${usd(spentUsd)} USD gekostet und damit die Kostengrenze von ${usd(limitUsd)} USD je Lauf erreicht. ${written} `
+  if (opts.continuable === false) {
+    return (
+      `Der Lauf endet hier: ${head}` +
+      'Ein Lauf mit Webrecherche lässt sich nicht fortsetzen. Reicht das Ergebnis nicht, starte den Auftrag neu — ' +
+      'enger gefasst oder mit höherer Grenze (Einstellungen → KI).'
+    )
+  }
+  // Das Antwortfeld ist gesperrt, solange ein Ergebnis offen ist — das muss im Text stehen.
+  const how = results.length > 0
+    ? 'Übernimm oder verwirf zuerst das Geschriebene; danach setzt du den Lauf mit „Antworten und weitermachen“ (zum Beispiel „mach weiter“) fort'
+    : 'Mit „Antworten und weitermachen“ (zum Beispiel „mach weiter“) setzt du ihn fort'
+  return `Der Lauf hält an: ${head}${how}; die Grenze gilt dann neu. Den Betrag änderst du unter Einstellungen → KI.`
 }

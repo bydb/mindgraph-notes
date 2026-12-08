@@ -899,7 +899,8 @@ export function registerNoteAgentIpc(deps: NoteAgentIpcDeps): void {
           // Mitlernen (Stufe 3): Merksatz-Vorschlag asynchron NACH dem Done-Event —
           // kostet die Ergebnis-Karten keine Latenz. Reines Komfort-Feature: Fehler
           // bleiben still, gespeichert wird nur per „Merken"-Klick des Nutzers.
-          if (memoryEnabled && run.results.size > 0) {
+          // Nicht nach einem Halt an der Kostengrenze: das wäre ein bezahlter Aufruf NACH dem Anhalten (agy F23).
+          if (memoryEnabled && run.results.size > 0 && !res.stoppedAtCostLimit) {
             void suggestAgentMemory(run, chatOptions)
               .then(suggestion => {
                 if (suggestion && !sender.isDestroyed()) {

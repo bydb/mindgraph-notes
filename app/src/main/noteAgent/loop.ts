@@ -102,6 +102,8 @@ export interface NoteAgentLoopResult {
   // Konversation neu, ein Lauf mit vier Iterationen kostet also deutlich mehr als
   // der letzte Aufruf vermuten ließe.
   cost?: RunCost
+  /** Der Lauf hat an der Kostengrenze angehalten — danach darf kein bezahlter Folgeaufruf mehr kommen (agy F23). */
+  stoppedAtCostLimit?: boolean
 }
 
 const registry = createNoteAgentRegistry()
@@ -473,10 +475,16 @@ export async function runNoteAgentLoop(params: NoteAgentLoopParams): Promise<Not
 
   const shellAttachments = run.shell ? JSON.stringify(await getShellAttachmentPaths(run.senderId, run.attachmentIds)) : ''
   const systemMessage: ChatMessage = { role: 'system', content: buildSystemPrompt(run, params.noteContent, run.senderId, params.agentMemory, shellAttachments) }
+  // Endet der gespeicherte Verlauf auf einer `user`-Nachricht (interner Schubs direkt vor einem
+  // Halt an der Kostengrenze), stünden mit der Antwort zwei `user`-Nachrichten in Folge — strenge
+  // Modellvorlagen lehnen das ab (agy F24, wie F16). Der Schubs entfällt: die Antwort des Nutzers
+  // gibt jetzt die Richtung vor.
+  const priorMessages = params.continuation?.priorMessages.filter(m => m.role !== 'system') ?? []
+  while (priorMessages.length > 1 && priorMessages[priorMessages.length - 1].role === 'user') priorMessages.pop()
   const messages: ChatMessage[] = params.continuation
     ? [
         systemMessage,
-        ...params.continuation.priorMessages.filter(m => m.role !== 'system'),
+        ...priorMessages,
         { role: 'user', content: `Antwort auf deine letzte Nachricht: ${params.continuation.answer}\n\nSetze den Auftrag damit fort. Alles, was du oben schon gelesen hast, gilt weiter — lies es nicht erneut.${compactedPriorHint(params.continuation.priorMessages)}` }
       ]
     : [systemMessage, { role: 'user', content: run.instruction + (run.chatContext ? chatContextBlock(run.chatContext) : '') }]
@@ -648,6 +656,28 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
   const callUsages: Array<CallUsage | null> = [...pendingUsages]
   // Zusätzliche Modellaufrufe von Werkzeugen (folder_digest) zählen in die Lauf-Bilanz.
   ctx.recordUsage = usage => { callUsages.push(usage) }
+  ctx.overCostLimit = async () => costLimitReached(await costOfCalls(callUsages, chatOptions), params.costLimitUsd)
+
+  // Kostengrenze (F08): anhalten statt weiter Geld auszugeben. Gefragt wird vor jedem Hauptaufruf —
+  // auch vor dem ersten, wenn davor schon bezahlte Hilfsaufrufe liefen (Auffrischen bei einer
+  // Fortsetzung, Verdichten; agy F23). An diesen Stellen ist jeder Werkzeugaufruf beantwortet,
+  // der Verlauf also fortsetzbar.
+  const stopAtCostLimit = async (): Promise<NoteAgentLoopResult | null> => {
+    if (!params.costLimitUsd || callUsages.length === 0) return null
+    const costSoFar = await costOfCalls(callUsages, chatOptions)
+    if (!costLimitReached(costSoFar, params.costLimitUsd)) return null
+    const spent = knownRunCostUsd(costSoFar)
+    onStep(nextSeq(run), 'kosten', `Kostengrenze erreicht — ${spent.toLocaleString('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USD, Lauf hält an`)
+    const names = [...run.results.values()].map(r => r.suggestedName)
+    // Web-Läufe lassen sich nicht fortsetzen (runRegistry, ipc) — der Text darf es nicht versprechen (agy F22).
+    const text = costLimitMessage(spent, params.costLimitUsd, names, { continuable: !run.web })
+    // Web-Lauf ohne geschriebenes Ergebnis: wie beim Runden-Limit ein Fehler, kein Abschluss.
+    if (run.web && !run.web.wrote) throw failWithHint(text)
+    run.transcript = messages.slice(); run.transcriptTokens = usedTokens(budget)
+    // Ohne Format-Hinweis: der schöbe ein fehlendes Ergebnis auf das Modell, angehalten hat aber die Grenze.
+    return { text, hitMaxIterations: false, cost: costSoFar, stoppedAtCostLimit: true }
+  }
+  let warnedNoUsage = false
   // Preise jetzt holen, nicht erst beim Bilanzieren: sonst wartet der Nutzer am
   // Ende des Laufs auf eine Netzabfrage, die längst hätte laufen können.
   warmPricingCache(chatOptions)
@@ -701,27 +731,17 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
 
   for (let iteration = 1; iteration <= maxIterations; iteration++) {
     applyLateCatalog()
-    // Kostengrenze (F08): vor dem nächsten Aufruf anhalten statt weiter Geld auszugeben. Hier ist
-    // der Verlauf vollständig (jeder Werkzeugaufruf beantwortet), also fortsetzbar.
-    if (params.costLimitUsd && iteration > 1) {
-      const costSoFar = await costOfCalls(callUsages, chatOptions)
-      if (costLimitReached(costSoFar, params.costLimitUsd)) {
-        const spent = knownRunCostUsd(costSoFar)
-        onStep(nextSeq(run), 'kosten', `Kostengrenze erreicht — ${spent.toLocaleString('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USD, Lauf hält an`)
-        const names = [...run.results.values()].map(r => r.suggestedName)
-        const text = costLimitMessage(spent, params.costLimitUsd, names)
-        // Web-Lauf ohne geschriebenes Ergebnis: wie beim Runden-Limit ein Fehler, kein Abschluss.
-        if (run.web && !run.web.wrote) throw failWithHint(text)
-        run.transcript = messages.slice(); run.transcriptTokens = usedTokens(budget)
-        // Ohne Format-Hinweis: der schöbe ein fehlendes Ergebnis auf das Modell, angehalten hat aber die Grenze.
-        return { text, hitMaxIterations: false, cost: costSoFar }
-      }
-    }
+    const costStop = await stopAtCostLimit()
+    if (costStop) return costStop
     // Vor dem Senden: Reicht der Platz noch für eine Antwort? Sonst laut stoppen statt
     // still überzulaufen (F23) — mit Hinweis, wie der Auftrag doch gelingt.
     // Erst Platz schaffen, dann prüfen: Ein Folgelauf beginnt oft mit vollem Verlauf — ohne diese
     // Reihenfolge scheiterte er an „Kontext voll“, bevor das Verdichten eine Chance hatte.
-    await compactIfTight(false)
+    // Das Verdichten ist selbst ein bezahlter Aufruf — danach noch einmal fragen (agy F23).
+    if (await compactIfTight(false)) {
+      const afterCompaction = await stopAtCostLimit()
+      if (afterCompaction) return afterCompaction
+    }
     if (!hasRoomForNextCall(budget)) {
       // Liegt schon ein Ergebnis vor, ist „bevor ein Ergebnis geschrieben wurde" schlicht falsch
       // (real, 12.11.2026: 20 Folien geschrieben, danach diese Meldung neben der Ergebnis-Karte).
@@ -773,7 +793,7 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
     let lastProgressAt = Date.now()
     const onStreamProgress: ChatOptions['onStreamProgress'] = progress => {
       if (progress.retry) {
-        onStep(nextSeq(run), 'modell', 'Verbindung zum Anbieter unterbrochen — der Aufruf wird einmal wiederholt (der abgebrochene Versuch kann berechnet worden sein)')
+        onStep(nextSeq(run), 'modell', `${progress.stalled ? 'Der Anbieter sendet seit zwei Minuten nichts mehr' : 'Verbindung zum Anbieter unterbrochen'} — der Aufruf wird einmal wiederholt (der abgebrochene Versuch kann berechnet worden sein)`)
         lastProgressAt = Date.now()
         return
       }
@@ -784,6 +804,12 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
     const result = await chatWithTools(messages, writeOnly && !hasResult() ? resultTools : tools, { ...chatOptions, ...(callCap ? { maxTokens: callCap, reasoningMaxTokens: reasoningCapable ? reasoningBudgetForCall(callCap) : undefined } : {}), onStreamProgress, telemetryModule: 'note-agent', telemetryRunId: run.runId })
     callUsages.push(result.usage ?? null)
     if (run.abort.signal.aborted) throw new Error('Abgebrochen')
+    // Ohne gemeldeten Verbrauch zählt die Kostengrenze den Aufruf nicht mit — das soll niemand
+    // erst an der Rechnung merken (agy F21).
+    if (!result.usage && params.costLimitUsd && isCloudChatBackend(chatOptions.backend) && !warnedNoUsage) {
+      warnedNoUsage = true
+      onStep(nextSeq(run), 'kosten', 'Der Anbieter hat für diesen Aufruf keinen Verbrauch gemeldet — die Kostengrenze kann solche Aufrufe nicht mitzählen')
+    }
 
     // Stiller Kontext-Überlauf: Die Mitte der Konversation (Auftrag + bisherige
     // Tool-Ergebnisse) wäre weg, das Modell würde aber weiterarbeiten und ein

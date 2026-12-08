@@ -42,6 +42,9 @@ function catalogUrl(baseUrl: string): string {
   return `${baseUrl}/models?metadata=true`
 }
 
+const FAILURE_PAUSE_MS = 60_000
+const lastFailure = new Map<CloudChatBackend, number>()
+
 async function refresh(backend: CloudChatBackend, baseUrl: string, apiKey: string | undefined): Promise<void> {
   const res = await fetch(catalogUrl(baseUrl), {
     headers: apiKey ? { 'Authorization': `Bearer ${apiKey}` } : {},
@@ -150,12 +153,19 @@ export async function getModelImageInput(
 async function ensureCatalog(backend: CloudChatBackend, baseUrl: string, apiKey: string | undefined): Promise<void> {
   const entry = cache.get(backend)
   const stale = !entry || Date.now() - entry.fetchedAt > TTL_MS
+  // Ein gescheiterter Abruf wird kurz gemerkt (agy F23): der Agent fragt die Kosten vor jeder Runde
+  // ab und wartete sonst bei nicht erreichbarem Katalog jedes Mal bis zu 10 s.
+  const failedAt = lastFailure.get(backend)
+  if (stale && failedAt !== undefined && Date.now() - failedAt < FAILURE_PAUSE_MS) return
   if (stale) {
     // Parallele Aufrufe teilen sich EINE Abfrage — im Agenten-Loop laufen sonst
     // bis zu zwölf Iterationen kurz hintereinander gegen den Katalog.
     let pending = inFlight.get(backend)
     if (!pending) {
-      pending = refresh(backend, baseUrl, apiKey).catch(() => undefined).finally(() => inFlight.delete(backend))
+      pending = refresh(backend, baseUrl, apiKey)
+        .then(() => { lastFailure.delete(backend) })
+        .catch(() => { lastFailure.set(backend, Date.now()) })
+        .finally(() => inFlight.delete(backend))
       inFlight.set(backend, pending)
     }
     await pending
@@ -166,4 +176,5 @@ async function ensureCatalog(backend: CloudChatBackend, baseUrl: string, apiKey:
 export function clearPricingCache(): void {
   cache.clear()
   inFlight.clear()
+  lastFailure.clear()
 }

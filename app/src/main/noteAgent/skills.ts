@@ -100,6 +100,8 @@ export interface NoteAgentContext {
   contextWindowTokens?: number
   /** Verbrauch zusätzlicher Modellaufrufe eines Werkzeugs in die Lauf-Bilanz (F11). */
   recordUsage?: (usage: CallUsage | null) => void
+  /** Kostengrenze des Laufs erreicht? Für Werkzeuge, die selbst viele Modellaufrufe machen (agy F23). */
+  overCostLimit?: () => Promise<boolean>
 }
 
 /**
@@ -772,6 +774,7 @@ export function createNoteAgentRegistry(): ToolRegistry<NoteAgentContext> {
           contextWindowTokens: ctx.contextWindowTokens,
           maxResultTokens: ctx.maxResultTokens ?? (() => 8_000),
           recordUsage: ctx.recordUsage ?? (() => {}),
+          overCostLimit: ctx.overCostLimit,
           onStep: summary => ctx.onStep?.('folder_digest', summary)
         })
         if (!res.ok) return err(res.content.replace(/^Fehler:\s*/, ''))
