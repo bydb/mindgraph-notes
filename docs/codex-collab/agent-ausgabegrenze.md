@@ -407,6 +407,26 @@ Bei der Fortsetzung entfernt `while (priorMessages.length > 1 && priorMessages[p
 
 Vorschlag: Im `stopAtCostLimit()`-Zweig bei `outputCuts > 0` und werkzeuglosem Abbruch das vorangehende abgeschnittene Fragment wie in `loop.ts:836` durch `CUT_FRAGMENT_PLACEHOLDER` ersetzen (oder beim Entfernen einer `cutTextMessage`-Nachricht in `:483` markieren).
 
+### F29 — `cutFragment` und Geister-Token bleiben beim Kontext-voll-Ausstieg erhalten (zu F28)
+Schwere: mittel
+Stelle: app/src/main/noteAgent/loop.ts:775
+Status: [OFFEN]
+Das Ersetzen von `cutFragment` samt Abzug der `ghostTokens` aus `run.transcriptTokens` geschieht nur in `stopAtCostLimit()` (`app/src/main/noteAgent/loop.ts:686-691`) und beim Ausstieg nach wiederholtem `outputCut` (`:882-888`), nicht aber beim Kontext-voll-Ausstieg mit vorhandenem Ergebnis (`:767-786`):
+1. Liegt schon ein Ergebnis vor (`run.results.size > 0`) und schneidet eine anschließende werkzeuglose Antwort ab (`outputCuts === 1 < MAX_OUTPUT_CUTS`), bucht `addToBudget` (`:855`) den vollen abgeschnittenen Text (bis zu `callCap`, also bis zu 32 000 Token — genau so viel, dass `usedTokens(budget)` das Fenster füllt), `:902-903` hängen `user(cutTextMessage)` an und merken `cutFragment = result.assistantMessage`.
+2. In der nächsten Runde läuft `stopAtCostLimit()` durch (`null`, z. B. ohne Kostengrenze oder darunter); kann `compactIfTight(false)` (`:762`) nicht genug Platz schaffen, greift `!hasRoomForNextCall(budget)` (`:767`) und speichert in `:775` `run.transcript = messages.slice(); run.transcriptTokens = usedTokens(budget)` — **ohne** `cutFragment` durch `CUT_FRAGMENT_PLACEHOLDER` zu ersetzen und **ohne** `ghostTokens` abzuziehen.
+3. Klickt der Nutzer auf die in `:781` angebotene Fortsetzung, entfernt `:483` die angehängte `cutTextMessage`-Nachricht und legt das rohe, dem Nutzer nie gezeigte Bruchstück als letzte Assistenten-Nachricht frei (wie F28). Zudem erbt der Folgelauf in `:565` (`budget.tokensSinceReport = priorTokens`) alle Geister-Token des Bruchstücks und bricht bei `:767` direkt wieder mit „Der Arbeitsspeicher des Modells ist voll“ ab, obwohl das Ersetzen von `cutFragment` den Platz frei gemacht hätte.
+
+Vorschlag: Das Speichern von `run.transcript` / `run.transcriptTokens` inklusive `cutFragment`-Ersetzung und `ghostTokens`-Abzug in eine gemeinsame Hilfsfunktion ziehen und auch in `loop.ts:775` nutzen.
+
+### F30 — Übersprungene Zwischen-Verdichtung an der Kostengrenze lehnt Leseaufrufe fälschlich als „Kontext fast voll“ ab (zu F26)
+Schwere: niedrig
+Stelle: app/src/main/noteAgent/loop.ts:709
+Status: [OFFEN]
+Der Lauf fährt sich durch `if (await ctx.overCostLimit?.()) return false` in `compactIfTight(true)` (`app/src/main/noteAgent/loop.ts:709`, aufgerufen in `:985`) zwar **nicht** fest — in der nächsten Runde hält `stopAtCostLimit()` (`:753`) regulär an, und in der Fortsetzung verdichtet `compactIfTight(false)` (`:762`) mit frischem Kostenbudget vor `hasRoomForNextCall`.
+Trotzdem verfälscht der Abbruch die Rückmeldung derselben Runde und den gespeicherten Verlauf für die Fortsetzung: Überschreitet der Hauptaufruf die Kostengrenze und liefert mehrere Leseaufrufe in einem Rutsch (`[read_1, read_2, …]`), füllt `read_1` den Kontext bis `isReadLocked(budget)`, `compactIfTight(true)` überspringt das Verdichten wegen `overCostLimit`, und `:992-996` (bzw. `:1043-1046` bei `size > limit`) lehnen die übrigen Leseaufrufe mit `Fehler: Kontext fast voll — es ist nur noch Platz für das Ergebnis. Lies nichts mehr nach, sondern schreibe JETZT das Ergebnis aus dem, was du schon gelesen hast …` ab. Diese Meldung steht erst irreführend im Laufprotokoll (`:994`) direkt vor „Kostengrenze erreicht“ und landet dann dauerhaft als `tool`-Antwort in `run.transcript` (`:691`). In der Fortsetzung (`:488`) sieht das Modell trotz freigewordenem Kontext weiterhin die Anweisung „Lies nichts mehr nach, schreibe JETZT das Ergebnis“ für die gar nicht gelesenen Quellen.
+
+Vorschlag: Lehnt `loop.ts:992` (oder `:1043`) einen Leseaufruf ab, nachdem `compactIfTight(true)` wegen `overCostLimit` unterblieb, eine Kostengrenze-Meldung statt „Kontext fast voll — lies nichts mehr nach“ ins Protokoll und als `tool`-Antwort schreiben (analog zu `folderDigest.ts:303-304`).
+
 ## Claude-Antwort
 
 Runde 1 (08.12.2026). Alle neun Befunde am Code gegengeprüft; keiner abgelehnt. Umgesetzt nach
@@ -680,6 +700,22 @@ Nur die Ordner-Auswertung hat dafür Tests; die Verdichtungswege sind am Code ge
 Trägt. Hält der Lauf direkt nach einer werkzeuglos abgeschnittenen Antwort an, wird das Bruchstück
 im gespeicherten Verlauf durch `CUT_FRAGMENT_PLACEHOLDER` ersetzt und nicht mitgezählt (wie F16).
 
+### Letzte Runde zu Runde 4 (08.12.2026) — F29 und F30, vom Nutzer vorab freigegeben
+
+### F29 — [ADRESSIERT]
+Trägt. Das Ablegen des Verlaufs samt Ersetzen des Bruchstücks und Abzug seiner Token liegt jetzt in
+EINER Funktion (`saveTranscript`), genutzt beim Halt an der Kostengrenze, beim Kontext-voll-Ausstieg
+mit Ergebnis und am Rundenlimit. Kein eigener Test für den Kontext-voll-Weg; der Test zu F28 deckt
+dieselbe Funktion über den Kostenhalt.
+
+### F30 — [ADRESSIERT]
+Trägt (niedrig). Unterblieb das Verdichten in dieser Runde wegen der Kostengrenze, sagt die
+Ablehnung eines Leseaufrufs das und verbietet das Nachlesen nicht; sie zählt nicht als abgelehnter
+Leseversuch. Ohne Test.
+
+**Abschluss der Prüfschleife zu Runde 4:** drei Durchgänge, 8 → 4 → 2 Befunde, zuletzt mittel und
+niedrig, beide in selten erreichten Ausstiegen. Keine weitere Runde geplant.
+
 ## Status
 
 - 08.12.2026 — Code am 07.12. gebaut, gemessen, committet und gepusht (Nutzerentscheidung). Prüfung
@@ -699,6 +735,7 @@ im gespeicherten Verlauf durch `CUT_FRAGMENT_PLACEHOLDER` ersetzt und nicht mitg
 - 08.12.2026 — Nach Freigabe F17–F24 umgesetzt. typecheck, 5097 Tests, build grün. Nicht committet; Folgerunde steht aus. Kontrollläufe mit dem umgebauten Code: OpenRouter 115 s, 5 Aufrufe, 1 Ergebnis; LLMBase 82 s, 8 Aufrufe, 1 Ergebnis — kein Aufruf als unvollständig gewertet, keine Wiederholung, Verbrauch vollständig.
 - 08.12.2026 — Folgerunde zu Runde 4: agy F25–F28. Grenze gehalten. Von Claude gegengeprüft: alle vier tragen; F26 Punkt 1 widerlegt Claudes Abweichung zu F23 Punkt 2 (das Verdichten mitten in der Runde ist selbst bezahlt). Dem Nutzer vorgelegt, nichts umgesetzt.
 - 08.12.2026 — Nach Freigabe F25–F28 umgesetzt. typecheck, 5101 Tests, build grün. Nicht committet. Kontrollläufe: OpenRouter 82 s, 4 Aufrufe, 1 Ergebnis; LLMBase 75 s, 13 Aufrufe, 2 Ergebnisse — keine Wiederholung, Verbrauch vollständig.
+- 08.12.2026 — Letzte Runde: agy F29, F30. Grenze gehalten, beide tragen, nach Vorab-Freigabe umgesetzt. typecheck, 5101 Tests, build grün. Kein echter Lauf für diese beiden Ausstiege. Prüfschleife zu Runde 4 geschlossen.
 
 ## F05 umgesetzt — Cloud-Werkzeugaufrufe kommen gestreamt (08.12.2026)
 
