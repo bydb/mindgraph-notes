@@ -47,7 +47,7 @@ function makeRun(): AgentRun {
   } as unknown as AgentRun
 }
 
-type Reply = { text?: string; toolCalls?: Array<{ id: string; name: string; arguments: Record<string, unknown> }>; outputCut?: boolean }
+type Reply = { text?: string; toolCalls?: Array<{ id: string; name: string; arguments: Record<string, unknown> }>; outputCut?: boolean; usage?: { promptTokens: number; completionTokens: number; reportedCostUsd: number } }
 function replies(...list: Reply[]): void {
   for (const r of list) {
     mockChat.mockImplementationOnce(async (messages: ChatMessage[], _tools: unknown, opts?: { maxTokens?: number; reasoningMaxTokens?: number }) => {
@@ -56,7 +56,7 @@ function replies(...list: Reply[]): void {
       sentReasoning.push(opts?.reasoningMaxTokens)
       const toolCalls = r.toolCalls ?? []
       return {
-        text: r.text ?? '', toolCalls, backend: 'ollama', outputCut: r.outputCut,
+        text: r.text ?? '', toolCalls, backend: 'ollama', outputCut: r.outputCut, usage: r.usage,
         assistantMessage: { role: 'assistant', content: r.text ?? '', tool_calls: toolCalls.length ? toolCalls : undefined }
       }
     })
@@ -408,5 +408,52 @@ describe('Ausgabegrenze aus dem Katalog im Loop', () => {
     replies({ toolCalls: [{ id: 'tc1', name: 'list_target_folder', arguments: {} }] }, { text: 'Fertig.' })
     await cloudLoop(makeRun())
     expect(sentReasoning).toEqual([undefined, 8_000])
+  })
+})
+
+// F08 Teil 2: Kostengrenze je Lauf — anhalten statt weiter ausgeben, fortsetzbar.
+describe('Kostengrenze je Cloud-Lauf', () => {
+  const toolCall = (id: string) => ({ id, name: 'list_target_folder', arguments: {} })
+  const paid = (usd: number, extra: Reply): Reply => ({ usage: { promptTokens: 10, completionTokens: 10, reportedCostUsd: usd }, ...extra })
+  const steps: string[] = []
+  const costLoop = (run: AgentRun, costLimitUsd: number | undefined) => {
+    steps.length = 0
+    return runNoteAgentLoop({ run, noteContent: '', agentMemory: '', chatOptions: { backend: 'openrouter', maxTokens: 8_192, openrouterModel: 'anbieter/modell', openrouterApiKey: 'k' } as never, costLimitUsd, onStep: (_s, _k, text) => { steps.push(String(text)) } })
+  }
+
+  it('hält vor dem nächsten Aufruf an, nennt Betrag und Grenze und bleibt fortsetzbar', async () => {
+    const run = makeRun()
+    replies(paid(0.8, { toolCalls: [toolCall('a')] }), paid(1.3, { toolCalls: [toolCall('b')] }), { text: 'nie erreicht' })
+    const res = await costLoop(run, 2)
+    expect(mockChat).toHaveBeenCalledTimes(2)
+    expect(res.text).toContain('2,10 USD')
+    expect(res.text).toContain('Kostengrenze von 2,00 USD')
+    expect(res.text).toContain('Antworten und weitermachen')
+    expect(res.hitMaxIterations).toBe(false)
+    expect(steps.some(s => s.includes('Kostengrenze erreicht'))).toBe(true)
+    const transcript = (run as unknown as { transcript: ChatMessage[] }).transcript
+    expect(transcript.at(-1)!.role).toBe('tool')
+  })
+
+  it('läuft unter der Grenze und bei abgeschalteter Grenze durch', async () => {
+    replies(paid(0.8, { toolCalls: [toolCall('a')] }), paid(0.9, { text: 'Fertig.' }))
+    expect((await costLoop(makeRun(), 2)).text).toContain('Fertig.')
+    mockChat.mockReset()
+    replies(paid(5, { toolCalls: [toolCall('a')] }), paid(5, { text: 'Fertig.' }))
+    expect((await costLoop(makeRun(), 0)).text).toContain('Fertig.')
+  })
+
+  it('zählt in der Fortsetzung neu', async () => {
+    const run = makeRun()
+    replies(paid(2.5, { toolCalls: [toolCall('a')] }))
+    await costLoop(run, 2)
+    const transcript = (run as unknown as { transcript: ChatMessage[] }).transcript
+    mockChat.mockReset()
+    replies(paid(0.3, { text: 'Weiter und fertig.' }))
+    const cont = await runNoteAgentLoop({
+      run: makeRun(), noteContent: '', agentMemory: '', chatOptions: { backend: 'openrouter', maxTokens: 8_192, openrouterModel: 'anbieter/modell', openrouterApiKey: 'k' } as never, costLimitUsd: 2, onStep: vi.fn(),
+      continuation: { priorMessages: transcript, answer: 'mach weiter', priorTokens: 2_000 }
+    })
+    expect(cont.text).toContain('Weiter und fertig.')
   })
 })

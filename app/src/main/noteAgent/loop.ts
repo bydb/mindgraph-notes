@@ -27,6 +27,7 @@ import { isMcpAgentToolName } from '../../shared/mcp'
 import { mcpPromptBlock } from '../mcp/agentTools'
 import { nextSeq, recordToolUse, forgetFolderFileRead, type AgentRun } from './runRegistry'
 import { chatContextBlock } from './chatContext'
+import { costLimitMessage, costLimitReached, knownRunCostUsd } from '../../shared/agentCostLimit'
 import { cutAfterResultNote, CUT_FRAGMENT_PLACEHOLDER, cutTextMessage, MAX_OUTPUT_CUTS, cutToolCallMessage, repeatedCutMessage } from './outputCut'
 
 // 12 statt 8: recherche-lastige Läufe (viele note_read/note_search vor dem Schreiben)
@@ -88,6 +89,9 @@ export interface NoteAgentLoopParams {
   // Systemprompt, der wird für diesen Lauf frisch gebaut) plus die Antwort des Nutzers.
   // `priorTokens`: Budgetstand des Vorgängers zum übernommenen Verlauf (siehe AgentRun.transcriptTokens).
   continuation?: { priorMessages: ChatMessage[]; answer: string; priorTokens?: number }
+  // Kostengrenze dieses Laufs in USD (shared/agentCostLimit.ts); 0/fehlend = aus. Nur Cloud-Läufe
+  // haben Kosten. Zählt ab dem Start DIESES Laufs — eine Fortsetzung beginnt bei null.
+  costLimitUsd?: number
 }
 
 export interface NoteAgentLoopResult {
@@ -693,6 +697,22 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
 
   for (let iteration = 1; iteration <= maxIterations; iteration++) {
     applyLateCatalog()
+    // Kostengrenze (F08): vor dem nächsten Aufruf anhalten statt weiter Geld auszugeben. Hier ist
+    // der Verlauf vollständig (jeder Werkzeugaufruf beantwortet), also fortsetzbar.
+    if (params.costLimitUsd && iteration > 1) {
+      const costSoFar = await costOfCalls(callUsages, chatOptions)
+      if (costLimitReached(costSoFar, params.costLimitUsd)) {
+        const spent = knownRunCostUsd(costSoFar)
+        onStep(nextSeq(run), 'kosten', `Kostengrenze erreicht — ${spent.toLocaleString('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USD, Lauf hält an`)
+        const names = [...run.results.values()].map(r => r.suggestedName)
+        const text = costLimitMessage(spent, params.costLimitUsd, names)
+        // Web-Lauf ohne geschriebenes Ergebnis: wie beim Runden-Limit ein Fehler, kein Abschluss.
+        if (run.web && !run.web.wrote) throw failWithHint(text)
+        run.transcript = messages.slice(); run.transcriptTokens = usedTokens(budget)
+        // Ohne Format-Hinweis: der schöbe ein fehlendes Ergebnis auf das Modell, angehalten hat aber die Grenze.
+        return { text, hitMaxIterations: false, cost: costSoFar }
+      }
+    }
     // Vor dem Senden: Reicht der Platz noch für eine Antwort? Sonst laut stoppen statt
     // still überzulaufen (F23) — mit Hinweis, wie der Auftrag doch gelingt.
     // Erst Platz schaffen, dann prüfen: Ein Folgelauf beginnt oft mit vollem Verlauf — ohne diese

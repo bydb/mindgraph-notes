@@ -20,6 +20,7 @@ import { agentContextInfo, ollamaModelContextMax } from './localContext'
 import { readMemoryPicture } from './memoryPicture'
 import { quitAppsForRelief, reopenAppsAfterRelief } from './memoryRelief'
 import { chooseAgentContext, agentContextNote } from '../../shared/agentContext'
+import { normalizeAgentCostLimit } from '../../shared/agentCostLimit'
 import { type CloudProviderSettings } from '../../shared/llmBackend'
 import { petrolCloudAllowed } from '../../shared/webChat'
 import { isTrustedSender } from '../plugins/transport'
@@ -571,6 +572,13 @@ export function registerNoteAgentIpc(deps: NoteAgentIpcDeps): void {
       // die Anforderung als BEVORZUGUNG, nicht als Garantie — nicht als Zusicherung
       // auftreten und nicht in der Oberfläche versprechen. Prüfskript liegt bereit:
       // scripts/check-openrouter-zdr.mjs (braucht einen OpenRouter-Schlüssel).
+      // Kostengrenze je Lauf (shared/agentCostLimit.ts): der Main liest sie selbst aus den
+      // Einstellungen, wie das Kontextfenster — der Renderer kann sie nicht je Lauf aushebeln.
+      let costLimitUsd = 0
+      if (isCloudChatBackend(chatOptions.backend)) {
+        const ui = await loadUISettings().catch(() => ({} as Record<string, unknown>))
+        costLimitUsd = normalizeAgentCostLimit(ui.noteAgentCostLimitUsd)
+      }
       if (isCloudChatBackend(chatOptions.backend)) {
         chatOptions = {
           ...chatOptions,
@@ -839,6 +847,7 @@ export function registerNoteAgentIpc(deps: NoteAgentIpcDeps): void {
             agentMemory,
             chatOptions,
             contextNote: contextNote ?? undefined,
+            costLimitUsd,
             continuation: continuation ? { priorMessages: continuation.priorMessages, answer: continuation.answer, priorTokens: continuation.priorTokens } : undefined,
             onStep: (seq, skill, summary) => {
               if (!sender.isDestroyed()) sender.send('note-agent-progress', { runId: run.runId, seq, skill, summary })

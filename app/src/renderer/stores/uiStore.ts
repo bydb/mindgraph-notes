@@ -1,4 +1,5 @@
 import { DEFAULT_SHELL_GUARDRAILS, type ShellGuardrails } from '../../shared/shellGuardrails'
+import { AGENT_COST_LIMIT_DEFAULT_USD } from '../../shared/agentCostLimit'
 import { CHAT_RETENTION_DEFAULT, normalizeRetention, type ChatRetentionDays } from '../../shared/petrolChatStored'
 import { normalizeWorkFocus, normalizeAgentTabMode, type WorkFocus, type AgentTabMode } from '../../shared/workFocus'
 import { DEFAULT_COMPUTER_CONTROL, type ComputerControlSettings } from '../../shared/computerControl'
@@ -852,6 +853,9 @@ interface UIState {
   /** Kontextfenster lokaler Agentenläufe in Token (shared/agentContext.ts). Der Main liest den Wert selbst. */
   noteAgentLocalContextTokens: number
   setNoteAgentLocalContextTokens: (tokens: number) => void
+  /** Kostengrenze je Cloud-Lauf des Notiz-Agenten in USD, 0 = aus (shared/agentCostLimit.ts). Der Main liest sie beim Laufstart. */
+  noteAgentCostLimitUsd: number
+  setNoteAgentCostLimitUsd: (usd: number) => void
   /** Agent-Gedächtnis (Regel-Vorschläge nach Läufen, Regeln in jedem Lauf). Standard aus; der Main liest den Wert selbst. */
   noteAgentMemoryEnabled: boolean
   setNoteAgentMemoryEnabled: (enabled: boolean) => void
@@ -1245,6 +1249,7 @@ const defaultState = {
   imageGenerationEnabled: false,
   noteAgentCloudConsentVersion: 0,
   noteAgentLocalContextTokens: 32_768,
+  noteAgentCostLimitUsd: AGENT_COST_LIMIT_DEFAULT_USD,
   noteAgentMemoryEnabled: false,
   chatImageCloudConsent: {},
   chatImageConsentSaving: false,
@@ -1467,7 +1472,7 @@ const persistedKeys = [
   'canvasFilterPath', 'canvasViewMode', 'canvasShowEdges', 'canvasShowTags', 'canvasShowLinks', 'canvasShowImages', 'canvasShowSummaries',
   'canvasCompactMode', 'canvasReadMode', 'canvasHoverScale', 'canvasDefaultCardWidth', 'splitPosition', 'fileTreeDisplayMode', 'fileTreeKindFilter', 'notesRootFolder', 'projectsRootFolder', 'ollama', 'brain',
   'pdfCompanionEnabled', 'pdfDisplayMode', 'iconSet',
-  'smartConnectionsEnabled', 'notesChatEnabled', 'projectRagEnabled', 'flashcardsEnabled', 'workflowCanvasEnabled', 'webResearchEnabled', 'petrolWebLoop', 'petrolVaultFollowUp', 'petrolWebCheckMarks', 'petrolChatRetentionDays', 'petrolChatHistoryOpen', 'petrolWebSticky', 'petrolWebAutoMigrated', 'antaresTargetMigrated', 'agentShellEnabled', 'agentShell', 'agentComputerEnabled', 'agentComputer', 'agentMcpEnabled', 'imageGenerationEnabled', 'noteAgentCloudConsentVersion', 'noteAgentLocalContextTokens', 'noteAgentMemoryEnabled', 'chatImageCloudConsent', 'imagenKeyMigratedToSafeStorage', 'semanticScholarEnabled', 'zoteroEnabled', 'smartConnectionsWeights', 'smartConnectionsRerankerEnabled', 'docling', 'visionOcr', 'readwise', 'languageTool', 'email', 'pluginConfig', 'dailyNote', 'taskExcludedFolders', 'taskIncludedFolders', 'speech',
+  'smartConnectionsEnabled', 'notesChatEnabled', 'projectRagEnabled', 'flashcardsEnabled', 'workflowCanvasEnabled', 'webResearchEnabled', 'petrolWebLoop', 'petrolVaultFollowUp', 'petrolWebCheckMarks', 'petrolChatRetentionDays', 'petrolChatHistoryOpen', 'petrolWebSticky', 'petrolWebAutoMigrated', 'antaresTargetMigrated', 'agentShellEnabled', 'agentShell', 'agentComputerEnabled', 'agentComputer', 'agentMcpEnabled', 'imageGenerationEnabled', 'noteAgentCloudConsentVersion', 'noteAgentLocalContextTokens', 'noteAgentCostLimitUsd', 'noteAgentMemoryEnabled', 'chatImageCloudConsent', 'imagenKeyMigratedToSafeStorage', 'semanticScholarEnabled', 'zoteroEnabled', 'smartConnectionsWeights', 'smartConnectionsRerankerEnabled', 'docling', 'visionOcr', 'readwise', 'languageTool', 'email', 'pluginConfig', 'dailyNote', 'taskExcludedFolders', 'taskIncludedFolders', 'speech',
   'editorDefaultViewForcedToPreview',
   'appearanceMigratedToLight',
   'lastSeenVersion',
@@ -1597,6 +1602,7 @@ export const useUIStore = create<UIState>()((set, get) => ({
   setImageGenerationEnabled: (enabled) => set({ imageGenerationEnabled: enabled }),
   setNoteAgentCloudConsentVersion: (version) => set({ noteAgentCloudConsentVersion: version }),
   setNoteAgentLocalContextTokens: (tokens) => set({ noteAgentLocalContextTokens: tokens }),
+  setNoteAgentCostLimitUsd: (usd) => set({ noteAgentCostLimitUsd: usd }),
   setNoteAgentMemoryEnabled: (enabled) => set({ noteAgentMemoryEnabled: enabled }),
   setChatImageCloudConsent: (provider, version) => set((st) => ({ chatImageCloudConsent: { ...st.chatImageCloudConsent, [provider]: version } })),
   setWebResearchConfig: (config) => set({ webResearchConfig: config }),
