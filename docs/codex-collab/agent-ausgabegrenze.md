@@ -11,6 +11,39 @@ Nachträgliche Prüfung von drei Commits auf `master` (07.12.2026, bereits gepus
 Gesucht sind Löcher, nicht Bestätigung: Fälle, in denen die neue Regel einen Lauf verschlechtert,
 teurer macht als nötig, eine falsche Meldung zeigt oder still etwas anderes tut als behauptet.
 
+### Runde 4 (08.12.2026) — Streaming, Kostengrenze, Stillstandsgrenze
+
+Nachträgliche Prüfung von fünf Commits auf `master` (bereits gepusht). Seit ihnen läuft JEDER
+Cloud-Lauf des Notiz-Agenten über den neuen Weg; gemessen ist nur `deepseek-v4.1-flash` mit einem
+Auftrag. Neue Findings ab **F17** im Abschnitt „Codex-Findings“ anhängen.
+
+- `c8bf4c38` Kostengrenze je Cloud-Lauf — `app/src/shared/agentCostLimit.ts`, Prüfung in
+  `app/src/main/noteAgent/loop.ts` (Suche `costLimitReached`), Wert aus `app/src/main/noteAgent/ipc.ts`
+  (`noteAgentCostLimitUsd`), Karte `app/src/renderer/components/Settings/AgentCostLimitCard.tsx`
+- `d5f08a7b` Cloud-Werkzeugaufrufe gestreamt — `app/src/main/llm/chatClient.ts`
+  (`readToolCallStream`, `chatWithToolsViaOpenAiCompatible`), Fortschrittszeile in `loop.ts`
+  (`onStreamProgress`), Tests `app/src/main/llm/chatClient.toolStream.test.ts`
+- `6bf63b81` Protokollfehler im Strom gilt als Abriss — `TRANSIENT_NET_ERROR` in `chatClient.ts`
+- `bc461190` Stillstandsgrenze — `STREAM_IDLE_LIMIT_MS`, `StreamStalledError`, `readOrStall`
+- (`72d794c6` Denkbudget nur als Kontext; war nicht Gegenstand einer Prüfrunde)
+
+Gesucht sind Löcher, nicht Bestätigung. Besonders:
+1. Setzt `readToolCallStream` wirklich denselben Körper zusammen wie `stream: false` — bei anderen
+   Anbietern/Modellen als DeepSeek (fehlender `index`, Aufruf-Kennung erst spät, Argumente als Objekt
+   statt Text, `finish_reason` nur im letzten Stück, Verbrauch fehlt trotz `stream_options`,
+   Anbieter lehnt `stream_options` ab)?
+2. Was passiert mit Kostenbilanz, Kostengrenze und `isCloudOutputCut`, wenn im Strom KEIN Verbrauch kommt?
+3. Wiederholung nach Abriss/Stillstand: Doppelkosten, Restzeit-Rechnung, Zusammenspiel mit der
+   Wiederholung in `chatFetch`, Verhalten bei Nutzer-Abbruch und bei Zeitüberschreitung (trifft die
+   Meldung in `ipc.ts` noch zu, wenn der Fehler jetzt beim Lesen statt beim `fetch` entsteht?).
+4. Stillstandsgrenze: kann sie einen gesunden Aufruf treffen (lange Denkphase ohne Lebenszeichen,
+   Wartezeit vor dem ersten Byte, Zeitgeber-Leck, `reader.cancel()` während eines offenen `read()`)?
+5. Kostengrenze: Umgehungen und falsche Anhalte-Fälle (Hilfsaufrufe wie Verdichtung und
+   `folder_digest` zählen sie mit?, Aufrufe ohne Preis, Fortsetzung, Webrecherche-Läufe, Verhalten
+   bei schon fertigen Ergebnissen — das Antwortfeld ist gesperrt, solange ein Ergebnis offen ist).
+6. Betrifft der neue Weg andere Aufrufer von `chatWithTools` (Telegram-Agent, Petrol-Chat,
+   Workflows), die nicht mitgetestet wurden?
+
 ## Kontext/Anker
 
 **Auslöser.** Lauf `run-4e4109975cca0862` (07.12.2026, `google/gemini-4-neon` über OpenRouter):
@@ -253,6 +286,87 @@ Die Identitätsprüfung `messages[messages.length - 1] === result.assistantMessa
 
 Vorschlag: Im Zweig `resultDone && result.toolCalls.length === 0` nicht auf einer `user`-Nachricht enden — entweder die abgeschnittene letzte `assistant`-Nachricht durch einen kurzen, neutralen `assistant`-Platzhalter ersetzen (z. B. `[Antwort an der Ausgabegrenze abgebrochen; bisherige Dateien liegen vor.]`) oder auch die vorangehende `cutTextMessage`-`user`-Nachricht samt erstem abgebrochenem Bruchstück bereinigen, sodass `run.transcript` auf `assistant` oder `tool` endet. Zugleich `addToBudget` (`loop.ts:760`) erst buchen, wenn die Nachricht im Verlauf bleibt (bzw. vor `:785` korrigieren), und einen Fortsetzungs-Durchlauf über `runNoteAgentLoop` im Test abdecken.
 
+### F17 — `readToolCallStream` zerstört Werkzeugaufrufe ohne `index`, verdirbt Objekt-Argumente (`NaN` im Fortschritt) und verliert `reasoning_content` bei leerem `reasoning`
+Schwere: hoch
+Stelle: app/src/main/llm/chatClient.ts:990
+Status: [OFFEN]
+`readToolCallStream` (`app/src/main/llm/chatClient.ts:988-996`) setzt voraus, dass jeder Anbieter Werkzeugaufrufe exakt wie DeepSeek stückelt, und korrumpiert legitime Antworten anderer Anbieter/Modelle:
+1. **Fehlender `index` verschmilzt mehrere Aufrufe zu einem kaputten:** `const index = typeof tc.index === 'number' ? tc.index : Math.max(0, calls.length - 1)` (`app/src/main/llm/chatClient.ts:991`) liefert ab dem zweiten Aufruf ohne `index` (in demselben oder in aufeinanderfolgenden Chunks, z. B. Gateways, die fertige `tool_calls` mit eigener `tc.id`, aber ohne `index` liefern) immer `0` statt eines neuen Slots. Dadurch überschreibt der zweite Aufruf `slot.id` (`:993`), klebt `slot.name += tc.function.name` zusammen (`"note_readnote_read"`, `:994`) und hängt `slot.args += tc.function.arguments` an (`'{"a":1}{"b":2}'`, `:995`), was bei `JSON.parse` (`:1136-1140`) still zu `{}` zerfällt; der erste Aufruf geht komplett verloren.
+2. **Argumente als Objekt erzeugen `"[object Object]"` und `NaN`:** Liefert ein Anbieter `tc.function.arguments` als JSON-Objekt statt als String (vgl. den Ollama-Pfad `app/src/main/llm/chatClient.ts:818`), macht `slot.args += tc.function.arguments` daraus `"[object Object]"` (alle Argumente verloren) und `received += tc.function.arguments.length` addiert `undefined` → `received` wird dauerhaft `NaN` (Fortschrittszeile in `app/src/main/noteAgent/loop.ts:782`: „bisher rund NaN Zeichen empfangen“).
+3. **Leeres `reasoning` verdeckt `reasoning_content`:** `const think = delta.reasoning ?? delta.reasoning_content` (`app/src/main/llm/chatClient.ts:988`) nutzt `??` statt Wahrheitsprüfung — schickt ein Anbieter `reasoning: ""` neben gefülltem `reasoning_content`, wird der gesamte Denktext verworfen.
+
+Vorschlag: Ohne `tc.index` einen neuen Slot (`calls.length`) anlegen, sobald eine neue `tc.id` (oder ein neuer `tc.function.name` bei bereits gefülltem Slot) ankommt; `tc.index` mit `Number.isInteger(tc.index) && tc.index >= 0` prüfen; Objekt-Argumente per `JSON.stringify` serialisieren und nur Strings auf `received` addieren; in `:988` `delta.reasoning || delta.reasoning_content` verwenden.
+
+### F18 — Vorzeitiges Strom-Ende ohne `[DONE]` und `finish_reason` gilt als vollständige Antwort statt als Abriss
+Schwere: hoch
+Stelle: app/src/main/llm/chatClient.ts:999
+Status: [OFFEN]
+Bricht ein Anbieter oder Proxy einen HTTP-200-SSE-Strom mit regulärem Verbindungsende (`done: true`, TCP-FIN statt RST) mitten in der Antwort ab — ohne `data: [DONE]`, ohne `finish_reason` und ohne `usage` —, verlässt `readToolCallStream` die Schleife normal (`app/src/main/llm/chatClient.ts:1001`) und liefert `{ choices: [{ finish_reason: undefined, message: { content, reasoning, tool_calls } }], usage: undefined }` zurück (`:1017-1028`).
+Es wird kein Fehler geworfen und keine Wiederholung ausgelöst (`app/src/main/llm/chatClient.ts:1080-1108`). `isCloudOutputCut(undefined, undefined, opts.maxTokens)` liefert `false` (`app/src/main/llm/chatClient.ts:1166`, `app/src/shared/contextBudget.ts:127-131`). Ein mitten im JSON abgebrochener Werkzeugaufruf zerfällt bei `JSON.parse` (`app/src/main/llm/chatClient.ts:1136-1140`) zu `arguments: {}` und wird im Agent-Loop mit leeren Argumenten ausgeführt (genau der Fehlermodus, gegen den `outputCut.ts` gebaut wurde), oder halbfertiger Text wird als reguläre Antwort gewertet. Selbst ein leerer 0-Chunk-Strom nach HTTP 200 liefert eine leere Choice statt eines Fehlers.
+
+Vorschlag: In `readToolCallStream` verfolgen, ob `[DONE]` oder ein `finish_reason` (bzw. ein Fehler-Event) empfangen wurde; endet der Strom ohne beides (insbesondere bei `chunks === 0` oder bei unvollständigem JSON in `calls`), einen wiederholbaren Strom-Abrissfehler werfen statt eine Teilantwort als abgeschlossen durchzureichen.
+
+### F19 — Doppelte Retry-Schicht (`chatFetch` + Stream-Retry) bricht „genau eine Wiederholung“ und den 20-Minuten-Deckel; Stillstand wird als lokaler Netzausfall gemeldet
+Schwere: hoch
+Stelle: app/src/main/llm/chatClient.ts:1051
+Status: [OFFEN]
+Commit `d5f08a7b` behauptet „genau eine Wiederholung, aber nur in der Restzeit des Aufrufs … Damit entfällt der 40-Minuten-Fall“. Der Code hält das nicht ein:
+1. **Bis zu vier bezahlte Versuche und weiterhin bis zu 40 Minuten:** `send(timeoutMs)` (`app/src/main/llm/chatClient.ts:1051-1073`) ruft `chatFetch` (`:302-335`) auf, das bereits eine eigene Wiederholung mit **frischem** `deadline.timeoutMs` fährt (`:308,326`). Die äußere Wiederholung in `chatWithToolsViaOpenAiCompatible` (`:1080-1108`) ruft bei einem Stromabriss erneut `send(remaining)` — also abermals `chatFetch` — auf. Ein transienter Fehler vor den Kopfzeilen (Versuch 1 → `chatFetch`-Retry Versuch 2, ggf. mit frischen 20 Minuten = bis zu 40 Minuten vor dem ersten Byte und ohne `onStreamProgress({ retry: true })`), gefolgt von einem Stromabriss (Versuch 3) und einem erneuten Header-Fehler (`chatFetch`-Retry Versuch 4 mit einem zweiten `remaining`-Fenster), erlaubt bis zu **vier** bezahlte Versuche und überschreitet `totalMs` deutlich.
+2. **Stillstand wird fälschlich als lokaler Netzabbruch gemeldet:** `broken` fasst `StreamStalledError` und `isTransientNetworkError` zusammen (`app/src/main/llm/chatClient.ts:1090`). Endet ein Aufruf nach zwei Stillständen oder bei `< 30 s` Restzeit (z. B. Petrol-Chat mit `timeoutMs: 120_000` == `STREAM_IDLE_LIMIT_MS` in `app/src/main/index.ts:6032`), wirft `:1093-1097,1106` die Meldung „Die Netzwerkverbindung wurde während der Antwort unterbrochen (z. B. Ruhezustand, WLAN- oder VPN-Wechsel)“ und `:1101` / `app/src/main/noteAgent/loop.ts:776` protokolliert „Verbindung zum Anbieter unterbrochen“ — obwohl die App selbst den Strom wegen 120 s Anbieter-Stillstand getrennt hat.
+
+Vorschlag: Für den gestreamten Cloud-Pfad eine einzige Retry-Klammer über Verbindungsaufbau + Strom mit einem gemeinsamen Gesamt-Zeitbudget (`startedAt + totalMs`) fahren (statt `chatFetch`-Retry plus Stream-Retry zu schachteln) und für `StreamStalledError` eine eigene, ehrliche Meldung („Anbieter hat seit 120 s keine Daten mehr gesendet“) ausgeben.
+
+### F20 — `readOrStall` lässt offenes `reader.read()` ohne Fehlerfänger zurück (`unhandledRejection`-Risiko)
+Schwere: mittel
+Stelle: app/src/main/llm/chatClient.ts:937
+Status: [OFFEN]
+`readOrStall` (`app/src/main/llm/chatClient.ts:937-950`) startet `Promise.race([reader.read(), stalled])` (`:943`), ohne dem `reader.read()`-Promise einen `.catch`-Fänger anzuhängen. Gewinnt `stalled` das Rennen (`StreamStalledError`), ist `Promise.race` sofort abgelehnt, während das noch laufende `reader.read()` weiter existiert und `void reader.cancel().catch(() => {})` (`:945`) asynchron nachläuft. Bricht der darunterliegende Stream zeitgleich ab (Socket-Fehler, `AbortSignal.timeout` oder Nutzer-Abbruch) oder lehnt der Browser-/Chromium-Reader das offene `read()` beim `cancel()` ab, bleibt diese Ablehnung unbehandelt und löst ein `unhandledRejection` im Main-Prozess aus.
+Nebenbefund: Die Wartepause `await new Promise(resolve => setTimeout(resolve, CHAT_RETRY_DELAY_MS))` (`app/src/main/llm/chatClient.ts:1098`) reagiert nicht auf `opts.signal` (Abbruch verzögert sich um 1,5 s), und `remaining` (`:1092`) wird vor dieser Pause berechnet.
+
+Vorschlag: `const readPromise = reader.read(); readPromise.catch(() => {})` vor `Promise.race([readPromise, stalled])` anhängen, `CHAT_RETRY_DELAY_MS` abbrechbar gegen `opts.signal` machen und `remaining` nach der Pause neu berechnen.
+
+### F21 — `stream_options: { include_usage: true }` ohne Rückfall betrifft alle `chatWithTools`-Aufrufer, und fehlendes `usage` hebelt drei Schutzmechanismen still aus
+Schwere: hoch
+Stelle: app/src/main/llm/chatClient.ts:1062
+Status: [OFFEN]
+`chatWithToolsViaOpenAiCompatible` (`app/src/main/llm/chatClient.ts:1048,1062`) sendet `stream: true` und `stream_options: { include_usage: true }` pauschal für **jeden** OpenRouter- und LLMBase-Aufruf — im direkten Widerspruch zum eigenen Hinweis in `streamCloudChat` in derselben Datei (`app/src/main/llm/chatClient.ts:1218-1220`: „`stream_options` ist nicht bei jedem Anbieter erlaubt“).
+1. **Kein Rückfall bei Ablehnung und ungetestete Mit-Betroffene:** Lehnt ein Endpunkt hinter OpenRouter oder LLMBase `stream_options` mit HTTP 400 ab, scheitert der Aufruf hart ohne Rückfall. Da die Umstellung zentral in `chatWithToolsViaOpenAiCompatible` sitzt, laufen ohne eigene Tests oder Live-Prüfung auch **Telegram-Agent** (`app/src/main/telegram/agent/loop.ts:138`, eingefrorenes Modul), **Petrol-Chat Web-Loop** (`app/src/main/index.ts:6032`, wo `timeoutMs: 120_000` exakt `STREAM_IDLE_LIMIT_MS` entspricht und jeder Stillstand `remaining <= 0` hinterlässt) sowie `compaction.ts:240` und `folderDigest.ts:302,375` über den neuen Strom-Pfad.
+2. **Stiller Ausfall dreier Sicherungen bei fehlendem `usage`:** Liefert ein Endpunkt im Strom trotz `stream_options` keinen `usage`-Block, fallen drei Sicherungen ohne Warnung aus: (a) `knownRunCostUsd` bleibt `0` → `costLimitReached` greift nie (`app/src/shared/agentCostLimit.ts:31-37`, `app/src/main/noteAgent/loop.ts:706-718`); (b) `isCloudOutputCut` verliert den Token-Abgleich `completion_tokens >= requestedMax` (`app/src/main/llm/chatClient.ts:1166`, `app/src/shared/contextBudget.ts:127-131`); (c) `looksTruncated` (`app/src/shared/contextGuard.ts:63`, `app/src/main/noteAgent/loop.ts:792`) und `recordServerPromptTokens` (`app/src/main/noteAgent/loop.ts:802`) bleiben blind bzw. unkalibriert.
+
+Vorschlag: Bei HTTP 400 wegen `stream_options` gezielt ohne `stream_options` wiederholen (oder `stream_options` nur für geprüfte Anbieter/Modelle senden), im Agent-Loop bei gesetzter Kostengrenze sichtbar warnen, wenn ein Cloud-Aufruf keinen Verbrauch gemeldet hat, und Petrol-Chat-Web-Loop sowie Telegram-Agent zumindest per Test gegen den neuen Strom-Pfad absichern.
+
+### F22 — Kostengrenze rät im Web-Lauf zu unmöglicher Fortsetzung und nennt bei offenen Karten die Eingabesperre nicht
+Schwere: hoch
+Stelle: app/src/main/noteAgent/loop.ts:712
+Status: [OFFEN]
+`costLimitMessage` (`app/src/shared/agentCostLimit.ts:42-50`) verspricht in jedem Fall: „Mit ‚Antworten und weitermachen‘ (zum Beispiel ‚mach weiter‘) setzt du ihn fort; die Grenze gilt dann neu.“
+`app/src/main/noteAgent/loop.ts:712-717` verwendet genau diesen Text auch für **Webrecherche-Läufe** — sowohl wenn noch nichts geschrieben wurde (`if (run.web && !run.web.wrote) throw failWithHint(text)`, `:714`) als auch nach geschriebenem Ergebnis (`:717`). Web-Läufe lassen sich jedoch überhaupt nicht fortsetzen: `app/src/main/noteAgent/runRegistry.ts:339` speichert bei `run.web` keinen Fortsetzungsstand, `app/src/main/noteAgent/ipc.ts:425` lehnt Fortsetzungen mit Webrecherche ab, `app/src/renderer/components/Agent/AgentRunPanel.tsx:178` blendet das Antwortfeld bei `run.webResearch` aus (und nach `throw` in `:714` gilt ohnehin `outcome === 'error'`, womit `canContinue` ebenfalls `false` ist).
+Zusätzlich ist bei normalen Läufen mit fertigem Teilergebnis (`run.results.size > 0`) das Antwortfeld in `app/src/renderer/components/Agent/AgentRunPanel.tsx:179-181` gesperrt, solange offene Ergebniskarten (`openCards`) nicht übernommen oder verworfen wurden — anders als die Kontext-voll-Meldung (`app/src/main/noteAgent/loop.ts:739`) nennt `costLimitMessage` diesen nötigen Zwischenschritt nicht.
+
+Vorschlag: `costLimitMessage` um ein Flag `{ continuable: boolean; hasResults: boolean }` ergänzen: im Web-Lauf nicht zur Fortsetzung raten (sondern ggf. zum Neustart oder höherem Limit), und bei `hasResults && continuable` wie in `loop.ts:739` darauf hinweisen, offene Ergebnisse zuerst zu übernehmen oder zu verwerfen.
+
+### F23 — Kostengrenze wird in fünf Pfaden umgangen (Fortsetzungs-Refresh, Verdichtung, `folder_digest`, Merksatz-Aufruf nach Halt, Katalog-Retry bei LLMBase)
+Schwere: hoch
+Stelle: app/src/main/noteAgent/loop.ts:706
+Status: [OFFEN]
+Die Kostenprüfung greift an fünf konkreten Stellen im Code nicht oder zu spät:
+1. **`iteration > 1` überspringt Vorab-Kosten in Fortsetzungen:** `refreshCompacted` (`app/src/main/noteAgent/loop.ts:586-618`) führt vor Runde 1 beliebig viele bezahlte Cloud-Aufrufe aus und legt sie in `pendingUsages` → `callUsages` (`:611,648`) ab. Weil `:706` `if (params.costLimitUsd && iteration > 1)` prüft, startet Runde 1 selbst dann noch, wenn `refreshCompacted` die Kostengrenze bereits überschritten hat.
+2. **Verdichtung nach dem Kosten-Check:** `compactIfTight(false)` (`app/src/main/noteAgent/loop.ts:724`) läuft **nach** der Kostenprüfung (`:706-719`), und `compactIfTight(true)` (`:935`) läuft mitten in der Werkzeugschleife — beides ohne Prüfung gegen `costLimitUsd`, sodass der folgende Hauptaufruf trotz überschrittener Grenze noch abgesetzt wird.
+3. **`folder_digest` ohne Kostendeckel:** Ein einziger `folder_digest`-Aufruf darf bis zu `MAX_DIGEST_TOTAL_CALLS = 50` bezahlte Cloud-Aufrufe absetzen (`app/src/main/noteAgent/folderDigest.ts:27,285-393`), bevor die äußere Schleife jemals wieder `:706` erreicht. Das ist kein „einzelner teurer Aufruf“, sondern kann eine 0,50- oder 2-USD-Grenze um ein Vielfaches sprengen.
+4. **Bezahlter Cloud-Aufruf NACH dem Halt an der Kostengrenze:** Weil `loop.ts:717` den an der Kostengrenze angehaltenen Lauf regulär zurückgibt, setzt `app/src/main/noteAgent/ipc.ts:866` `status = 'done'` und stößt in `:902-903` bei `memoryEnabled && run.results.size > 0` direkt `suggestAgentMemory(run, chatOptions)` als weiteren bezahlten Cloud-Aufruf an.
+5. **Unabbrechbare 10-s-Katalog-Wiederholung pro Runde bei LLMBase:** `loop.ts:707` ruft in jeder Runde `await costOfCalls(callUsages, chatOptions)` auf. Da LLMBase kein `reportedCostUsd` liefert (`app/src/main/llm/chatClient.ts:1414-1417`), löst `getModelPricing` bei leerem/fehlgeschlagenem Preiskatalog in **jeder** Iteration einen neuen unabbrechbaren 10-Sekunden-`fetch` aus (`app/src/main/llm/cloudPricing.ts:46,128-141`).
+
+Vorschlag: (1) In `loop.ts:706` `callUsages.length > 0` statt `iteration > 1` prüfen und nach `compactIfTight(false)` erneut prüfen. (2) Einen Kosten-Stopp-Callback an `folderDigest` und `compaction` durchreichen. (3) `NoteAgentLoopResult` um ein Flag `stoppedAtCostLimit?: boolean` ergänzen und `suggestAgentMemory` (`ipc.ts:902`) dann überspringen. (4) In `costOfCalls` bzw. `cloudPricing` fehlgeschlagene Katalogabrufe kurz negativ cachen oder in `loop.ts:707` nur den vorhandenen Cache lesen.
+
+### F24 — Halt an der Kostengrenze nach einem internen `user`-Schubs speichert ein kaputtes Fortsetzungs-Transkript (zwei `user`-Nachrichten in Folge)
+Schwere: mittel
+Stelle: app/src/main/noteAgent/loop.ts:715
+Status: [OFFEN]
+Der Kommentar in `app/src/main/noteAgent/loop.ts:704-705` behauptet für den Halt an der Kostengrenze: „Hier ist der Verlauf vollständig (jeder Werkzeugaufruf beantwortet), also fortsetzbar.“ Das stimmt nicht, wenn die vorangegangene Iteration über `continue` nach einer synthetischen `user`-Nachricht geendet hat — das passiert in vier realen Pfaden: erster werkzeugloser `outputCut` (`app/src/main/noteAgent/loop.ts:853`), Leerlauf-Schubs (`:887-891`), Lese-Abdeckungs-Schubs (`:900-904`) und Rückfrage-Schubs (`:911-915`).
+Hält die nächste Iteration dann in `:708-717` an der Kostengrenze an, endet `run.transcript = messages.slice()` (`:715`) auf genau dieser `user`-Nachricht. Beim Fortsetzen hängt `app/src/main/noteAgent/loop.ts:476-480` die Nutzerantwort als zweite `user`-Nachricht direkt dahinter — derselbe Rollenwechsel-Fehler (HTTP 400 bei strengen Templates), der für den `outputCut`-Abbruch erst in F16 (`loop.ts:830-832`) behoben wurde.
+
+Vorschlag: Vor dem Speichern von `run.transcript` in `app/src/main/noteAgent/loop.ts:715` prüfen, ob `messages.at(-1)?.role === 'user'` ist, und die angehängte interne Schubs-Nachricht vor dem Ablegen des Transkripts verwerfen (bzw. bei der Fortsetzung nur anhängen, wenn der Verlauf auf `assistant` oder `tool` endet).
+
 ## Claude-Antwort
 
 Runde 1 (08.12.2026). Alle neun Befunde am Code gegengeprüft; keiner abgelehnt. Umgesetzt nach
@@ -449,6 +563,57 @@ Grenzen: Ein einzelner teurer Aufruf kann die Grenze überschreiten (Prüfung da
 Aufrufe ohne Kostenangabe zählen nicht. Verdichten und Ordner-Auszug zählen mit, werden aber nicht
 mittendrin unterbrochen. Das Fortsetzen nach dem Anhalten ist nur im Test gefahren, nicht am Bildschirm.
 
+### Runde 4 (08.12.2026) — F17 bis F24, nach Freigabe umgesetzt
+
+### F17 — [ADRESSIERT]
+Trägt am Code; in keinem Lauf beobachtet (DeepSeek stückelt wie OpenAI). `readToolCallStream`: ohne
+`index` beginnt mit neuer Kennung — oder neuem Namen, wenn der letzte Aufruf schon einen hat — ein
+neuer Aufruf; Argumente als Objekt werden serialisiert; `reasoning || reasoning_content`.
+
+### F18 — [ADRESSIERT]
+Trägt. Ein Strom ohne Abschlussgrund und ohne `[DONE]` wirft `StreamIncompleteError` und wird wie ein
+Abriss einmal wiederholt. `[DONE]` allein genügt als Abschluss.
+
+### F19 — [ADRESSIERT]
+Trägt; die Zusage „genau eine Wiederholung“ im Commit `d5f08a7b` stimmte nicht. Gestreamte Aufrufe
+nutzen `chatFetch` jetzt ohne dessen eigene Wiederholung (`noRetry`); EINE Klammer über Aufbau und
+Strom, höchstens zwei Versuche. Stillstand und vorzeitiges Ende haben eigene Meldungen, der Schritt
+im Lauf nennt den Stillstand beim Namen.
+Abweichung vom Vorschlag „ein gemeinsames Gesamt-Zeitbudget“: Nach `ERR_NETWORK_IO_SUSPENDED` bekommt
+die Wiederholung ein frisches Zeitfenster. Nach einem Ruhezustand ist die Restzeit längst negativ —
+genau für diesen Fall gibt es die Wiederholung (`chatClient.retry.test.ts`, „abgelaufenes Timeout“).
+Die erste Fassung vom 08.12. hatte das für Abrisse im Strom übersehen.
+
+### F20 — [ADRESSIERT]
+Trägt. `read()` bekommt einen Fänger; die Pause vor der Wiederholung endet sofort beim Abbrechen;
+die Restzeit wird nach der Pause berechnet.
+
+### F21 — [ADRESSIERT, teilweise]
+Trägt als Risiko; in keinem Lauf beobachtet (OpenRouter und LLMBase nehmen `stream_options` an und
+liefern den Verbrauch). Lehnt ein Endpunkt `stream_options` mit HTTP 400 ab, sendet die App einmal
+ohne und merkt es sich für das Modell (App-Sitzung). Meldet ein Cloud-Aufruf keinen Verbrauch und ist
+eine Kostengrenze gesetzt, steht das einmal je Lauf als Schritt im Protokoll.
+Nicht umgesetzt: eigene Tests für Telegram-Agent und Petrol-Websuche. Beide rufen dieselbe Funktion;
+die Tests in `chatClient.toolStream.test.ts` decken den Weg ab, nicht die Aufrufer.
+
+### F22 — [ADRESSIERT]
+Trägt; der zweite Teil war am Bildschirm zu sehen. `costLimitMessage` verspricht im Web-Lauf kein
+Weitermachen und nennt bei fertigem Ergebnis den Zwischenschritt (übernehmen oder verwerfen).
+
+### F23 — [ADRESSIERT]
+1. Geprüft wird, sobald bezahlte Aufrufe vorliegen, auch vor Runde 1 (`stopAtCostLimit`).
+2. Nach `compactIfTight(false)` wird erneut geprüft. Für `compactIfTight(true)` trägt der Befund
+   nicht: der nächste Hauptaufruf liegt hinter der Prüfung am Rundenanfang.
+3. `folder_digest` fragt vor jedem weiteren Aufruf (`overCostLimit`), bricht ab und meldet die
+   ausgelassenen Pakete in der Abdeckung.
+4. Kein Merksatz-Aufruf nach einem Halt (`stoppedAtCostLimit`).
+5. Ein gescheiterter Katalogabruf wird 60 s nicht wiederholt.
+Bleibt: der einzelne Aufruf, mit dem die Grenze überschritten wird, läuft durch — geprüft wird vorher.
+
+### F24 — [ADRESSIERT]
+Trägt. Beim Fortsetzen entfallen `user`-Nachrichten am Ende des gespeicherten Verlaufs (interner
+Schubs); die Antwort des Nutzers folgt direkt auf `assistant` oder `tool`.
+
 ## Status
 
 - 08.12.2026 — Code am 07.12. gebaut, gemessen, committet und gepusht (Nutzerentscheidung). Prüfung
@@ -464,6 +629,8 @@ mittendrin unterbrochen. Das Fortsetzen nach dem Anhalten ist nur im Test gefahr
 - 08.12.2026 — F08 Teil 1 (Denkbudget) umgesetzt und in zwei echten Läufen bestätigt. typecheck, 5054 Tests, build grün. Nicht committet.
 - 08.12.2026 — F08 Teil 2 (Kostengrenze) umgesetzt, im echten Lauf und am Bildschirm geprüft. typecheck, 5062 Tests, build grün. Nicht committet.
 - 08.12.2026 — F05 umgesetzt (Streaming für Cloud-Werkzeugaufrufe), zwei echte Läufe, typecheck, 5076 Tests, build grün. Nicht committet.
+- 08.12.2026 — Runde 4: agy F17–F24 zu Streaming, Kostengrenze, Stillstandsgrenze. Grenze gehalten. Von Claude an den Ankern gegengeprüft: alle acht tragen (F17 und F21 beschreiben Fälle anderer Anbieter, die in keinem Lauf beobachtet sind; F23 Punkt 5 nur an `ensureCatalog` nachvollzogen). Dem Nutzer vorgelegt, nichts umgesetzt.
+- 08.12.2026 — Nach Freigabe F17–F24 umgesetzt. typecheck, 5097 Tests, build grün. Nicht committet; Folgerunde steht aus. Kontrollläufe mit dem umgebauten Code: OpenRouter 115 s, 5 Aufrufe, 1 Ergebnis; LLMBase 82 s, 8 Aufrufe, 1 Ergebnis — kein Aufruf als unvollständig gewertet, keine Wiederholung, Verbrauch vollständig.
 
 ## F05 umgesetzt — Cloud-Werkzeugaufrufe kommen gestreamt (08.12.2026)
 
