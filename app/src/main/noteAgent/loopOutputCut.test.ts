@@ -7,12 +7,20 @@ import { promises as fs } from 'fs'
 import * as os from 'os'
 import * as path from 'path'
 
-vi.mock('../llm/chatClient', async (orig) => ({
-  ...(await (orig as () => Promise<Record<string, unknown>>)()),
-  chatWithTools: vi.fn()
-}))
+vi.mock('../llm/chatClient', async (orig) => {
+  const o = await (orig as () => Promise<Record<string, (...a: never[]) => unknown>>)()
+  return {
+    ...o,
+    chatWithTools: vi.fn(),
+    // Kein Test geht ins Netz (agy F15): Katalog standardmäßig „keine Angabe“, einzelne Tests
+    // geben Werte vor; das Vorwärmen des Preiskatalogs ist stillgelegt.
+    catalogContextLength: vi.fn(async () => null),
+    catalogMaxOutputTokens: vi.fn(async () => null),
+    warmPricingCache: vi.fn()
+  }
+})
 
-import { chatWithTools, type ChatMessage } from '../llm/chatClient'
+import { chatWithTools, catalogContextLength, catalogMaxOutputTokens, type ChatMessage } from '../llm/chatClient'
 import { runNoteAgentLoop } from './loop'
 import type { AgentRun } from './runRegistry'
 import { cutToolCallMessage } from './outputCut'
@@ -20,6 +28,10 @@ import { cutToolCallMessage } from './outputCut'
 const mockChat = chatWithTools as unknown as ReturnType<typeof vi.fn>
 let vault: string
 let snapshots: ChatMessage[][] = []
+// max_tokens je Aufruf — als Wert festgehalten, weil der Loop das Optionsobjekt später ändert.
+let sentMaxTokens: Array<number | undefined> = []
+const mockCatalogWindow = catalogContextLength as unknown as ReturnType<typeof vi.fn>
+const mockCatalogMaxOut = catalogMaxOutputTokens as unknown as ReturnType<typeof vi.fn>
 
 function makeRun(): AgentRun {
   return {
@@ -35,8 +47,9 @@ function makeRun(): AgentRun {
 type Reply = { text?: string; toolCalls?: Array<{ id: string; name: string; arguments: Record<string, unknown> }>; outputCut?: boolean }
 function replies(...list: Reply[]): void {
   for (const r of list) {
-    mockChat.mockImplementationOnce(async (messages: ChatMessage[]) => {
+    mockChat.mockImplementationOnce(async (messages: ChatMessage[], _tools: unknown, opts?: { maxTokens?: number }) => {
       snapshots.push(messages.map(m => ({ ...m })))
+      sentMaxTokens.push(opts?.maxTokens)
       const toolCalls = r.toolCalls ?? []
       return {
         text: r.text ?? '', toolCalls, backend: 'ollama', outputCut: r.outputCut,
@@ -52,7 +65,11 @@ const loop = (run: AgentRun) =>
 
 beforeEach(async () => {
   mockChat.mockReset()
+  // Auch unverbrauchte Einmal-Vorgaben eines abgebrochenen Tests verwerfen (agy F15).
+  mockCatalogWindow.mockReset().mockResolvedValue(null)
+  mockCatalogMaxOut.mockReset().mockResolvedValue(null)
   snapshots = []
+  sentMaxTokens = []
   vault = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'mindgraph-loop-cut-')))
   await fs.mkdir(path.join(vault, 'Ziel'))
 })
@@ -108,7 +125,8 @@ describe('abgeschnittene Modellantwort', () => {
     replies({ text: 'lang…', outputCut: true }, { text: 'wieder lang…', outputCut: true })
     const res = await loop(run)
     expect(mockChat).toHaveBeenCalledTimes(2)
-    expect(res.text).toContain('Ergebnisse sind vollständig')
+    expect(res.text).toContain('Jede bisher erzeugte Datei wurde vollständig geschrieben')
+    expect(res.text).toContain('2-mal')
     expect(res.text).not.toContain('wieder lang')
   })
 
@@ -157,9 +175,12 @@ describe('Meldungen nach Abbruch an der Ausgabegrenze', () => {
     expect(err).toBeInstanceOf(Error)
     const text = (err as Error).message
     expect(text).toContain('2-mal abgeschnitten')
-    expect(text).toContain('8.192 Token')
+    expect(text).toContain('höchstens 8.192 Token')
+    expect(text).toContain('Anbieter kann früher abschneiden')
     expect(text).toContain('Teile den Auftrag auf')
     expect(text).not.toContain('Modell mit längerer Ausgabe')
+    // agy F01: seit der modellabhängigen Grenze wäre diese Aussage falsch.
+    expect(text).not.toContain('ändert daran nichts')
   })
 
   it('lässt lokal den Rat zu einem Modell mit längerer Ausgabe stehen', async () => {
@@ -184,11 +205,172 @@ describe('Meldungen nach Abbruch an der Ausgabegrenze', () => {
     const toolReply = snapshots[1].at(-1)!.content ?? ''
     expect(toolReply).toContain('mehrere Dateien im selben Format')
     expect(toolReply).toContain('im verlangten Format')
+    // agy F06: nur Fließtext, und die Zwei-Dateien-Regel darf weitere Ergebnisse nicht verdrängen.
+    expect(toolReply).toContain('nie für Zeichnungen, Präsentationen, Tabellen')
+    expect(toolReply).toContain('erstellst du danach trotzdem')
   })
 
   it('schlägt das Aufteilen nicht vor, wo nur ein Schreibaufruf erlaubt ist oder das Werkzeug keinen Fließtext schreibt', () => {
     expect(cutToolCallMessage('write_note', { allowSplit: false })).not.toContain('mehrere Dateien')
     expect(cutToolCallMessage('write_excalidraw', { allowSplit: true })).not.toContain('mehrere Dateien')
     expect(cutToolCallMessage('write_html', { allowSplit: true })).toContain('mehrere Dateien')
+  })
+
+  // agy F01: ein einzelner Abbruch in der letzten Runde ist nicht „wiederholt“.
+  it('nennt nach fertigem Ergebnis keine Wiederholung, wenn nur einmal abgeschnitten wurde', async () => {
+    const { cutAfterResultNote } = await import('./outputCut')
+    expect(cutAfterResultNote(1)).not.toMatch(/-mal|wiederholt/)
+    expect(cutAfterResultNote(1)).toContain('weiterer Teil')
+  })
+
+  // agy F07: Der abgeschnittene Aufruf steht im Verlauf; ohne Antwort darauf lehnt der Anbieter
+  // „Antworten und weitermachen“ mit HTTP 400 ab.
+  it('speichert nach Teilergebnis einen fortsetzbaren Verlauf — jeder abgeschnittene Aufruf hat eine Antwort', async () => {
+    const run = makeRun()
+    run.results.set('r1', { kind: 'html', fileName: 'teil-1.html' } as never)
+    replies(cutWrite('tc1'), cutWrite('tc2'))
+    await cloudLoop(run)
+    const transcript = (run as unknown as { transcript: ChatMessage[] }).transcript
+    const calls = transcript.flatMap(m => m.role === 'assistant' ? (m.tool_calls ?? []).map(c => c.id) : [])
+    const answered = new Set(transcript.filter(m => m.role === 'tool').map(m => m.tool_call_id))
+    expect(calls).toEqual(['tc1', 'tc2'])
+    expect(calls.every(id => answered.has(id))).toBe(true)
+    expect(transcript.at(-1)!.role).toBe('tool')
+  })
+
+  // agy F13: Text ohne erkannten Aufruf — das Bruchstück hat der Nutzer nie gesehen.
+  it('lässt ein abgeschnittenes Textbruchstück nicht als letzte Nachricht im gespeicherten Verlauf', async () => {
+    const run = makeRun()
+    run.results.set('r1', { kind: 'html', fileName: 'teil-1.html' } as never)
+    replies({ text: 'erstes Bruchst', outputCut: true }, { text: '{"name": "write_html", "argum', outputCut: true })
+    await cloudLoop(run)
+    const transcript = (run as unknown as { transcript: ChatMessage[] }).transcript
+    expect(transcript.some(m => (m.content ?? '').includes('"argum'))).toBe(false)
+    // agy F16: nicht auf user enden — die Antwort des Nutzers folgt als nächste user-Nachricht.
+    expect(transcript.at(-1)).toEqual({ role: 'assistant', content: expect.stringContaining('abgebrochen und verworfen') })
+    const roles = transcript.filter(m => m.role !== 'system' && m.role !== 'tool').map(m => m.role)
+    expect(roles.some((r, i) => i > 0 && r === 'user' && roles[i - 1] === 'user')).toBe(false)
+    // Das verworfene Bruchstück zählt im Folgelauf nicht mit.
+    const longCut = { text: 'x'.repeat(40_000), outputCut: true }
+    const run2 = makeRun()
+    run2.results.set('r1', { kind: 'html', fileName: 'teil-1.html' } as never)
+    replies({ text: 'kurz', outputCut: true }, longCut)
+    await cloudLoop(run2)
+    const shortStand = (run as unknown as { transcriptTokens: number }).transcriptTokens
+    expect(Math.abs((run2 as unknown as { transcriptTokens: number }).transcriptTokens - shortStand)).toBeLessThan(200)
+
+    // Fortsetzung über den echten Loop: der Verlauf wird angenommen, Rollen wechseln sauber.
+    replies({ text: 'Teil 2 folgt.' })
+    const cont = await runNoteAgentLoop({
+      run: makeRun(), noteContent: '', agentMemory: '', chatOptions: { backend: 'openrouter', maxTokens: 8_192 } as never, onStep: vi.fn(),
+      continuation: { priorMessages: transcript, answer: 'Bitte Teil 2.', priorTokens: 2_000 }
+    })
+    expect(cont.text).toContain('Teil 2 folgt.')
+    const sent = snapshots.at(-1)!.filter(m => m.role !== 'system' && m.role !== 'tool').map(m => m.role)
+    expect(sent.at(-1)).toBe('user')
+    expect(sent.some((r, i) => i > 0 && r === 'user' && sent[i - 1] === 'user')).toBe(false)
+  })
+
+  // agy F14: gleiche Unterscheidung wie beim PowerPoint-Hinweis.
+  it('zeigt bei fehlender Zeichnung und anderem Ergebnis nicht „bevor die Zeichnung entstanden ist“', async () => {
+    const run = makeRun()
+    ;(run as unknown as { expectedMindmapSkill: string }).expectedMindmapSkill = 'Begriffsnetz'
+    run.results.set('r1', { kind: 'html', fileName: 'seite.html' } as never)
+    replies({ text: 'lang…', outputCut: true }, { text: 'lang…', outputCut: true })
+    const res = await cloudLoop(run)
+    expect(res.text).toContain('nur ein anderes Format')
+    expect(res.text).not.toContain('bevor die Zeichnung entstanden ist')
+  })
+
+  it('schreibt bei einem einzelnen Abbruch kein „1-mal“', async () => {
+    const { repeatedCutMessage, cutAfterResultNote } = await import('./outputCut')
+    for (const text of [repeatedCutMessage(1, { cloudCap: 8_192 }), repeatedCutMessage(1), cutAfterResultNote(1)]) {
+      expect(text).not.toContain('1-mal')
+      expect(text).not.toMatch(/ {2}/)
+    }
+    expect(repeatedCutMessage(2)).toContain('2-mal die Grenze')
+  })
+
+  it('zeigt bei fehlender Präsentation und anderem Ergebnis nicht „bevor die Präsentation geschrieben war“', async () => {
+    const run = makeRun()
+    ;(run as unknown as { expectedPptxSkill: string }).expectedPptxSkill = 'Folien'
+    run.results.set('r1', { kind: 'md', fileName: 'a.md' } as never)
+    replies({ text: 'lang…', outputCut: true }, { text: 'lang…', outputCut: true })
+    const res = await cloudLoop(run)
+    expect(res.text).toContain('nur ein anderes Format')
+    expect(res.text).not.toContain('bevor die Präsentation geschrieben war')
+  })
+})
+
+// agy F09: Die Verdrahtung im Loop war ungetestet — ohne Modell blieb das Fenster „angenommen“.
+describe('Ausgabegrenze aus dem Katalog im Loop', () => {
+  const cloudOptions = { backend: 'openrouter', maxTokens: 8_192, openrouterModel: 'anbieter/modell', openrouterApiKey: 'k' }
+  const steps: string[] = []
+  const cloudLoop = (run: AgentRun) => {
+    steps.length = 0
+    return runNoteAgentLoop({ run, noteContent: '', agentMemory: '', chatOptions: { ...cloudOptions } as never, onStep: (_seq, _kind, text) => { steps.push(String(text)) } })
+  }
+
+  it('fordert die Katalog-Grenze an, nennt sie im Laufprotokoll und in der Abbruchmeldung', async () => {
+    mockCatalogWindow.mockResolvedValueOnce(1_048_576)
+    mockCatalogMaxOut.mockResolvedValueOnce(943_718)
+    replies(cutWrite('tc1'), cutWrite('tc2'))
+    const err = await cloudLoop(makeRun()).catch(e => e as Error)
+    expect(sentMaxTokens).toEqual([32_000, 32_000])
+    expect(steps.some(s => s.includes('Antwort bis 32.000 Token'))).toBe(true)
+    expect((err as Error).message).toContain('höchstens 32.000 Token')
+  })
+
+  it('bleibt beim kleineren Katalogwert des Modells', async () => {
+    mockCatalogWindow.mockResolvedValueOnce(1_048_576)
+    mockCatalogMaxOut.mockResolvedValueOnce(4_096)
+    replies({ text: 'Fertig.' })
+    await cloudLoop(makeRun())
+    expect(sentMaxTokens).toEqual([4_096])
+  })
+
+  // agy F03: kam der Katalog nach dem Start, wuchs nur das Fenster — max_tokens blieb bei 8 192.
+  it('zieht die Ausgabegrenze nach, wenn der Katalog erst während des Laufs kommt', async () => {
+    mockCatalogWindow.mockResolvedValueOnce(null).mockResolvedValueOnce(1_048_576)
+    mockCatalogMaxOut.mockResolvedValueOnce(943_718)
+    replies({ toolCalls: [{ id: 'tc1', name: 'list_target_folder', arguments: {} }] }, { text: 'Fertig.' })
+    await cloudLoop(makeRun())
+    expect(sentMaxTokens).toEqual([8_192, 32_000])
+    expect(steps.some(s => s.includes('nachgeliefert') && s.includes('Antwort bis 32.000 Token'))).toBe(true)
+  })
+
+  // agy F12: kleines Modell, Katalogfenster unter der Annahme — die kleinere Grenze gilt trotzdem.
+  it('hält die kleinere Katalog-Grenze auch ohne Katalogfenster ein und nennt sie im Protokoll', async () => {
+    mockCatalogWindow.mockResolvedValueOnce(16_384)
+    mockCatalogMaxOut.mockResolvedValueOnce(4_096)
+    replies({ text: 'Fertig.' })
+    await cloudLoop(makeRun())
+    expect(sentMaxTokens).toEqual([4_096])
+    expect(steps.some(s => s.includes('unbekannt') && s.includes('Antwort bis 4.096 Token'))).toBe(true)
+  })
+
+  // agy F11/F12: später Katalog eines kleinen Modells — Fenster wächst nicht, Grenze sinkt trotzdem.
+  it('senkt die Ausgabegrenze, wenn der späte Katalog ein Modell mit kleiner Ausgabe meldet', async () => {
+    mockCatalogWindow.mockResolvedValueOnce(null).mockResolvedValueOnce(16_384)
+    mockCatalogMaxOut.mockResolvedValueOnce(4_096)
+    replies({ toolCalls: [{ id: 'tc1', name: 'list_target_folder', arguments: {} }] }, { text: 'Fertig.' })
+    await cloudLoop(makeRun())
+    expect(sentMaxTokens).toEqual([8_192, 4_096])
+  })
+
+  // agy F10: fast volles Fenster — die angeforderte Antwort schrumpft auf den freien Platz.
+  it('fordert unter Lesedruck nur so viel Antwort an, wie im Fenster frei ist', async () => {
+    mockCatalogWindow.mockResolvedValueOnce(1_048_576)
+    mockCatalogMaxOut.mockResolvedValueOnce(943_718)
+    mockChat.mockImplementationOnce(async (_m: ChatMessage[], _t: unknown, opts?: { maxTokens?: number }) => {
+      sentMaxTokens.push(opts?.maxTokens)
+      const toolCalls = [{ id: 'tc1', name: 'list_target_folder', arguments: {} }]
+      return { text: '', toolCalls, backend: 'openrouter', promptTokens: 110_000, assistantMessage: { role: 'assistant', content: '', tool_calls: toolCalls } }
+    })
+    replies({ text: 'Fertig.' })
+    await cloudLoop(makeRun())
+    expect(sentMaxTokens[0]).toBe(32_000)
+    expect(sentMaxTokens[1]).toBeLessThanOrEqual(128_000 - 110_000)
+    expect(sentMaxTokens[1]).toBeGreaterThanOrEqual(8_192)
   })
 })

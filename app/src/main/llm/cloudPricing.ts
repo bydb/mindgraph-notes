@@ -60,8 +60,11 @@ async function refresh(backend: CloudChatBackend, baseUrl: string, apiKey: strin
     }
     const modalities = m.architecture?.input_modalities ?? m.input_modalities
     if (Array.isArray(modalities)) imageInputByModel.set(m.id, modalities.includes('image'))
-    const maxOut = m.top_provider?.max_completion_tokens ?? m.max_output_length
-    if (typeof maxOut === 'number' && Number.isFinite(maxOut) && maxOut > 0) maxOutputByModel.set(m.id, maxOut)
+    // Erster BRAUCHBARER Wert, nicht der erste vorhandene: `??` fiele bei 0, einer negativen
+    // Zahl oder einem String nicht auf das zweite Feld zurück (agy F12).
+    const maxOut = [m.top_provider?.max_completion_tokens, m.max_output_length]
+      .find((v): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0)
+    if (maxOut !== undefined) maxOutputByModel.set(m.id, maxOut)
   }
   cache.set(backend, { fetchedAt: Date.now(), byModel, contextByModel, imageInputByModel, maxOutputByModel })
 }

@@ -16,9 +16,10 @@
 /** Fenster, wenn die App die echte Größe nicht kennt (LM Studio, Cloud ohne Katalogwert). */
 export const ASSUMED_CONTEXT_WINDOW = 32_768
 /**
- * Platz, der für die nächste Antwort frei bleiben soll. Bei Cloud-Läufen ist das das
- * gesetzte `max_tokens`; lokal setzt die App bewusst KEIN Ausgabelimit (index.ts) — dort
- * ist der Wert eine Planungsgröße, keine Garantie (F36).
+ * Platz, der für die nächste Antwort frei bleiben soll — eine Planungsgröße des Budgets,
+ * nicht die Ausgabegrenze: Cloud-Läufe fordern je Aufruf bis zu `outputCapForCall` an
+ * (höchstens das, was im Fenster noch frei ist), lokal setzt die App bewusst KEIN
+ * Ausgabelimit (index.ts) — dort ist der Wert keine Garantie (F36).
  */
 export const ASSUMED_OUTPUT_RESERVE = 8_192
 /**
@@ -29,33 +30,96 @@ export const ASSUMED_OUTPUT_RESERVE = 8_192
  * aus der Telemetrie (141 Cloud-Läufe seit 02.09.2026): 17 Läufe mit abgeschnittenem Aufruf,
  * 4 davon fehlgeschlagen; in 12 von 22 abgeschnittenen Aufrufen verbrauchten allein die
  * Denkschritte 3 000 bis 8 192 Token — sie zählen bei den Anbietern zur Ausgabe.
- * Gegenprobe am selben Auftrag (gemini-4-neon über OpenRouter, 07.12.2026): mit 8 192 scheiterten
- * 3 von 3 Läufen (je zweimal abgeschnitten, rund 0,44 USD ohne Ergebnis), mit 32 768 lieferten
- * 3 von 3 ein vollständiges Ergebnis (0,51 / 1,14 / 0,57 USD; der Schreibaufruf brauchte rund
- * 20 000 Token). Ein Lauf stieß auch an die neue Grenze — 15 752 Token Denkschritte — und kam
- * erst über den Rat zum Aufteilen (outputCut.ts) ans Ziel. Die Grenze allein genügt also nicht.
- * Gegenprobe mit deepseek-v4.1-flash: fertig in 322 s für 0,04 USD, aber ein Aufruf verbrauchte
- * 18 202 von 32 000 Token für Denkschritte und wurde abgeschnitten, erst der zweite kam durch.
- * 32 768 statt des Katalogwerts, weil eine Antwort ohne Streaming in die Zeitgrenze eines
- * Aufrufs passen muss und ein entgleistes Modell sonst unbegrenzt Kosten erzeugt.
+ * Gegenprobe am selben Auftrag (gemini-4-neon über OpenRouter, 07.12.2026) — ein Anhaltspunkt,
+ * kein sauberer Vergleich: Bei 8 192 scheiterten das Original, ein Vorlauf und ein Lauf mit
+ * dem Rat zum Aufteilen (drei leicht verschiedene Stände der Meldungen, je zweimal abgeschnitten,
+ * rund 0,44 USD ohne Ergebnis). Mit der höheren Grenze (wirksam 32 000) kamen drei von vier
+ * Läufen ans Ziel (0,51 / 1,14 / 0,57 USD; der Schreibaufruf brauchte rund 20 000 Token), der
+ * vierte brach vor dem Schreiben mit einem Netzfehler ab. Einer der drei stieß auch an die neue
+ * Grenze (15 752 Token Denkschritte), teilte danach in zwei HTML-Teile und ließ dafür das
+ * verlangte Begriffsnetz weg. deepseek-v4.1-flash: fertig in 322 s für 0,04 USD, ein Aufruf mit
+ * 18 202 Denk-Token abgeschnitten, der zweite kam durch. Nicht gemessen: LLMBase, Web-Lauf,
+ * Fortsetzung, Lauf unter Lesedruck. Prüfbefunde: docs/codex-collab/agent-ausgabegrenze.md.
+ *
+ * 32 000 statt des Katalogwerts, weil eine Antwort ohne Streaming in die Zeitgrenze eines
+ * Aufrufs passen muss und ein entgleistes Modell sonst unbegrenzt Kosten erzeugt. Der Wert ist
+ * genau ein Viertel von CATALOG_WINDOW_MAX — mehr lässt die Viertel-Regel unten ohnehin nie zu
+ * (agy F02: die früheren 32 768 waren unerreichbar).
  */
-export const CLOUD_OUTPUT_CAP_MAX = 32_768
+export const CLOUD_OUTPUT_CAP_MAX = 32_000
+/** Darunter gilt ein Katalogwert als Datenfehler und wird wie „keine Angabe“ behandelt (agy F12). */
+export const MIN_PLAUSIBLE_CATALOG_OUTPUT = 256
 
 /**
- * `max_tokens` eines Cloud-Aufrufs. Nie unter `fallback` (bisheriges Verhalten), nie über
- * dem Katalogwert des Modells, nie mehr als ein Viertel des Fensters — die Ausgabe-Reserve
- * geht vom Platz zum Lesen ab. Ohne Katalogfenster (Modell ohne Angabe, Katalog zu spät)
- * bleibt es bei `fallback`: bei angenommenen 32 768 Token wäre sonst das halbe Fenster reserviert.
+ * Obergrenze für `max_tokens` eines Cloud-Laufs: der Katalogwert des Modells, höchstens
+ * CLOUD_OUTPUT_CAP_MAX und höchstens ein Viertel des Fensters. Nie über dem Katalogwert — auch
+ * nicht, wenn er unter `fallback` liegt (agy F02: vorher wurden bei 4 096 wissentlich 8 192
+ * angefordert), und auch bei angenommenem Fenster: kleine Modelle (Katalogfenster bis ~43 690
+ * Token) bekommen nie ein Katalogfenster, ihre kleinere Ausgabegrenze gilt trotzdem (agy F12).
+ * Über `fallback` hinaus geht es nur mit Katalogfenster. Ohne brauchbaren Katalogwert (keine
+ * Angabe, Katalog zu spät, unplausibel klein) bleibt es bei `fallback`.
+ *
+ * Was ein einzelner Aufruf wirklich anfordert, bestimmt `outputCapForCall`.
+ *
+ * Offen: Der Katalog nennt den Wert des Hauptanbieters. Ein Endpunkt, den OpenRouter wegen
+ * der ZDR-Vorgabe wählt, kann enger sein — dann schneidet der Anbieter unter diesem Wert ab.
  */
 export function chooseCloudOutputCap(
   catalogMaxOutput: number | null | undefined,
   window: ContextWindow,
   fallback = ASSUMED_OUTPUT_RESERVE
 ): number {
-  if (window.source !== 'catalog') return fallback
-  if (typeof catalogMaxOutput !== 'number' || !Number.isFinite(catalogMaxOutput) || catalogMaxOutput <= 0) return fallback
-  return Math.max(fallback, Math.floor(Math.min(catalogMaxOutput, CLOUD_OUTPUT_CAP_MAX, window.tokens / 4)))
+  if (typeof catalogMaxOutput !== 'number' || !Number.isFinite(catalogMaxOutput) || catalogMaxOutput < MIN_PLAUSIBLE_CATALOG_OUTPUT) return fallback
+  if (window.source !== 'catalog') return Math.floor(Math.min(fallback, catalogMaxOutput))
+  return Math.floor(Math.min(catalogMaxOutput, CLOUD_OUTPUT_CAP_MAX, window.tokens / 4))
 }
+
+/**
+ * Ausgabe-Reserve des Kontextbudgets zu einem `max_tokens`. Bewusst NICHT das volle
+ * `max_tokens`, sondern höchstens ASSUMED_OUTPUT_RESERVE (agy F04): Mit 32 000 als Reserve
+ * verdichtete der Agent bei einem 128k-Fenster schon ab 64 000 statt 87 808 Token und sperrte
+ * das Lesen ab 96 000 statt 119 808 — ein Viertel weniger Leseplatz für eine Antwortlänge, die
+ * nur selten gebraucht wird. Damit Lesestoff plus Antwort trotzdem ins gerechnete Fenster
+ * passen, kürzt `outputCapForCall` die angeforderte Antwortlänge je Aufruf.
+ */
+export function budgetOutputReserve(maxTokens: number | undefined): number {
+  return Math.min(maxTokens ?? ASSUMED_OUTPUT_RESERVE, ASSUMED_OUTPUT_RESERVE)
+}
+
+/**
+ * `max_tokens` für EINEN Cloud-Aufruf: die Obergrenze des Laufs, aber nie mehr, als im
+ * gerechneten Fenster noch frei ist — sonst fordert die App „Lesestoff + Antwort“ über dem
+ * Fenster an, und ein Anbieter, der das gegen sein Kontextfenster prüft, lehnt ab (agy F10;
+ * der Abschlag des Katalogfensters ist für kleinere Endpunkte da, nicht dafür). Untergrenze ist
+ * die Budget-Reserve: bei gesperrtem Lesen bleibt genau sie frei, darunter fiele der Aufruf
+ * hinter den Stand vor dem 07.12.2026 zurück.
+ */
+export function outputCapForCall(budget: ContextBudget, runCap: number): number {
+  const floor = Math.min(runCap, budget.outputReserve)
+  return Math.max(floor, Math.min(runCap, budget.window - usedTokens(budget)))
+}
+
+/**
+ * Wurde eine Cloud-Antwort an der Ausgabegrenze abgeschnitten? Nicht nur nach `finish_reason`:
+ * Anbieter melden einen an der Grenze abgebrochenen Werkzeugaufruf teils als normales Ende.
+ * Der Aufruf lief dann mit unvollständigen Angaben („Parameter "body_html" fehlt“), zählte nicht
+ * als Abbruch und bekam keinen Rat zum Aufteilen — gemessen am 08.12.2026 mit deepseek-v4.1-flash:
+ * sechs Aufrufe mit genau 8 192 Ausgabe-Token in Folge. Eine Antwort, die die angeforderte
+ * Grenze genau ausschöpft, gilt deshalb als abgeschnitten.
+ */
+export function isCloudOutputCut(finishReason: unknown, completionTokens: unknown, requestedMax: number | undefined): boolean {
+  if (finishReason === 'length') return true
+  return typeof requestedMax === 'number' && requestedMax > 0
+    && typeof completionTokens === 'number' && Number.isFinite(completionTokens) && completionTokens >= requestedMax
+}
+
+/**
+ * Grenzen für Hilfsaufrufe eines Cloud-Laufs (Verdichten, Ordner-Auszug): die Werte, die vor
+ * der Katalog-Ausgabegrenze für alle Aufrufe galten. Ohne sie erbten Zusammenfassungen von
+ * wenigen hundert Wörtern 32 000 Token und 20 Minuten (agy F04).
+ */
+export const CLOUD_SIDE_CALL_MAX_TOKENS = 8_192
+export const CLOUD_SIDE_CALL_TIMEOUT_MS = 600_000
 
 /** Höchstens dieser Anteil des Fensters für EIN Werkzeugergebnis. */
 export const TOOL_RESULT_SHARE = 0.25

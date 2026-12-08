@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  chooseCloudOutputCap, CLOUD_OUTPUT_CAP_MAX,
+  chooseCloudOutputCap, CLOUD_OUTPUT_CAP_MAX, budgetOutputReserve, outputCapForCall, isCloudOutputCut,
   addToBudget, createContextBudget, estimateTokens, hasRoomForNextCall, isReadLocked, linesFittingTokens,
   maxToolResultTokens, recordServerPromptTokens, remainingForInput, resolveContextWindow, upgradeContextWindow, usedTokens,
   ASSUMED_CONTEXT_WINDOW, CATALOG_WINDOW_MAX, contextGauge, snapshotBudget
@@ -189,29 +189,114 @@ describe('upgradeContextWindow (Katalog kommt nach dem Start)', () => {
 })
 
 // 07.12.2026: feste 8 192 Token schnitten einen Lehrgang zweimal ab, das Modell erlaubte 943 718.
+// Fenster hier wie im echten Lauf über resolveContextWindow (agy F02: ein Test mit 400 000 Token
+// Katalogfenster prüfte einen Wert, den es nie gibt).
 describe('chooseCloudOutputCap (Ausgabegrenze je Cloud-Antwort)', () => {
-  const catalog = (tokens: number) => ({ tokens, source: 'catalog' as const })
+  const big = resolveContextWindow('openrouter', undefined, 1_048_576)
+  const mid = resolveContextWindow('openrouter', undefined, 80_000)
 
   it('hebt bei großem Fenster auf die Obergrenze an, nie auf den rohen Katalogwert', () => {
-    expect(chooseCloudOutputCap(943_718, catalog(400_000))).toBe(CLOUD_OUTPUT_CAP_MAX)
+    expect(big).toEqual({ tokens: 128_000, source: 'catalog' })
+    expect(chooseCloudOutputCap(943_718, big)).toBe(CLOUD_OUTPUT_CAP_MAX)
+    expect(CLOUD_OUTPUT_CAP_MAX).toBe(32_000)
   })
 
-  it('bleibt unter dem Katalogwert des Modells', () => {
-    expect(chooseCloudOutputCap(16_384, catalog(400_000))).toBe(16_384)
+  it('bleibt beim Katalogwert des Modells — auch wenn er unter der bisherigen Grenze liegt', () => {
+    expect(chooseCloudOutputCap(16_384, big)).toBe(16_384)
+    expect(chooseCloudOutputCap(4_096, big)).toBe(4_096)
   })
 
   it('reserviert höchstens ein Viertel des Fensters', () => {
-    expect(chooseCloudOutputCap(128_000, catalog(60_000))).toBe(15_000)
-  })
-
-  it('fällt nie unter die bisherige Grenze', () => {
-    expect(chooseCloudOutputCap(4_096, catalog(400_000))).toBe(8_192)
+    expect(mid).toEqual({ tokens: 60_000, source: 'catalog' })
+    expect(chooseCloudOutputCap(128_000, mid)).toBe(15_000)
   })
 
   it('bleibt ohne Katalogwert oder ohne Katalogfenster bei der bisherigen Grenze', () => {
-    expect(chooseCloudOutputCap(null, catalog(400_000))).toBe(8_192)
-    expect(chooseCloudOutputCap(undefined, catalog(400_000))).toBe(8_192)
+    expect(chooseCloudOutputCap(null, big)).toBe(8_192)
+    expect(chooseCloudOutputCap(undefined, big)).toBe(8_192)
     expect(chooseCloudOutputCap(943_718, { tokens: 32_768, source: 'assumed' })).toBe(8_192)
     expect(chooseCloudOutputCap(943_718, { tokens: 65_536, source: 'num_ctx' })).toBe(8_192)
+  })
+
+  // agy F12: Modelle mit kleinem Katalogfenster bekommen nie ein Katalogfenster.
+  it('hält die kleinere Ausgabegrenze auch bei angenommenem Fenster ein, hebt dort aber nie an', () => {
+    const small = resolveContextWindow('openrouter', undefined, 16_384)
+    expect(small.source).toBe('assumed')
+    expect(chooseCloudOutputCap(4_096, small)).toBe(4_096)
+    expect(chooseCloudOutputCap(16_384, small)).toBe(8_192)
+  })
+
+  it('behandelt unplausibel kleine oder kaputte Katalogwerte wie eine fehlende Angabe', () => {
+    for (const bad of [1, 16, 0.5, 255, 0, -5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(chooseCloudOutputCap(bad, big)).toBe(8_192)
+    }
+    expect(chooseCloudOutputCap(256, big)).toBe(256)
+  })
+})
+
+// agy F10: Mit kleiner Reserve und großem max_tokens forderte die App „Lesestoff + Antwort“ über
+// dem Fenster an.
+describe('outputCapForCall (Antwortlänge je Aufruf)', () => {
+  const budgetAt = (used: number) => {
+    const budget = createContextBudget(128_000, budgetOutputReserve(32_000))
+    recordServerPromptTokens(budget, used)
+    return budget
+  }
+
+  it('lässt die volle Grenze, solange sie ins Fenster passt', () => {
+    expect(outputCapForCall(budgetAt(50_000), 32_000)).toBe(32_000)
+    expect(outputCapForCall(budgetAt(96_000), 32_000)).toBe(32_000)
+  })
+
+  it('kürzt auf den freien Platz — Lesestoff plus Antwort bleiben im Fenster', () => {
+    for (const used of [100_000, 110_000, 119_000]) {
+      const cap = outputCapForCall(budgetAt(used), 32_000)
+      expect(cap).toBe(128_000 - used)
+      expect(used + cap).toBeLessThanOrEqual(128_000)
+    }
+  })
+
+  it('fällt nie unter die Reserve (Stand vor dem 07.12.) und nie über die Grenze des Laufs', () => {
+    expect(outputCapForCall(budgetAt(125_000), 32_000)).toBe(8_192)
+    expect(outputCapForCall(budgetAt(125_000), 4_096)).toBe(4_096)
+    expect(outputCapForCall(budgetAt(10_000), 4_096)).toBe(4_096)
+  })
+})
+
+// agy F04: Mit dem vollen max_tokens als Reserve verdichtete der Agent ab 64 000 statt 87 808 Token.
+describe('budgetOutputReserve (Leseplatz hängt nicht an der Ausgabegrenze)', () => {
+  it('reserviert nie mehr als die bisherigen 8 192 Token', () => {
+    expect(budgetOutputReserve(32_000)).toBe(8_192)
+    expect(budgetOutputReserve(8_192)).toBe(8_192)
+    expect(budgetOutputReserve(undefined)).toBe(8_192)
+    expect(budgetOutputReserve(4_096)).toBe(4_096)
+  })
+
+  it('lässt Verdichtungs- und Lesesperr-Schwelle eines 128k-Fensters, wo sie vor der Änderung lagen', () => {
+    const budget = createContextBudget(128_000, budgetOutputReserve(32_000))
+    recordServerPromptTokens(budget, 87_000)
+    expect(remainingForInput(budget)).toBeGreaterThanOrEqual(Math.floor(128_000 * 0.25))
+    recordServerPromptTokens(budget, 119_000)
+    expect(isReadLocked(budget)).toBe(false)
+  })
+})
+
+// 08.12.2026, deepseek-v4.1-flash: abgeschnittener write_html-Aufruf kam als normales Ende an.
+describe('isCloudOutputCut (Abbruch auch ohne Meldung des Anbieters erkennen)', () => {
+  it('erkennt den gemeldeten Abbruch', () => {
+    expect(isCloudOutputCut('length', 100, 8_192)).toBe(true)
+    expect(isCloudOutputCut('length', undefined, undefined)).toBe(true)
+  })
+
+  it('wertet eine Antwort, die die angeforderte Grenze ausschöpft, als abgeschnitten', () => {
+    expect(isCloudOutputCut('tool_calls', 8_192, 8_192)).toBe(true)
+    expect(isCloudOutputCut('stop', 32_001, 32_000)).toBe(true)
+  })
+
+  it('lässt normale Antworten und Aufrufe ohne Grenze oder ohne Token-Angabe in Ruhe', () => {
+    expect(isCloudOutputCut('tool_calls', 8_191, 8_192)).toBe(false)
+    expect(isCloudOutputCut('stop', 50_000, undefined)).toBe(false)
+    expect(isCloudOutputCut('stop', undefined, 8_192)).toBe(false)
+    expect(isCloudOutputCut(undefined, '8192', 8_192)).toBe(false)
   })
 })

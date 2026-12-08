@@ -235,6 +235,24 @@ describe('Verdichten im Loop', () => {
     expect(mockChat).toHaveBeenCalledTimes(1)
   })
 
+  // agy F04/F15: Das Verdichten eines Cloud-Laufs erbt weder 32 000 Token noch 20 Minuten.
+  it('Cloud: Verdichten läuft mit eigenen Grenzen, der Hauptaufruf behält seine', async () => {
+    mockChat
+      .mockResolvedValueOnce(answer(['K1', 'K2', 'K3', 'K4', 'K5', 'K6', 'K7', 'K8', 'K9', 'K10', 'K11', 'K12'].map(k => `### ${k}\nKurzfassung.`).join('\n'), 9_000))
+      .mockResolvedValueOnce(answer('ergänzt', 12_000))
+    const seen: Array<{ maxTokens?: number; timeoutMs?: number }> = []
+    await runNoteAgentLoop({
+      run: makeRun(), noteContent: '', agentMemory: '', chatOptions: { backend: 'openrouter', maxTokens: 16_000, timeoutMs: 1_200_000 } as never, onStep: vi.fn(),
+      continuation: { priorMessages: priorConversation(), answer: 'Ergänze die Tabelle.', priorTokens: 31_500 }
+    })
+    for (const c of mockChat.mock.calls) seen.push({ maxTokens: c[2].maxTokens, timeoutMs: c[2].timeoutMs })
+    expect(seen[0]).toEqual({ maxTokens: 8_192, timeoutMs: 600_000 })
+    // Hauptaufruf: die Grenze des Laufs, gekürzt auf den freien Platz im 32k-Fenster (F10) — nicht die des Hilfsaufrufs.
+    expect(seen[1].maxTokens).toBeGreaterThan(8_192)
+    expect(seen[1].maxTokens).toBeLessThanOrEqual(16_000)
+    expect(seen[1].timeoutMs).toBe(1_200_000)
+  })
+
   it('Folgelauf mit vollem Verlauf: erst verdichten, dann weiterarbeiten statt „Kontext voll“', async () => {
     mockChat
       .mockResolvedValueOnce(answer(['K1', 'K2', 'K3', 'K4', 'K5', 'K6', 'K7', 'K8', 'K9', 'K10', 'K11', 'K12'].map(k => `### ${k}\nKurzfassung.`).join('\n'), 9_000))

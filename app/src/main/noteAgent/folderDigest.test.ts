@@ -77,6 +77,25 @@ afterEach(async () => {
 })
 
 describe('folder_digest', () => {
+  // agy F04/F15: Hilfsaufrufe eines Cloud-Laufs erben weder 20 Minuten noch die Grenze des Hauptaufrufs.
+  it('begrenzt Cloud-Pakete auf 10 Minuten und nie über die Ausgabegrenze des Laufs', async () => {
+    const run = await setup(await journal(['01'], 3))
+    ;(run as unknown as { route: unknown }).route = undefined
+    mockChat.mockImplementation(answerWithRefs())
+    await runFolderDigest(args(), deps(run, { contextWindowTokens: 32_768, chatOptions: { backend: 'openrouter', maxTokens: 32_000, timeoutMs: 1_200_000 } }))
+    expect(mockChat.mock.calls[0][2]).toMatchObject({ maxTokens: 2048, timeoutMs: 600_000 })
+    mockChat.mockClear()
+    await runFolderDigest(args(), deps(run, { contextWindowTokens: 32_768, chatOptions: { backend: 'openrouter', maxTokens: 1_024, timeoutMs: 1_200_000 } }))
+    expect(mockChat.mock.calls[0][2]).toMatchObject({ maxTokens: 1_024, timeoutMs: 600_000 })
+  })
+
+  it('lässt lokale Pakete bei der Zeitgrenze des Laufs', async () => {
+    const run = await setup(await journal(['01'], 3))
+    mockChat.mockImplementation(answerWithRefs())
+    await runFolderDigest(args(), deps(run, { chatOptions: { backend: 'ollama', ollamaModel: 'qwen-test', numCtx: 32_768, timeoutMs: 1_200_000 } }))
+    expect(mockChat.mock.calls[0][2]).toMatchObject({ timeoutMs: 1_200_000 })
+  })
+
   it('wertet jede Datei aus, gruppiert nach Monat und meldet vollständige Abdeckung', async () => {
     const run = await setup(await journal(['01', '02', '03'], 3))
     mockChat.mockImplementation(answerWithRefs())

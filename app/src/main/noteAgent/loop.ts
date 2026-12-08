@@ -16,7 +16,7 @@ import { endsWithQuestion } from '../../shared/agentClosingQuestion'
 import { looksTruncated, contextTruncationMessage, AGENT_NUM_CTX, AGENT_NUM_CTX_WEB } from '../../shared/contextGuard'
 import {
   addToBudget, createContextBudget, estimateTokens, hasRoomForNextCall, isReadLocked, maxToolResultTokens,
-  recordServerPromptTokens, remainingForInput, resolveContextWindow, upgradeContextWindow, usedTokens, snapshotBudget, creditCompaction, chooseCloudOutputCap, ASSUMED_OUTPUT_RESERVE, TOOL_RESULT_SHARE, type ContextSnapshot
+  recordServerPromptTokens, remainingForInput, resolveContextWindow, upgradeContextWindow, usedTokens, snapshotBudget, creditCompaction, chooseCloudOutputCap, budgetOutputReserve, outputCapForCall, TOOL_RESULT_SHARE, type ContextSnapshot
 } from '../../shared/contextBudget'
 import { compactReadResults, refreshCompacted, COMPACTED_PREFIX } from './compaction'
 import { getContextAttachmentInfos, getShellAttachmentPaths, listAllFolderFiles } from './contextFiles'
@@ -27,7 +27,7 @@ import { isMcpAgentToolName } from '../../shared/mcp'
 import { mcpPromptBlock } from '../mcp/agentTools'
 import { nextSeq, recordToolUse, forgetFolderFileRead, type AgentRun } from './runRegistry'
 import { chatContextBlock } from './chatContext'
-import { CUT_AFTER_RESULT_NOTE, cutTextMessage, MAX_OUTPUT_CUTS, cutToolCallMessage, repeatedCutMessage } from './outputCut'
+import { cutAfterResultNote, CUT_FRAGMENT_PLACEHOLDER, cutTextMessage, MAX_OUTPUT_CUTS, cutToolCallMessage, repeatedCutMessage } from './outputCut'
 
 // 12 statt 8: recherche-lastige Läufe (viele note_read/note_search vor dem Schreiben)
 // brauchen Luft für die Schreib-Iteration plus eine Fehler-Korrektur — real lief ein
@@ -408,7 +408,10 @@ export async function runNoteAgentLoop(params: NoteAgentLoopParams): Promise<Not
     const why = !allowed.has('write_pptx')
       ? 'In diesem Lauf stand das PowerPoint-Werkzeug nicht zur Verfügung.'
       : endedByOutputCut
-        ? 'Der Lauf endete an der Ausgabegrenze, bevor die Präsentation geschrieben war. Lass sie in einem eigenen Auftrag erstellen, mit weniger Folien oder kürzeren Texten.'
+        // Mit anderem Ergebnis ist offen, ob die Präsentation noch kommen sollte (agy F01).
+        ? run.results.size > 0
+          ? 'Der Lauf endete an der Ausgabegrenze; geschrieben wurde bis dahin nur ein anderes Format. Lass die Präsentation in einem eigenen Auftrag erstellen.'
+          : 'Der Lauf endete an der Ausgabegrenze, bevor die Präsentation geschrieben war. Lass sie in einem eigenen Auftrag erstellen, mit weniger Folien oder kürzeren Texten.'
       : run.results.size > 0
         ? 'Der Agent hat stattdessen ein anderes Format geschrieben. Starte den Auftrag erneut oder wähle ein anderes Modell.'
         : 'Der Lauf hat keine Präsentation erzeugt. Starte den Auftrag erneut oder wähle ein anderes Modell.'
@@ -434,7 +437,10 @@ export async function runNoteAgentLoop(params: NoteAgentLoopParams): Promise<Not
       : !allowed.has('write_excalidraw')
         ? 'In diesem Lauf stand das Zeichenwerkzeug nicht zur Verfügung.'
         : endedByOutputCut
-          ? 'Der Lauf endete an der Ausgabegrenze, bevor die Zeichnung entstanden ist. Lass sie in einem eigenen Auftrag erstellen.'
+          // Wie pptxHint: mit anderem Ergebnis ist offen, ob die Zeichnung noch kommen sollte (agy F14).
+          ? run.results.size > 0
+            ? 'Der Lauf endete an der Ausgabegrenze; entstanden ist bis dahin nur ein anderes Format. Lass die Zeichnung in einem eigenen Auftrag erstellen.'
+            : 'Der Lauf endete an der Ausgabegrenze, bevor die Zeichnung entstanden ist. Lass sie in einem eigenen Auftrag erstellen.'
         : 'Das Modell hat das Zeichenwerkzeug nicht erfolgreich aufgerufen. Starte den Auftrag erneut oder wähle ein anderes Modell.'
     return `${subject} ${why}`
   }
@@ -500,8 +506,14 @@ export async function runNoteAgentLoop(params: NoteAgentLoopParams): Promise<Not
   // das Fenster zu Beginn der nächsten Runde vergrößert (applyLateCatalog), statt den ganzen
   // Lauf bei der Annahme zu bleiben (real, 18.11.2026, LLMBase am Morgen).
   let lateCatalog: number | null = null
+  // Die Ausgabegrenze kommt aus demselben Abruf und wird mit nachgezogen (agy F03) — zuerst
+  // gesetzt, damit applyLateCatalog nie ein Fenster ohne den zugehörigen Wert sieht.
+  let lateMaxOutput: number | null = null
   if (contextWindow.source === 'assumed') {
-    void catalogContextLength(chatOptions).then(v => { lateCatalog = v }).catch(() => undefined)
+    void catalogContextLength(chatOptions).then(async v => {
+      if (v !== null) lateMaxOutput = await catalogMaxOutputTokens(chatOptions)
+      lateCatalog = v
+    }).catch(() => undefined)
   }
   // Angehobenes lokales Fenster + Ordner-Anhang: Die Ordner-Anleitung oben ist für 32k geschrieben
   // („wenige bestimmte Dateien“, „nicht jede einzeln“). Im GUI-Test (24.11.2026, 262 144 Token,
@@ -515,12 +527,14 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
   }
   // Cloud: Ausgabegrenze am Modell ausrichten statt fest bei 8 192 (chooseCloudOutputCap).
   // Erst hier, weil sie vom Fenster abhängt; der Katalog liegt nach dem Abruf oben im Cache.
-  // Kam er nicht rechtzeitig, bleibt dieser Lauf bei der festen Grenze aus ipc.ts.
-  if (isCloudChatBackend(chatOptions.backend) && chatOptions.maxTokens && contextWindow.source === 'catalog') {
+  // Kam er nicht rechtzeitig, gilt die feste Grenze aus ipc.ts, bis applyLateCatalog nachzieht.
+  // Auch bei angenommenem Fenster, sobald der Katalog da ist: kleine Modelle bekommen nie ein
+  // Katalogfenster, ihre kleinere Ausgabegrenze gilt trotzdem (agy F12).
+  if (isCloudChatBackend(chatOptions.backend) && chatOptions.maxTokens && catalogTokens !== null) {
     chatOptions.maxTokens = chooseCloudOutputCap(await catalogMaxOutputTokens(chatOptions), contextWindow, chatOptions.maxTokens)
   }
   ctx.contextWindowTokens = contextWindow.tokens
-  const budget = createContextBudget(contextWindow.tokens, chatOptions.maxTokens ?? ASSUMED_OUTPUT_RESERVE)
+  const budget = createContextBudget(contextWindow.tokens, budgetOutputReserve(chatOptions.maxTokens))
   const priorTokens = params.continuation?.priorTokens
   if (typeof priorTokens === 'number' && priorTokens > 0) {
     // Folgelauf: mit dem Stand des Vorgängers weiterrechnen (enthält Systemprompt und
@@ -533,10 +547,14 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
   }
   ctx.maxResultTokens = () => maxToolResultTokens(budget)
   ctx.chatOptions = chatOptions
+  // Die geltende Ausgabegrenze gehört ins Laufprotokoll: sie bestimmt Kosten und Dauer (agy F08).
+  const cloudCapNote = (): string => isCloudChatBackend(chatOptions.backend) && chatOptions.maxTokens
+    ? `, Antwort bis ${chatOptions.maxTokens.toLocaleString('de-DE')} Token`
+    : ''
   if (contextWindow.source === 'catalog') {
-    onStep(nextSeq(run), 'kontext', `Kontextgröße laut Anbieterkatalog — gerechnet mit ${contextWindow.tokens.toLocaleString('de-DE')} Token`)
+    onStep(nextSeq(run), 'kontext', `Kontextgröße laut Anbieterkatalog — gerechnet mit ${contextWindow.tokens.toLocaleString('de-DE')} Token${cloudCapNote()}`)
   } else if (contextWindow.source === 'assumed') {
-    onStep(nextSeq(run), 'kontext', `Kontextgröße dieses Modellwegs unbekannt — vorsichtig mit ${contextWindow.tokens.toLocaleString('de-DE')} Token gerechnet`)
+    onStep(nextSeq(run), 'kontext', `Kontextgröße dieses Modellwegs unbekannt — vorsichtig mit ${contextWindow.tokens.toLocaleString('de-DE')} Token gerechnet${cloudCapNote()}`)
   }
   if (params.contextNote) onStep(nextSeq(run), 'kontext', params.contextNote)
   // Ein vom Nutzer angehobenes lokales Fenster bekommt KEINE zusätzlichen Runden. Am 24.11.2026
@@ -646,14 +664,21 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
   const applyLateCatalog = (): void => {
     if (lateCatalog === null) return
     const before = budget.window
-    const upgraded = upgradeContextWindow(budget, contextWindow, chatOptions.backend, lateCatalog, chatOptions.maxTokens ?? ASSUMED_OUTPUT_RESERVE)
+    const upgraded = upgradeContextWindow(budget, contextWindow, chatOptions.backend, lateCatalog, budgetOutputReserve(chatOptions.maxTokens))
     lateCatalog = null
+    // Fenster und Ausgabegrenze gehören zusammen (agy F03) — auch wenn das Fenster nicht wächst:
+    // ein kleines Modell behält das angenommene Fenster, seine kleinere Grenze gilt trotzdem (F12).
+    if (isCloudChatBackend(chatOptions.backend) && chatOptions.maxTokens) {
+      chatOptions.maxTokens = chooseCloudOutputCap(lateMaxOutput, upgraded ?? contextWindow, chatOptions.maxTokens)
+      // Reserve NACH der Grenze nachführen, wie beim Start (agy F11).
+      budget.outputReserve = Math.min(budgetOutputReserve(chatOptions.maxTokens), Math.floor(budget.window / 2))
+    }
     if (!upgraded) return
     contextWindow = upgraded
     ctx.contextWindowTokens = upgraded.tokens
     maxIterations = Math.max(maxIterations, MAX_ITERATIONS_LARGE_WINDOW)
     if (!isReadLocked(budget)) rejectedReads = 0
-    onStep(nextSeq(run), 'kontext', `Kontextgröße laut Anbieterkatalog nachgeliefert — ab jetzt gerechnet mit ${upgraded.tokens.toLocaleString('de-DE')} statt ${before.toLocaleString('de-DE')} Token`)
+    onStep(nextSeq(run), 'kontext', `Kontextgröße laut Anbieterkatalog nachgeliefert — ab jetzt gerechnet mit ${upgraded.tokens.toLocaleString('de-DE')} statt ${before.toLocaleString('de-DE')} Token${cloudCapNote()}`)
     reportContext()
   }
 
@@ -706,7 +731,11 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
     currentTurn = iteration
     reportContext()
     const sentChars = messages.reduce((n, m) => n + (m.content?.length ?? 0), 0)
-    const result = await chatWithTools(messages, writeOnly && !hasResult() ? resultTools : tools, { ...chatOptions, telemetryModule: 'note-agent', telemetryRunId: run.runId })
+    // Cloud: je Aufruf nur so viel Antwort anfordern, wie im Fenster noch frei ist (agy F10).
+    const callCap = isCloudChatBackend(chatOptions.backend) && chatOptions.maxTokens
+      ? outputCapForCall(budget, chatOptions.maxTokens)
+      : undefined
+    const result = await chatWithTools(messages, writeOnly && !hasResult() ? resultTools : tools, { ...chatOptions, ...(callCap ? { maxTokens: callCap } : {}), telemetryModule: 'note-agent', telemetryRunId: run.runId })
     callUsages.push(result.usage ?? null)
     if (run.abort.signal.aborted) throw new Error('Abgebrochen')
 
@@ -745,11 +774,28 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
         const resultDone = run.web ? run.web.wrote : run.results.size > 0
         endedByOutputCut = true
         if (resultDone) {
-          run.transcript = messages.slice(); run.transcriptTokens = usedTokens(budget)
-          return { text: withFormatHint(CUT_AFTER_RESULT_NOTE), hitMaxIterations: false, cost: await costOfCalls(callUsages, chatOptions) }
+          // Der abgeschnittene Aufruf steht schon im Verlauf. Ohne Antwort je Aufruf lehnen
+          // OpenAI-kompatible Server eine Fortsetzung („Antworten und weitermachen“) ab (agy F07).
+          for (const call of result.toolCalls) {
+            pushMessage({ role: 'tool', tool_call_id: call.id, tool_name: call.name, content: cutToolCallMessage(call.name) })
+          }
+          // Ohne Aufruf ist die letzte Nachricht ein Bruchstück, das der Nutzer nie gesehen hat.
+          // Bliebe es stehen, läse das Modell seine Antwort im Folgelauf als Antwort darauf (agy F13).
+          // Ersetzt statt entfernt: sonst endete der Verlauf auf der user-Nachricht des vorigen
+          // Abbruchs, und die Antwort des Nutzers wäre die zweite user-Nachricht in Folge — strenge
+          // Chat-Vorlagen lehnen das ab (agy F16).
+          let ghostTokens = 0
+          if (result.toolCalls.length === 0 && messages[messages.length - 1] === result.assistantMessage) {
+            ghostTokens = Math.max(0, estimateTokens(result.assistantMessage.content ?? '') - estimateTokens(CUT_FRAGMENT_PLACEHOLDER))
+            messages[messages.length - 1] = { role: 'assistant', content: CUT_FRAGMENT_PLACEHOLDER }
+          }
+          // Das Bruchstück wurde oben schon gebucht; der Folgelauf soll es nicht mitzählen (F16).
+          run.transcript = messages.slice(); run.transcriptTokens = Math.max(0, usedTokens(budget) - ghostTokens)
+          return { text: withFormatHint(cutAfterResultNote(outputCuts)), hitMaxIterations: false, cost: await costOfCalls(callUsages, chatOptions) }
         }
-        // Cloud: die Grenze ist das von der App gesetzte max_tokens, kein Modellmerkmal.
-        const cloudCap = isCloudChatBackend(chatOptions.backend) ? chatOptions.maxTokens : undefined
+        // Cloud: die Meldung nennt das von der App angeforderte max_tokens als Obergrenze.
+        // Der Wert DIESES Aufrufs — unter Lesedruck liegt er unter der Grenze des Laufs.
+        const cloudCap = callCap
         throw failWithHint(repeatedCutMessage(outputCuts, { cloudCap }))
       }
       if (result.toolCalls.length > 0) {

@@ -14,9 +14,9 @@
 //   sonst ein Leseaufruf abgelehnt würde, auch die Ergebnisse dieser Runde.
 // - Gleicher Datenweg: Der Aufruf nutzt dieselben chatOptions wie der Lauf.
 
-import { chatWithTools, type ChatMessage, type ChatOptions } from '../llm/chatClient'
+import { chatWithTools, isCloudChatBackend, type ChatMessage, type ChatOptions } from '../llm/chatClient'
 import type { CallUsage } from '../../shared/llmCost'
-import { estimateTokens, MIN_OUTPUT_RESERVE } from '../../shared/contextBudget'
+import { estimateTokens, MIN_OUTPUT_RESERVE, CLOUD_SIDE_CALL_MAX_TOKENS, CLOUD_SIDE_CALL_TIMEOUT_MS } from '../../shared/contextBudget'
 import { looksTruncated } from '../../shared/contextGuard'
 
 /** Leseergebnisse, die verdichtet werden dürfen. Schon verdichtete Werkzeuge (folder_digest, collect_table) nicht. */
@@ -232,7 +232,12 @@ async function digestItems(items: CompactionItem[], params: DigestParams): Promi
   const sentChars = request.reduce((n, m) => n + (m.content?.length ?? 0), 0)
   let result
   try {
-    result = await chatWithTools(request, [], { ...chatOptions, telemetryModule: 'note-agent', telemetryRunId: params.runId })
+    // Cloud: eigene Grenzen statt der des Hauptaufrufs — Kurzfassungen brauchen weder 32 000
+    // Token noch 20 Minuten (agy F04). Lokal bleibt alles, wie es war (kein Ausgabelimit).
+    const sideLimits = isCloudChatBackend(chatOptions.backend)
+      ? { maxTokens: Math.min(chatOptions.maxTokens ?? CLOUD_SIDE_CALL_MAX_TOKENS, CLOUD_SIDE_CALL_MAX_TOKENS), timeoutMs: Math.min(chatOptions.timeoutMs ?? CLOUD_SIDE_CALL_TIMEOUT_MS, CLOUD_SIDE_CALL_TIMEOUT_MS) }
+      : {}
+    result = await chatWithTools(request, [], { ...chatOptions, ...sideLimits, telemetryModule: 'note-agent', telemetryRunId: params.runId })
   } catch (e) {
     if (chatOptions.signal?.aborted) throw e
     // Verdichten ist eine Hilfe, keine Pflicht: bei Fehler bleibt alles stehen, wie es war.

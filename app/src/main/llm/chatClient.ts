@@ -28,6 +28,7 @@ import { recordLlmRun, trackPendingTelemetry } from './telemetry'
 import { getModelContextLength, getModelImageInput, getModelMaxOutput, getModelPricing } from './cloudPricing'
 import { parseCallUsage, parseModelPricing, sumCalls, type CallUsage, type ModelPricing, type RunCost } from '../../shared/llmCost'
 import { friendlyOllamaError, isOllamaToolCallParseError } from '../../shared/ollamaError'
+import { isCloudOutputCut } from '../../shared/contextBudget'
 
 export type ChatBackend = 'ollama' | 'lmstudio' | 'openrouter' | 'llmbase'
 // Die OpenAI-kompatiblen CLOUD-Backends. LM Studio spricht dasselbe Protokoll,
@@ -907,7 +908,7 @@ async function chatWithToolsViaOpenAiCompatible(
   if (!res.ok) {
     throw new Error(target.friendlyError(res.status, await res.text()))
   }
-  const json = await res.json() as { choices?: OpenAIChatChoice[]; usage?: { prompt_tokens?: number } }
+  const json = await res.json() as { choices?: OpenAIChatChoice[]; usage?: { prompt_tokens?: number; completion_tokens?: number } }
   const bodyError = errorInOkBody(json)
   if (bodyError) {
     // Meldet der Anbieter trotz Fehler einen Verbrauch, gehört er in die Kostenbilanz (Codex F16).
@@ -965,7 +966,7 @@ async function chatWithToolsViaOpenAiCompatible(
     text, toolCalls, backend, assistantMessage,
     promptTokens: json.usage?.prompt_tokens,
     usage: parseCallUsage(json.usage) ?? undefined,
-    outputCut: json.choices?.[0]?.finish_reason === 'length'
+    outputCut: isCloudOutputCut(json.choices?.[0]?.finish_reason, json.usage?.completion_tokens, opts.maxTokens)
   }
 }
 
