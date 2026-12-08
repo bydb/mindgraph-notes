@@ -794,3 +794,30 @@ Messung der Pausen (deepseek-v4.1-flash, gleicher Auftrag):
 
 Nicht belegt: ein echter Stillstand (nur Tests); andere Modelle; die Wartezeit VOR den Kopfzeilen
 der Antwort deckt die Grenze nicht.
+
+### Zweites Modell: Gemini über OpenRouter (08.12.2026, spät)
+
+Gleicher Auftrag, `google/gemini-4-neon`, Kostengrenze 2 USD.
+
+| Lauf | Ergebnis | großer Schreibaufruf | Kosten |
+|---|---|---|---|
+| G1 | fehlgeschlagen nach 236 s | rund 200 s nur Lebenszeichen, dann `504 The operation was aborted` | 0,12 USD |
+| G2 | fehlgeschlagen nach 242 s | wie G1 | 0,12 USD |
+| G3 (mit Mitschnitt des Stroms) | fehlgeschlagen nach 255 s | 555 Lebenszeichen, kein Datenstück, Fehler-Ereignis `code 504, error_type: timeout` | 0,10 USD |
+| G4 (mit Rückfall im Code) | ok, 238 s, 2 Dateien | 194 s, 21 322 Ausgabe-Token, IM STROM geliefert | 0,58 USD |
+
+**Befund:** Gemini gibt einen Werkzeugaufruf erst heraus, wenn er fertig ist; bis dahin kommen nur
+Lebenszeichen. OpenRouter wartet im Strom rund 200 s auf das erste Datenstück. Kurze Aufrufe
+(3–31 s) laufen im Strom, lange brechen ab. Ohne Strom gab es die Grenze nicht (565 s am
+07.12.2026) — lange Gemini-Aufrufe waren also seit `d5f08a7b` kaputt. DeepSeek liefert über beide
+Anbieter laufend (bis 1 650 Stücke je Aufruf) und ist nicht betroffen.
+
+**Korrektur:** Meldet der Strom eine Zeitüberschreitung (`504` oder `error_type: timeout`), bevor
+Inhalt kam, wiederholt die App den Aufruf einmal ohne Strom und lässt das Modell für die
+App-Sitzung ohne Strom laufen (`STREAM_FIRST_BYTE_TIMEOUT`). Die Fortschrittszeile sagt bei 0
+Zeichen „Das Modell arbeitet — bisher ist noch kein Inhalt angekommen“.
+
+**Nicht belegt:** Der Rückfall selbst lief in keinem echten Lauf — in G4 wurde der Aufruf mit 194 s
+knapp vor der Grenze fertig. Belegt ist er durch drei Tests. Offen: jeder erste lange Aufruf je
+App-Sitzung verliert rund 200 s und kann berechnet werden; ob andere Modelle sich wie Gemini
+verhalten, ist nicht gemessen.
