@@ -431,6 +431,24 @@ Offen: gemini-4-neon und andere Modelle ungemessen; Inhalt nicht bewertet; Model
 trotz Katalogkennzeichen ablehnen, würden den Aufruf scheitern lassen (kein Rückfall). F08 Teil 2
 (Kostenbremse je Lauf) nicht begonnen.
 
+### F08 Teil 2 umgesetzt: Kostengrenze je Cloud-Lauf (08.12.2026, uncommittet)
+
+Nutzerentscheidung: Voreinstellung 2 USD, einstellbar und abschaltbar. Verhalten nach meiner
+Empfehlung (die Frage dazu blieb unbeantwortet): anhalten, fortsetzbar. `shared/agentCostLimit.ts`
+(getestet); der Main liest `noteAgentCostLimitUsd` beim Laufstart selbst aus den Einstellungen und
+gibt die Grenze an den Loop. Geprüft wird vor jedem Modellaufruf am bisher Verbrauchten (gemeldet
+plus gerechnet). Der Lauf endet mit Betrag, Grenze und Geschriebenem, der Verlauf bleibt für
+„Antworten und weitermachen“ erhalten; die Fortsetzung zählt neu. Web-Lauf ohne geschriebenes
+Ergebnis: Fehler wie beim Runden-Limit. Karte unter Einstellungen → KI (Aus / 0,50 / 1 / 2 / 5 / 10 USD).
+
+Echter Lauf mit Grenze 0,01 USD (deepseek-v4.1-flash): hält nach vier Aufrufen bei 0,02 USD an,
+Protokollschritt „Kostengrenze erreicht“, Hinweistext und Knopf „Antworten und weitermachen“
+vorhanden; Karte in den Einstellungen am Bildschirm geprüft.
+
+Grenzen: Ein einzelner teurer Aufruf kann die Grenze überschreiten (Prüfung davor, nicht währenddessen).
+Aufrufe ohne Kostenangabe zählen nicht. Verdichten und Ordner-Auszug zählen mit, werden aber nicht
+mittendrin unterbrochen. Das Fortsetzen nach dem Anhalten ist nur im Test gefahren, nicht am Bildschirm.
+
 ## Status
 
 - 08.12.2026 — Code am 07.12. gebaut, gemessen, committet und gepusht (Nutzerentscheidung). Prüfung
@@ -444,3 +462,4 @@ trotz Katalogkennzeichen ablehnen, würden den Aufruf scheitern lassen (kein Rü
 - 08.12.2026 — Unerkannter Abbruch behoben (`isCloudOutputCut`: ausgeschöpfte Ausgabe-Token gelten als abgeschnitten), nur per Test geprüft, nicht im echten Lauf. typecheck, 5046 Tests, build grün. Vom Nutzer zum Commit freigegeben. Offen: F05, F08, Lesedruck-Messung.
 - 08.12.2026 — F08: Messung zur Denk-Bremse eingetragen (6 Läufe, rund 0,13 USD). Messschalter entfernt, nichts umgesetzt.
 - 08.12.2026 — F08 Teil 1 (Denkbudget) umgesetzt und in zwei echten Läufen bestätigt. typecheck, 5054 Tests, build grün. Nicht committet.
+- 08.12.2026 — F08 Teil 2 (Kostengrenze) umgesetzt, im echten Lauf und am Bildschirm geprüft. typecheck, 5062 Tests, build grün. Nicht committet.
