@@ -291,7 +291,7 @@ Offen: Nicht am Kontext-Harness gemessen; kein Test für die Grenzen der Hilfsau
 Zu prüfen bleibt der Fall, dass ein Endpunkt `prompt + max_tokens <= context_length` gegen ein
 kleineres Fenster als der Katalog prüft — dort schlägt der Anbieter jetzt früher zu als vor dem 07.12.
 
-### F05 — [OFFEN]
+### F05 — [ADRESSIERT] (08.12.2026, Umsetzung siehe „F05 umgesetzt“ unten)
 Trägt als Risiko; die Mechanik (einmalige Wiederholung mit frischem Zeitfenster bei
 `ERR_CONNECTION_RESET`) steht in `chatClient.ts`. Im eigenen abgebrochenen Lauf (1240 s) fand sich
 die Protokollzeile der Wiederholung nicht — Punkt 2 ist dort unbelegt. Umstellung auf Streaming
@@ -463,3 +463,31 @@ mittendrin unterbrochen. Das Fortsetzen nach dem Anhalten ist nur im Test gefahr
 - 08.12.2026 — F08: Messung zur Denk-Bremse eingetragen (6 Läufe, rund 0,13 USD). Messschalter entfernt, nichts umgesetzt.
 - 08.12.2026 — F08 Teil 1 (Denkbudget) umgesetzt und in zwei echten Läufen bestätigt. typecheck, 5054 Tests, build grün. Nicht committet.
 - 08.12.2026 — F08 Teil 2 (Kostengrenze) umgesetzt, im echten Lauf und am Bildschirm geprüft. typecheck, 5062 Tests, build grün. Nicht committet.
+- 08.12.2026 — F05 umgesetzt (Streaming für Cloud-Werkzeugaufrufe), zwei echte Läufe, typecheck, 5076 Tests, build grün. Nicht committet.
+
+## F05 umgesetzt — Cloud-Werkzeugaufrufe kommen gestreamt (08.12.2026)
+
+**Was sich ändert** (`main/llm/chatClient.ts`, `main/noteAgent/loop.ts`):
+- OpenRouter und LLMBase bekommen `stream: true` samt `stream_options.include_usage`. `readToolCallStream`
+  setzt Text, Denktext, Werkzeugaufrufe (je `index`, Argumente als Textfetzen), Abschlussgrund und
+  Verbrauch zu demselben Körper zusammen, den `stream: false` lieferte; alles dahinter ist unverändert.
+- LM Studio bleibt beim einteiligen Körper. Ein Anbieter, der trotz Anforderung JSON schickt, wird gelesen.
+- Fehler-Ereignis mitten im Strom: verständliche Meldung, der gemeldete Verbrauch wird noch erfasst.
+- Abriss mitten im Strom: weiter genau eine Wiederholung, aber nur in der Restzeit des Aufrufs (unter
+  30 s Rest gar nicht) statt mit frischen 20 Minuten, nie nach Nutzer-Abbruch, und als Schritt im Lauf
+  sichtbar („der abgebrochene Versuch kann berechnet worden sein“). Damit entfällt der 40-Minuten-Fall.
+- Fortschritt: während einer langen Antwort einmal je Minute „Antwort läuft — bisher rund N Zeichen“.
+
+**Echte Läufe** (gleicher Auftrag wie die Messreihe, deepseek-v4.1-flash):
+
+| Weg | Dauer | Ergebnis | längster Aufruf | Verbrauch im Strom | Fortschrittszeile |
+|---|---|---|---|---|---|
+| OpenRouter | 133 s | 2 Dateien | 101 s, 24 224 Ausgabe-Token | ja, samt Kosten (0,022 USD) | ja |
+| LLMBase | 87 s | 1 Datei | 75 s, 22 209 Ausgabe-Token | ja, samt Kosten (0,073 USD) | ja |
+
+**Nicht belegt:** dass der Anbieter nach „Abbrechen“ wirklich aufhört zu schreiben (von außen nicht
+messbar); der Abriss mitten im Strom und die Wiederholung (nur Tests); andere Modelle als DeepSeek —
+ein Modell, dessen Anbieter Werkzeugaufrufe im Strom anders stückelt, ist nicht gemessen. Eine
+Zeitgrenze für „kein Byte seit N Sekunden“ gibt es bewusst noch nicht: wie oft LLMBase Lebenszeichen
+schickt, ist nicht gemessen.
+
