@@ -367,6 +367,46 @@ Hält die nächste Iteration dann in `:708-717` an der Kostengrenze an, endet `r
 
 Vorschlag: Vor dem Speichern von `run.transcript` in `app/src/main/noteAgent/loop.ts:715` prüfen, ob `messages.at(-1)?.role === 'user'` ist, und die angehängte interne Schubs-Nachricht vor dem Ablegen des Transkripts verwerfen (bzw. bei der Fortsetzung nur anhängen, wenn der Verlauf auf `assistant` oder `tool` endet).
 
+### F25 — `readToolCallStream`: neue Slot-Regel ohne `index` zerreißt späte Kennungen und gestückelte Funktionsnamen (zu F17)
+Schwere: mittel
+Stelle: app/src/main/llm/chatClient.ts:1020
+Status: [OFFEN]
+Die neue Regel `const startsNew = !last || (tc.id ? tc.id !== last.id : !!tc.function?.name && !!last.name)` (`app/src/main/llm/chatClient.ts:1020`) reißt bei Anbietern ohne `tc.index` zwei gültige Stückelungen auseinander:
+1. **Späte Aufruf-Kennung:** Liefert Chunk 1 `{ function: { name: 'write_note', arguments: '{"t":' } }` (`last.id === undefined`) und Chunk 2 `{ id: 'call_1', function: { arguments: '"A"}' } }`, ergibt `tc.id !== last.id` (`'call_1' !== undefined`) `true`. Es entsteht ein zweiter Slot `calls[1]` ohne `name`; `calls[0]` bleibt ungültiges JSON (zerfällt zu `{}`), und `calls[1]` wird bei `.filter(tc => tc.function?.name)` (`app/src/main/llm/chatClient.ts:1219`) verworfen.
+2. **Gestückelter Funktionsname ohne `index`:** Liefert Chunk 1 `{ id: 'call_1', function: { name: 'write' } }` und Chunk 2 (wie bei OpenAI-Deltas ohne erneute `id`) `{ function: { name: '_note', arguments: '{}' } }`, greift der `:`-Zweig `!!tc.function?.name && !!last.name` → `true` und spaltet einen einzelnen Werkzeugaufruf in zwei ungültige (`'write'` und `'_note'`).
+
+Vorschlag: `tc.id` nur dann als neuen Aufruf werten, wenn `last.id` bereits gesetzt ist (`!!last.id && tc.id !== last.id`), und bei fehlender `id` einen neuen Namen nur dann als neuen Aufruf beginnen, wenn der vorherige Slot bereits Argumente trägt (`!!last.args`).
+
+### F26 — Kostengrenze: drei verbliebene Umgehungen (`compactIfTight(true)`, fehlgeschlagene Verdichtung, `calls > 0` in `folder_digest` und `refreshCompacted`) (zu F23)
+Schwere: hoch
+Stelle: app/src/main/noteAgent/loop.ts:688
+Status: [OFFEN]
+Die Abweichung zu F23 Punkt 2 („Für `compactIfTight(true)` trägt der Befund nicht: der nächste Hauptaufruf liegt hinter der Prüfung am Rundenanfang“) hält am Code nicht stand, und die Korrektur zu F23 lässt drei weitere Umgehungen offen:
+1. **`compactIfTight(true)` macht selbst bezahlte Cloud-Aufrufe innerhalb derselben Runde:** `app/src/main/noteAgent/loop.ts:961` ruft `compactIfTight(true)` in `for (const call of result.toolCalls)` vor **jedem** `BUDGETED_READ_TOOLS`-Aufruf auf. `compactIfTight` (`:688-694`) prüft `overCostLimit` nie vor `compactReadResults` (`app/src/main/noteAgent/compaction.ts:240`). Reißt der Hauptaufruf (oder die erste Zwischen-Verdichtung) bei mehreren parallelen Leseaufrufen die Kostengrenze, feuert dieselbe Runde trotzdem bis zu `MAX_COMPACTIONS = 10` (`:41`) bezahlte Cloud-Verdichtungen ab, bevor die nächste Runde `:734` erreicht.
+2. **Fehlgeschlagene `compactIfTight(false)` überspringt die Nachprüfung:** Führt `compactReadResults` einen bezahlten Cloud-Aufruf aus, der `outcome.count === 0` liefert (abgeschnitten oder < 40 % Verkleinerung), bucht `app/src/main/noteAgent/loop.ts:693` den Verbrauch, gibt aber in `:697` **`false`** zurück. Damit überspringt `if (await compactIfTight(false))` (`:741`) den zweiten `stopAtCostLimit()`-Aufruf (`:742`), und der Hauptaufruf (`:804`) läuft trotz überschrittener Kostengrenze los.
+3. **`calls > 0` in `folder_digest` und ungeprüfte Batches in `refreshCompacted`:** `app/src/main/noteAgent/folderDigest.ts:301` fragt `overCostLimit` erst ab `calls > 0`. Hat der Hauptaufruf (oder ein vorangegangener `folder_digest`-Aufruf derselben Runde) die Kostengrenze bereits überschritten, läuft das erste Paket jedes `folder_digest`-Aufrufs dennoch bezahlt durch (`app/src/main/noteAgent/folderDigest.test.ts:126` prüft genau das weg). Ebenso führt `refreshCompacted` (`app/src/main/noteAgent/loop.ts:600`, `app/src/main/noteAgent/compaction.ts:310-355`) alle Pakete einer Fortsetzung ohne Kostenprüfung zwischen den Batches aus.
+
+Vorschlag: In `compactIfTight` vor `compactReadResults` gegen `ctx.overCostLimit` prüfen; nach `await compactIfTight(false)` in `loop.ts:741` unabhängig vom Rückgabewert `stopAtCostLimit()` aufrufen (sobald `callUsages.length` gewachsen ist); in `folderDigest.ts:301` das `calls > 0 &&` streichen und `overCostLimit` auch an `refreshCompacted` durchreichen.
+
+### F27 — Petrol-Chat-Webschleife (`timeoutMs: 120_000`) kollidiert mit `STREAM_IDLE_LIMIT_MS = 120_000`; `warnedNoUsage` schweigt bei fehlendem Katalogpreis (zu F21)
+Schwere: mittel
+Stelle: app/src/main/index.ts:6032
+Status: [OFFEN]
+Die Begründung der Abweichung zu F21 („Beide rufen dieselbe Funktion; die Tests in `chatClient.toolStream.test.ts` decken den Weg ab, nicht die Aufrufer“) deckt genau eine Aufrufer-Konfiguration nicht ab:
+1. **Petrol-Chat-Webschleife kann nach Stillstand nie wiederholen:** `app/src/main/index.ts:6032` ruft `chatWithTools` für die Cloud-Webrecherche mit `timeoutMs: 120_000` auf — exakt gleich `STREAM_IDLE_LIMIT_MS = 120_000` (`app/src/main/llm/chatClient.ts:903`). Tritt dort ein Stillstand ein, schlägt `StreamStalledError` nach 120 s (im Rennen mit `AbortSignal.timeout(120_000)`), `chatClient.ts:1175` wartet zuerst noch 1,5 s vergeblich, und `:1186-1187` errechnet `retryMs <= -1_500 < 30_000` (`STREAM_RETRY_MIN_REMAINING_MS`, `:1075`): eine Wiederholung ist rechnerisch ausgeschlossen. `app/src/main/llm/chatClient.toolStream.test.ts` prüft Stillstand und Abriss-Retry nur mit `timeoutMs: 600_000` und `1_200_000` (`:169,185,195,265,320`).
+2. **Stille Kostenblindheit bei LLMBase ohne Katalogpreis:** `app/src/main/noteAgent/loop.ts:809-812` warnt nur bei `!result.usage`. Auf LLMBase (kein `reportedCostUsd`) meldet der Strom zwar `usage`, doch bei ausgefallenem oder lückenhaftem Preiskatalog (einschließlich der 60-s-Pause aus `app/src/main/llm/cloudPricing.ts:158-159`) rechnet `costOfCalls` dennoch `0 USD` (`unpricedCalls > 0`), ohne dass der Nutzer eine Warnung zur blinden Kostengrenze sieht.
+
+Vorschlag: Stillstandsgrenze in `readToolCallStream` optional/auf einen Bruchteil von `timeoutMs` begrenzen (oder für Petrol-Chat gezielt konfigurieren), die Restzeit-Prüfung (`retryMs < STREAM_RETRY_MIN_REMAINING_MS`) bei `!suspended` vor der 1,5-s-Pause ausführen, und `warnedNoUsage` um den Fall `costSoFar.unpricedCalls > 0` erweitern.
+
+### F28 — Fortsetzung nach Cut 1 + Kostengrenze legt abgeschnittenes Assistenten-Fragment ohne Hinweis frei (zu F24)
+Schwere: niedrig
+Stelle: app/src/main/noteAgent/loop.ts:483
+Status: [OFFEN]
+Endet Runde 1 mit einem ersten werkzeuglosen `outputCut` (`app/src/main/noteAgent/loop.ts:879` hängt `user(cutTextMessage)` hinter das abgeschnittene `assistant`-Fragment) und überschreitet dieser Aufruf zugleich `costLimitUsd`, hält Runde 2 in `stopAtCostLimit()` (`:734`) an und speichert `[…, assistant('<abgeschnittenes Bruchstück>'), user(cutTextMessage)]`.
+Bei der Fortsetzung entfernt `while (priorMessages.length > 1 && priorMessages[priorMessages.length - 1].role === 'user') priorMessages.pop()` (`app/src/main/noteAgent/loop.ts:483`) die `cutTextMessage`-Nachricht. Direkt vor `{ role: 'user', content: 'Antwort auf deine letzte Nachricht: …' }` (`:488`) steht dann das unvollständige, dem Nutzer nie angezeigte Assistenten-Fragment ohne Hinweis und ohne `CUT_FRAGMENT_PLACEHOLDER` (anders als beim F16-Fix in `:834-836`).
+
+Vorschlag: Im `stopAtCostLimit()`-Zweig bei `outputCuts > 0` und werkzeuglosem Abbruch das vorangehende abgeschnittene Fragment wie in `loop.ts:836` durch `CUT_FRAGMENT_PLACEHOLDER` ersetzen (oder beim Entfernen einer `cutTextMessage`-Nachricht in `:483` markieren).
+
 ## Claude-Antwort
 
 Runde 1 (08.12.2026). Alle neun Befunde am Code gegengeprüft; keiner abgelehnt. Umgesetzt nach
@@ -614,6 +654,32 @@ Bleibt: der einzelne Aufruf, mit dem die Grenze überschritten wird, läuft durc
 Trägt. Beim Fortsetzen entfallen `user`-Nachrichten am Ende des gespeicherten Verlaufs (interner
 Schubs); die Antwort des Nutzers folgt direkt auf `assistant` oder `tool`.
 
+### Folgerunde zu Runde 4 (08.12.2026) — F25 bis F28, nach Freigabe umgesetzt
+
+### F25 — [ADRESSIERT]
+Trägt; die Korrektur zu F17 hatte das Loch selbst gerissen. Ohne `index` beginnt ein neuer Aufruf nur
+bei ANDERER Kennung als der schon bekannten oder — ganz ohne Kennung — bei einem Namen, nachdem der
+letzte Aufruf schon Argumente hat. Späte Kennung und Name in zwei Stücken bleiben ein Aufruf (Tests).
+Rest: zwei Aufrufe ohne Kennung, ohne `index` und mit leeren Argumenten verschmelzen weiterhin.
+
+### F26 — [ADRESSIERT]
+Trägt in allen drei Punkten; Claudes Abweichung zu F23 Punkt 2 war falsch (das Verdichten mitten in
+der Runde ist selbst ein bezahlter Aufruf). `compactIfTight` fragt vor dem Verdichten nach der Grenze;
+nach `compactIfTight(false)` wird geprüft, sobald Aufrufe dazukamen, auch wenn nichts verdichtet
+wurde; `folder_digest` fragt schon vor dem ersten Paket; `refreshCompacted` lässt an der Grenze die
+alten Kurzfassungen stehen.
+Nur die Ordner-Auswertung hat dafür Tests; die Verdichtungswege sind am Code geprüft, nicht getestet.
+
+### F27 — [ADRESSIERT]
+1. Die Stillstandsgrenze ist höchstens ein Drittel der Zeitgrenze des Aufrufs (Petrol-Websuche:
+   40 s statt 120 s); reicht die Restzeit nicht, kommt die Meldung ohne die 1,5-s-Pause.
+2. Kennt die App für mindestens einen Aufruf keinen Preis, steht das einmal je Lauf im Protokoll.
+   Ohne Test (die Loop-Tests melden die Kosten immer mit).
+
+### F28 — [ADRESSIERT]
+Trägt. Hält der Lauf direkt nach einer werkzeuglos abgeschnittenen Antwort an, wird das Bruchstück
+im gespeicherten Verlauf durch `CUT_FRAGMENT_PLACEHOLDER` ersetzt und nicht mitgezählt (wie F16).
+
 ## Status
 
 - 08.12.2026 — Code am 07.12. gebaut, gemessen, committet und gepusht (Nutzerentscheidung). Prüfung
@@ -631,6 +697,8 @@ Schubs); die Antwort des Nutzers folgt direkt auf `assistant` oder `tool`.
 - 08.12.2026 — F05 umgesetzt (Streaming für Cloud-Werkzeugaufrufe), zwei echte Läufe, typecheck, 5076 Tests, build grün. Nicht committet.
 - 08.12.2026 — Runde 4: agy F17–F24 zu Streaming, Kostengrenze, Stillstandsgrenze. Grenze gehalten. Von Claude an den Ankern gegengeprüft: alle acht tragen (F17 und F21 beschreiben Fälle anderer Anbieter, die in keinem Lauf beobachtet sind; F23 Punkt 5 nur an `ensureCatalog` nachvollzogen). Dem Nutzer vorgelegt, nichts umgesetzt.
 - 08.12.2026 — Nach Freigabe F17–F24 umgesetzt. typecheck, 5097 Tests, build grün. Nicht committet; Folgerunde steht aus. Kontrollläufe mit dem umgebauten Code: OpenRouter 115 s, 5 Aufrufe, 1 Ergebnis; LLMBase 82 s, 8 Aufrufe, 1 Ergebnis — kein Aufruf als unvollständig gewertet, keine Wiederholung, Verbrauch vollständig.
+- 08.12.2026 — Folgerunde zu Runde 4: agy F25–F28. Grenze gehalten. Von Claude gegengeprüft: alle vier tragen; F26 Punkt 1 widerlegt Claudes Abweichung zu F23 Punkt 2 (das Verdichten mitten in der Runde ist selbst bezahlt). Dem Nutzer vorgelegt, nichts umgesetzt.
+- 08.12.2026 — Nach Freigabe F25–F28 umgesetzt. typecheck, 5101 Tests, build grün. Nicht committet. Kontrollläufe: OpenRouter 82 s, 4 Aufrufe, 1 Ergebnis; LLMBase 75 s, 13 Aufrufe, 2 Ergebnisse — keine Wiederholung, Verbrauch vollständig.
 
 ## F05 umgesetzt — Cloud-Werkzeugaufrufe kommen gestreamt (08.12.2026)
 
