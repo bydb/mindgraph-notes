@@ -25,7 +25,7 @@ import { isCloudModel, rememberRemoteOllamaModels } from '../../shared/modelComp
 import { parseOllamaModels } from '../ollamaCapabilities'
 import { assertCloudAllowed, assertLocalOllamaModel } from './localOnlyGuard'
 import { recordLlmRun, trackPendingTelemetry } from './telemetry'
-import { getModelContextLength, getModelImageInput, getModelMaxOutput, getModelPricing } from './cloudPricing'
+import { getModelContextLength, getModelImageInput, getModelMaxOutput, getModelReasoningParam, getModelPricing } from './cloudPricing'
 import { parseCallUsage, parseModelPricing, sumCalls, type CallUsage, type ModelPricing, type RunCost } from '../../shared/llmCost'
 import { friendlyOllamaError, isOllamaToolCallParseError } from '../../shared/ollamaError'
 import { isCloudOutputCut } from '../../shared/contextBudget'
@@ -82,6 +82,8 @@ export interface ChatOptions {
   temperature?: number                     // Backend-übergreifend: temperature
   topP?: number                            // Backend-übergreifend: top_p
   maxTokens?: number                       // Cloud: max_tokens; Ollama: num_predict
+  /** Nur OpenRouter: Denkbudget je Antwort (`reasoning.max_tokens`). Nur setzen, wenn der Katalog die Steuerung ausweist (catalogReasoningParam). */
+  reasoningMaxTokens?: number
   // OpenRouter: nur an Endpunkte routen, die Zero Data Retention zusichern.
   // Bewusst pro Request statt nur als Account-Einstellung, damit ein sensibler Lauf
   // auch mit einem falsch konfigurierten persönlichen Account fail-closed bleibt.
@@ -902,7 +904,9 @@ async function chatWithToolsViaOpenAiCompatible(
       ...cloudRequestPolicy(backend, opts),
       ...(typeof opts.temperature === 'number' ? { temperature: opts.temperature } : {}),
       ...(typeof opts.topP === 'number' ? { top_p: opts.topP } : {}),
-      ...(opts.maxTokens ? { max_tokens: opts.maxTokens } : {})
+      ...(opts.maxTokens ? { max_tokens: opts.maxTokens } : {}),
+      // Denkschritte zählen gegen max_tokens; ohne Budget fraßen sie die Antwort auf (F08).
+      ...(backend === 'openrouter' && opts.reasoningMaxTokens ? { reasoning: { max_tokens: opts.reasoningMaxTokens } } : {})
     }),
   }, { timeoutMs: opts.timeoutMs ?? 180000, userSignal: opts.signal })
   if (!res.ok) {
@@ -1181,6 +1185,17 @@ export async function catalogMaxOutputTokens(opts: ChatOptions): Promise<number 
   if (!model) return null
   const apiKey = (backend === 'llmbase' ? opts.llmbaseApiKey : opts.openrouterApiKey)?.trim()
   return getModelMaxOutput(backend, CLOUD_PROVIDERS[backend].baseUrl, model, apiKey).catch(() => null)
+}
+
+/**
+ * Nimmt das Modell ein Denkbudget an? Nur OpenRouter: dort nennt der Katalog je Modell
+ * `supported_parameters`. LLMBase bietet nur die Stufen „hoch“/„maximal“ — nichts zu bremsen.
+ */
+export async function catalogReasoningParam(opts: ChatOptions): Promise<boolean> {
+  if (opts.backend !== 'openrouter') return false
+  const model = opts.openrouterModel?.trim()
+  if (!model) return false
+  return getModelReasoningParam('openrouter', CLOUD_PROVIDERS.openrouter.baseUrl, model, opts.openrouterApiKey?.trim()).catch(() => false)
 }
 
 /** Nimmt das Cloud-Modell Bilder an (Katalog)? 'unknown' bei lokalen Wegen oder ohne Angabe. */

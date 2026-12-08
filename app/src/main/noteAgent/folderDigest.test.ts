@@ -87,6 +87,11 @@ describe('folder_digest', () => {
     mockChat.mockClear()
     await runFolderDigest(args(), deps(run, { contextWindowTokens: 32_768, chatOptions: { backend: 'openrouter', maxTokens: 1_024, timeoutMs: 1_200_000 } }))
     expect(mockChat.mock.calls[0][2]).toMatchObject({ maxTokens: 1_024, timeoutMs: 600_000 })
+    expect(mockChat.mock.calls[0][2].reasoningMaxTokens).toBeUndefined()
+    // F08: hat der Lauf ein Denkbudget, bekommen Pakete ein kleines.
+    mockChat.mockClear()
+    await runFolderDigest(args(), deps(run, { contextWindowTokens: 32_768, chatOptions: { backend: 'openrouter', maxTokens: 32_000, reasoningMaxTokens: 8_000 } }))
+    expect(mockChat.mock.calls[0][2]).toMatchObject({ maxTokens: 2048, reasoningMaxTokens: 1_024 })
   })
 
   it('lässt lokale Pakete bei der Zeitgrenze des Laufs', async () => {

@@ -26,6 +26,8 @@ interface CacheEntry {
   // Größte Ausgabe je Antwort laut Katalog: `top_provider.max_completion_tokens`, bei OpenRouter
   // und bei LLMBase (dort zusätzlich `max_output_length`; am Livekatalog geprüft, 07.12.2026).
   maxOutputByModel: Map<string, number>
+  /** Modelle, die laut Katalog den Parameter `reasoning` annehmen (`supported_parameters`). */
+  reasoningParamModels: Set<string>
 }
 
 const cache = new Map<CloudChatBackend, CacheEntry>()
@@ -51,6 +53,7 @@ async function refresh(backend: CloudChatBackend, baseUrl: string, apiKey: strin
   const contextByModel = new Map<string, number>()
   const imageInputByModel = new Map<string, boolean>()
   const maxOutputByModel = new Map<string, number>()
+  const reasoningParamModels = new Set<string>()
   for (const m of json.data ?? []) {
     if (!m.id) continue
     const pricing = parseModelPricing(m.pricing)
@@ -65,8 +68,10 @@ async function refresh(backend: CloudChatBackend, baseUrl: string, apiKey: strin
     const maxOut = [m.top_provider?.max_completion_tokens, m.max_output_length]
       .find((v): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0)
     if (maxOut !== undefined) maxOutputByModel.set(m.id, maxOut)
+    const params = (m as { supported_parameters?: unknown }).supported_parameters
+    if (Array.isArray(params) && params.includes('reasoning')) reasoningParamModels.add(m.id)
   }
-  cache.set(backend, { fetchedAt: Date.now(), byModel, contextByModel, imageInputByModel, maxOutputByModel })
+  cache.set(backend, { fetchedAt: Date.now(), byModel, contextByModel, imageInputByModel, maxOutputByModel, reasoningParamModels })
 }
 
 /**
@@ -110,6 +115,20 @@ export async function getModelMaxOutput(
 ): Promise<number | null> {
   await ensureCatalog(backend, baseUrl, apiKey)
   return cache.get(backend)?.maxOutputByModel.get(model) ?? null
+}
+
+/**
+ * Nimmt das Modell laut Katalog den Parameter `reasoning` an (Denkbudget)? false auch, wenn der
+ * Katalog nicht erreichbar ist — ohne Beleg schickt die App die Steuerung nicht mit.
+ */
+export async function getModelReasoningParam(
+  backend: CloudChatBackend,
+  baseUrl: string,
+  model: string,
+  apiKey?: string
+): Promise<boolean> {
+  await ensureCatalog(backend, baseUrl, apiKey)
+  return cache.get(backend)?.reasoningParamModels.has(model) ?? false
 }
 
 /**

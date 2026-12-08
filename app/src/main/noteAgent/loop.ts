@@ -10,13 +10,13 @@ import { asksForMindmap } from '../../shared/mindmapIntent'
 import { describeShellGuardrails } from '../../shared/shellGuardrails'
 import { computerVerbLabel, COMPUTER_TOOL_BY_VERB } from '../../shared/computerControl'
 import { chatWithTools, type ChatMessage, type ChatOptions } from '../llm/chatClient'
-import { catalogContextLength, catalogMaxOutputTokens, costOfCalls, warmPricingCache, isCloudChatBackend } from '../llm/chatClient'
+import { catalogContextLength, catalogMaxOutputTokens, catalogReasoningParam, costOfCalls, warmPricingCache, isCloudChatBackend } from '../llm/chatClient'
 import type { CallUsage, RunCost } from '../../shared/llmCost'
 import { endsWithQuestion } from '../../shared/agentClosingQuestion'
 import { looksTruncated, contextTruncationMessage, AGENT_NUM_CTX, AGENT_NUM_CTX_WEB } from '../../shared/contextGuard'
 import {
   addToBudget, createContextBudget, estimateTokens, hasRoomForNextCall, isReadLocked, maxToolResultTokens,
-  recordServerPromptTokens, remainingForInput, resolveContextWindow, upgradeContextWindow, usedTokens, snapshotBudget, creditCompaction, chooseCloudOutputCap, budgetOutputReserve, outputCapForCall, TOOL_RESULT_SHARE, type ContextSnapshot
+  recordServerPromptTokens, remainingForInput, resolveContextWindow, upgradeContextWindow, usedTokens, snapshotBudget, creditCompaction, chooseCloudOutputCap, budgetOutputReserve, outputCapForCall, reasoningBudgetForCall, TOOL_RESULT_SHARE, type ContextSnapshot
 } from '../../shared/contextBudget'
 import { compactReadResults, refreshCompacted, COMPACTED_PREFIX } from './compaction'
 import { getContextAttachmentInfos, getShellAttachmentPaths, listAllFolderFiles } from './contextFiles'
@@ -509,9 +509,10 @@ export async function runNoteAgentLoop(params: NoteAgentLoopParams): Promise<Not
   // Die Ausgabegrenze kommt aus demselben Abruf und wird mit nachgezogen (agy F03) — zuerst
   // gesetzt, damit applyLateCatalog nie ein Fenster ohne den zugehörigen Wert sieht.
   let lateMaxOutput: number | null = null
+  let lateReasoning = false
   if (contextWindow.source === 'assumed') {
     void catalogContextLength(chatOptions).then(async v => {
-      if (v !== null) lateMaxOutput = await catalogMaxOutputTokens(chatOptions)
+      if (v !== null) { lateMaxOutput = await catalogMaxOutputTokens(chatOptions); lateReasoning = await catalogReasoningParam(chatOptions) }
       lateCatalog = v
     }).catch(() => undefined)
   }
@@ -533,6 +534,12 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
   if (isCloudChatBackend(chatOptions.backend) && chatOptions.maxTokens && catalogTokens !== null) {
     chatOptions.maxTokens = chooseCloudOutputCap(await catalogMaxOutputTokens(chatOptions), contextWindow, chatOptions.maxTokens)
   }
+  // Denkbudget nur, wenn der Katalog die Steuerung für dieses Modell ausweist (F08).
+  let reasoningCapable = catalogTokens !== null && await catalogReasoningParam(chatOptions)
+  const setRunReasoning = (): void => {
+    chatOptions.reasoningMaxTokens = reasoningCapable ? reasoningBudgetForCall(chatOptions.maxTokens) : undefined
+  }
+  setRunReasoning()
   ctx.contextWindowTokens = contextWindow.tokens
   const budget = createContextBudget(contextWindow.tokens, budgetOutputReserve(chatOptions.maxTokens))
   const priorTokens = params.continuation?.priorTokens
@@ -549,7 +556,7 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
   ctx.chatOptions = chatOptions
   // Die geltende Ausgabegrenze gehört ins Laufprotokoll: sie bestimmt Kosten und Dauer (agy F08).
   const cloudCapNote = (): string => isCloudChatBackend(chatOptions.backend) && chatOptions.maxTokens
-    ? `, Antwort bis ${chatOptions.maxTokens.toLocaleString('de-DE')} Token`
+    ? `, Antwort bis ${chatOptions.maxTokens.toLocaleString('de-DE')} Token${chatOptions.reasoningMaxTokens ? `, davon Denkschritte bis ${chatOptions.reasoningMaxTokens.toLocaleString('de-DE')}` : ''}`
     : ''
   if (contextWindow.source === 'catalog') {
     onStep(nextSeq(run), 'kontext', `Kontextgröße laut Anbieterkatalog — gerechnet mit ${contextWindow.tokens.toLocaleString('de-DE')} Token${cloudCapNote()}`)
@@ -672,6 +679,8 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
       chatOptions.maxTokens = chooseCloudOutputCap(lateMaxOutput, upgraded ?? contextWindow, chatOptions.maxTokens)
       // Reserve NACH der Grenze nachführen, wie beim Start (agy F11).
       budget.outputReserve = Math.min(budgetOutputReserve(chatOptions.maxTokens), Math.floor(budget.window / 2))
+      reasoningCapable = lateReasoning
+      setRunReasoning()
     }
     if (!upgraded) return
     contextWindow = upgraded
@@ -735,7 +744,7 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
     const callCap = isCloudChatBackend(chatOptions.backend) && chatOptions.maxTokens
       ? outputCapForCall(budget, chatOptions.maxTokens)
       : undefined
-    const result = await chatWithTools(messages, writeOnly && !hasResult() ? resultTools : tools, { ...chatOptions, ...(callCap ? { maxTokens: callCap } : {}), telemetryModule: 'note-agent', telemetryRunId: run.runId })
+    const result = await chatWithTools(messages, writeOnly && !hasResult() ? resultTools : tools, { ...chatOptions, ...(callCap ? { maxTokens: callCap, reasoningMaxTokens: reasoningCapable ? reasoningBudgetForCall(callCap) : undefined } : {}), telemetryModule: 'note-agent', telemetryRunId: run.runId })
     callUsages.push(result.usage ?? null)
     if (run.abort.signal.aborted) throw new Error('Abgebrochen')
 

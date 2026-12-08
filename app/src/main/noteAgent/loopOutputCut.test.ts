@@ -16,11 +16,12 @@ vi.mock('../llm/chatClient', async (orig) => {
     // geben Werte vor; das Vorwärmen des Preiskatalogs ist stillgelegt.
     catalogContextLength: vi.fn(async () => null),
     catalogMaxOutputTokens: vi.fn(async () => null),
+    catalogReasoningParam: vi.fn(async () => false),
     warmPricingCache: vi.fn()
   }
 })
 
-import { chatWithTools, catalogContextLength, catalogMaxOutputTokens, type ChatMessage } from '../llm/chatClient'
+import { chatWithTools, catalogContextLength, catalogMaxOutputTokens, catalogReasoningParam, type ChatMessage } from '../llm/chatClient'
 import { runNoteAgentLoop } from './loop'
 import type { AgentRun } from './runRegistry'
 import { cutToolCallMessage } from './outputCut'
@@ -32,6 +33,8 @@ let snapshots: ChatMessage[][] = []
 let sentMaxTokens: Array<number | undefined> = []
 const mockCatalogWindow = catalogContextLength as unknown as ReturnType<typeof vi.fn>
 const mockCatalogMaxOut = catalogMaxOutputTokens as unknown as ReturnType<typeof vi.fn>
+const mockCatalogReasoning = catalogReasoningParam as unknown as ReturnType<typeof vi.fn>
+let sentReasoning: Array<number | undefined> = []
 
 function makeRun(): AgentRun {
   return {
@@ -47,9 +50,10 @@ function makeRun(): AgentRun {
 type Reply = { text?: string; toolCalls?: Array<{ id: string; name: string; arguments: Record<string, unknown> }>; outputCut?: boolean }
 function replies(...list: Reply[]): void {
   for (const r of list) {
-    mockChat.mockImplementationOnce(async (messages: ChatMessage[], _tools: unknown, opts?: { maxTokens?: number }) => {
+    mockChat.mockImplementationOnce(async (messages: ChatMessage[], _tools: unknown, opts?: { maxTokens?: number; reasoningMaxTokens?: number }) => {
       snapshots.push(messages.map(m => ({ ...m })))
       sentMaxTokens.push(opts?.maxTokens)
+      sentReasoning.push(opts?.reasoningMaxTokens)
       const toolCalls = r.toolCalls ?? []
       return {
         text: r.text ?? '', toolCalls, backend: 'ollama', outputCut: r.outputCut,
@@ -68,6 +72,8 @@ beforeEach(async () => {
   // Auch unverbrauchte Einmal-Vorgaben eines abgebrochenen Tests verwerfen (agy F15).
   mockCatalogWindow.mockReset().mockResolvedValue(null)
   mockCatalogMaxOut.mockReset().mockResolvedValue(null)
+  mockCatalogReasoning.mockReset().mockResolvedValue(false)
+  sentReasoning = []
   snapshots = []
   sentMaxTokens = []
   vault = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'mindgraph-loop-cut-')))
@@ -372,5 +378,35 @@ describe('Ausgabegrenze aus dem Katalog im Loop', () => {
     expect(sentMaxTokens[0]).toBe(32_000)
     expect(sentMaxTokens[1]).toBeLessThanOrEqual(128_000 - 110_000)
     expect(sentMaxTokens[1]).toBeGreaterThanOrEqual(8_192)
+  })
+
+  // F08: Denkbudget nur mit Katalogkennzeichen, ein Viertel der Antwortgrenze, im Protokoll sichtbar.
+  it('schickt ein Denkbudget mit, wenn der Katalog die Steuerung ausweist', async () => {
+    mockCatalogWindow.mockResolvedValueOnce(1_048_576)
+    mockCatalogMaxOut.mockResolvedValueOnce(943_718)
+    mockCatalogReasoning.mockResolvedValueOnce(true)
+    replies({ text: 'Fertig.' })
+    await cloudLoop(makeRun())
+    expect(sentMaxTokens).toEqual([32_000])
+    expect(sentReasoning).toEqual([8_000])
+    expect(steps.some(s => s.includes('davon Denkschritte bis 8.000'))).toBe(true)
+  })
+
+  it('schickt kein Denkbudget ohne Katalogkennzeichen', async () => {
+    mockCatalogWindow.mockResolvedValueOnce(1_048_576)
+    mockCatalogMaxOut.mockResolvedValueOnce(943_718)
+    replies({ text: 'Fertig.' })
+    await cloudLoop(makeRun())
+    expect(sentReasoning).toEqual([undefined])
+    expect(steps.some(s => s.includes('Denkschritte'))).toBe(false)
+  })
+
+  it('zieht das Denkbudget mit dem späten Katalog nach', async () => {
+    mockCatalogWindow.mockResolvedValueOnce(null).mockResolvedValueOnce(1_048_576)
+    mockCatalogMaxOut.mockResolvedValueOnce(943_718)
+    mockCatalogReasoning.mockResolvedValueOnce(true)
+    replies({ toolCalls: [{ id: 'tc1', name: 'list_target_folder', arguments: {} }] }, { text: 'Fertig.' })
+    await cloudLoop(makeRun())
+    expect(sentReasoning).toEqual([undefined, 8_000])
   })
 })

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  chooseCloudOutputCap, CLOUD_OUTPUT_CAP_MAX, budgetOutputReserve, outputCapForCall, isCloudOutputCut,
+  chooseCloudOutputCap, CLOUD_OUTPUT_CAP_MAX, budgetOutputReserve, outputCapForCall, isCloudOutputCut, reasoningBudgetForCall,
   addToBudget, createContextBudget, estimateTokens, hasRoomForNextCall, isReadLocked, linesFittingTokens,
   maxToolResultTokens, recordServerPromptTokens, remainingForInput, resolveContextWindow, upgradeContextWindow, usedTokens,
   ASSUMED_CONTEXT_WINDOW, CATALOG_WINDOW_MAX, contextGauge, snapshotBudget
@@ -298,5 +298,20 @@ describe('isCloudOutputCut (Abbruch auch ohne Meldung des Anbieters erkennen)', 
     expect(isCloudOutputCut('stop', 50_000, undefined)).toBe(false)
     expect(isCloudOutputCut('stop', undefined, 8_192)).toBe(false)
     expect(isCloudOutputCut(undefined, '8192', 8_192)).toBe(false)
+  })
+})
+
+// F08: ohne Budget verbrauchten die Denkschritte bis zu 31 984 von 32 000 Token.
+describe('reasoningBudgetForCall (Denkbudget je Antwort)', () => {
+  it('ist ein Viertel der Antwortgrenze und bleibt damit immer darunter', () => {
+    expect(reasoningBudgetForCall(32_000)).toBe(8_000)
+    expect(reasoningBudgetForCall(8_192)).toBe(2_048)
+    expect(reasoningBudgetForCall(9_367)).toBe(2_341)
+  })
+
+  it('schickt nichts, wenn das Budget unter dem Mindestwert läge oder keine Grenze gilt', () => {
+    expect(reasoningBudgetForCall(4_096)).toBe(1_024)
+    expect(reasoningBudgetForCall(4_095)).toBeUndefined()
+    expect(reasoningBudgetForCall(undefined)).toBeUndefined()
   })
 })

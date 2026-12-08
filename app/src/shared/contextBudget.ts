@@ -100,6 +100,23 @@ export function outputCapForCall(budget: ContextBudget, runCap: number): number 
 }
 
 /**
+ * Denkbudget zu einer Antwortgrenze: ein Viertel. Denkschritte zählen gegen `max_tokens`; ohne
+ * Budget verbrauchte deepseek-v4.1-flash beim Schreiben 11 268 bis 31 984 von 32 000 Token und
+ * stieß in 2 von 3 Läufen an die Grenze. Mit 8 000 Budget: 2 335 bis 6 997 Denk-Token, kein
+ * Abbruch in 3 Läufen, 83–111 s statt 147–451 s (08.12.2026; die Stufe „low“ bremste schwächer).
+ * Ein Modell, kleine Stichprobe, Inhalt nicht bewertet; gemini-4-neon nicht gemessen.
+ * Unter MIN_REASONING_BUDGET wird nichts geschickt (Anbieter verlangen teils mindestens 1 024).
+ */
+export const MIN_REASONING_BUDGET = 1_024
+export function reasoningBudgetForCall(callCap: number | undefined): number | undefined {
+  if (!callCap) return undefined
+  const budget = Math.floor(callCap / 4)
+  return budget >= MIN_REASONING_BUDGET ? budget : undefined
+}
+/** Denkbudget für Hilfsaufrufe (Verdichten, Ordner-Auszug): Kurzfassungen brauchen kaum Denkschritte. */
+export const CLOUD_SIDE_CALL_REASONING_TOKENS = 1_024
+
+/**
  * Wurde eine Cloud-Antwort an der Ausgabegrenze abgeschnitten? Nicht nur nach `finish_reason`:
  * Anbieter melden einen an der Grenze abgebrochenen Werkzeugaufruf teils als normales Ende.
  * Der Aufruf lief dann mit unvollständigen Angaben („Parameter "body_html" fehlt“), zählte nicht

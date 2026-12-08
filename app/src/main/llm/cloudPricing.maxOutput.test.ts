@@ -3,12 +3,12 @@
 // `top_provider.max_completion_tokens`, LLMBase zusätzlich `max_output_length`.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { clearPricingCache, getModelContextLength, getModelMaxOutput } from './cloudPricing'
+import { clearPricingCache, getModelContextLength, getModelMaxOutput, getModelReasoningParam } from './cloudPricing'
 
 const catalog = {
   data: [
-    { id: 'a/haupt', context_length: 1_048_576, top_provider: { max_completion_tokens: 943_718 }, max_output_length: 384_000 },
-    { id: 'a/nur-laenge', context_length: 200_000, max_output_length: 64_000 },
+    { id: 'a/haupt', supported_parameters: ['max_tokens', 'reasoning', 'tools'], context_length: 1_048_576, top_provider: { max_completion_tokens: 943_718 }, max_output_length: 384_000 },
+    { id: 'a/nur-laenge', supported_parameters: ['max_tokens', 'reasoning_effort'], context_length: 200_000, max_output_length: 64_000 },
     { id: 'a/ohne-angabe', context_length: 200_000, top_provider: { max_completion_tokens: null } },
     { id: 'a/unsinn', context_length: 200_000, top_provider: { max_completion_tokens: -5 } },
     // agy F12: `??` fiele bei 0, negativ oder String nicht auf das zweite Feld zurück.
@@ -52,5 +52,20 @@ describe('getModelMaxOutput', () => {
   it('bleibt null, wenn der Katalog nicht erreichbar ist', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('offline') }))
     await expect(getModelMaxOutput('openrouter', 'https://x/v1', 'a/haupt')).resolves.toBeNull()
+  })
+})
+
+// F08: Das Denkbudget geht nur an Modelle, die den Parameter laut Katalog annehmen.
+describe('getModelReasoningParam', () => {
+  it('liest das Kennzeichen aus supported_parameters — reasoning_effort allein zählt nicht', async () => {
+    await expect(getModelReasoningParam('openrouter', 'https://x/v1', 'a/haupt')).resolves.toBe(true)
+    await expect(getModelReasoningParam('openrouter', 'https://x/v1', 'a/nur-laenge')).resolves.toBe(false)
+    await expect(getModelReasoningParam('openrouter', 'https://x/v1', 'a/ohne-angabe')).resolves.toBe(false)
+    await expect(getModelReasoningParam('openrouter', 'https://x/v1', 'a/fehlt')).resolves.toBe(false)
+  })
+
+  it('bleibt false, wenn der Katalog nicht erreichbar ist', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('offline') }))
+    await expect(getModelReasoningParam('openrouter', 'https://x/v1', 'a/haupt')).resolves.toBe(false)
   })
 })

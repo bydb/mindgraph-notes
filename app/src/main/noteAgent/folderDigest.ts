@@ -12,7 +12,7 @@ import { chatWithTools, isCloudChatBackend, type ChatMessage, type ChatOptions }
 import type { CallUsage } from '../../shared/llmCost'
 import type { AgentRoute } from '../../shared/agentRoute'
 import { looksTruncated } from '../../shared/contextGuard'
-import { estimateTokens, resolveContextWindow, MIN_OUTPUT_RESERVE, CLOUD_SIDE_CALL_TIMEOUT_MS } from '../../shared/contextBudget'
+import { estimateTokens, resolveContextWindow, MIN_OUTPUT_RESERVE, CLOUD_SIDE_CALL_TIMEOUT_MS, CLOUD_SIDE_CALL_REASONING_TOKENS } from '../../shared/contextBudget'
 import {
   buildPackages, chunkByTokens, dateOfFile, formatCoverage, groupOf, inDateRange, refsInFindings, validateFindings,
   DIGEST_GROUP_BY, NO_DATE_GROUP, NO_FINDINGS,
@@ -267,6 +267,8 @@ export async function runFolderDigest(args: FolderDigestArgs, deps: FolderDigest
     maxTokens: Math.min(chatOptions.maxTokens ?? DIGEST_OUTPUT_TOKENS, DIGEST_OUTPUT_TOKENS),
     // Cloud: ein Paket mit 2 048 Ausgabe-Token braucht keine 20 Minuten (agy F04).
     ...(isCloudChatBackend(chatOptions.backend) ? { timeoutMs: Math.min(chatOptions.timeoutMs ?? CLOUD_SIDE_CALL_TIMEOUT_MS, CLOUD_SIDE_CALL_TIMEOUT_MS) } : {}),
+    // Der Lauf hat ein Denkbudget (Katalog weist die Steuerung aus): Pakete brauchen nur wenig (F08).
+    ...(chatOptions.reasoningMaxTokens ? { reasoningMaxTokens: CLOUD_SIDE_CALL_REASONING_TOKENS } : {}),
     ollamaNumPredict: DIGEST_OUTPUT_TOKENS,
     // Auszugsaufgabe, kein Nachdenken nötig — sonst frisst das Denken die Ausgabegrenze.
     ollamaThink: false

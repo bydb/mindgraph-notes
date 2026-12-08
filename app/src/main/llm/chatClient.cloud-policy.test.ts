@@ -60,6 +60,24 @@ describe('Cloud-Policy des Notiz-Agent-Wire', () => {
     const body = JSON.parse((netFetch.mock.calls[0][1] as RequestInit).body as string)
     expect(body.provider).toBeUndefined()
   })
+
+  // F08: Denkschritte zählen gegen max_tokens; das Budget geht nur an OpenRouter.
+  it('schickt das Denkbudget an OpenRouter, nie an LLMBase, und nichts ohne Vorgabe', async () => {
+    const reply = () => jsonResponse({ choices: [{ message: { content: 'fertig' } }] })
+    const bodyOf = (i: number) => JSON.parse((netFetch.mock.calls[i][1] as RequestInit).body as string)
+    netFetch.mockImplementation(async () => reply())
+    const base = { telemetryModule: 'chat' as const, maxTokens: 32_000 }
+
+    await chatWithTools([{ role: 'user', content: 'x' }], [], { ...base, backend: 'openrouter', openrouterApiKey: 'k', openrouterModel: 'v/m', reasoningMaxTokens: 8_000 })
+    expect(bodyOf(0).reasoning).toEqual({ max_tokens: 8_000 })
+    expect(bodyOf(0).max_tokens).toBe(32_000)
+
+    await chatWithTools([{ role: 'user', content: 'x' }], [], { ...base, backend: 'openrouter', openrouterApiKey: 'k', openrouterModel: 'v/m' })
+    expect(bodyOf(1).reasoning).toBeUndefined()
+
+    await chatWithTools([{ role: 'user', content: 'x' }], [], { ...base, backend: 'llmbase', llmbaseApiKey: 'k', llmbaseModel: 'v/m', reasoningMaxTokens: 8_000 })
+    expect(bodyOf(2).reasoning).toBeUndefined()
+  })
 })
 
 describe('lokale Auto-Auswahl', () => {
