@@ -486,6 +486,17 @@ describe('Kostengrenze je Cloud-Lauf', () => {
     expect(sent.filter(m => m.role === 'user').at(-1)!.content).toContain('mach weiter')
   })
 
+  // agy F28: Halt direkt nach einer abgeschnittenen Antwort — das Bruchstück darf nicht nackt im Verlauf bleiben.
+  it('ersetzt beim Halt nach einer abgeschnittenen Antwort das Bruchstück im gespeicherten Verlauf', async () => {
+    const run = makeRun()
+    replies(paid(2.5, { text: 'halber Text ohne Ende', outputCut: true }))
+    const res = await costLoop(run, 2)
+    expect(res.stoppedAtCostLimit).toBe(true)
+    const transcript = (run as unknown as { transcript: ChatMessage[] }).transcript
+    expect(transcript.some(m => (m.content ?? '').includes('halber Text ohne Ende'))).toBe(false)
+    expect(transcript.filter(m => m.role === 'assistant').at(-1)!.content).toContain('an der Ausgabegrenze abgebrochen')
+  })
+
   it('warnt einmal, wenn der Anbieter keinen Verbrauch meldet (agy F21)', async () => {
     replies({ toolCalls: [toolCall('a')] }, { toolCalls: [toolCall('b')] }, { text: 'Fertig.' })
     await costLoop(makeRun(), 2)

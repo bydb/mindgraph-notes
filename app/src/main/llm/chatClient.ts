@@ -903,7 +903,7 @@ function openrouterMessageToWire(m: ChatMessage): Record<string, unknown> {
 export const STREAM_IDLE_LIMIT_MS = 120_000
 
 export class StreamStalledError extends Error {
-  constructor(limitMs: number) {
+  constructor(readonly limitMs: number) {
     super(`Antwortstrom steht: seit ${Math.round(limitMs / 1000)} s kam kein Byte mehr`)
     this.name = 'StreamStalledError'
   }
@@ -1017,7 +1017,10 @@ export async function readToolCallStream(
         index = tc.index
       } else {
         const last = calls[calls.length - 1]
-        const startsNew = !last || (tc.id ? tc.id !== last.id : !!tc.function?.name && !!last.name)
+        // Eine Kennung, die erst im zweiten Stück kommt, und ein Name in zwei Stücken gehören zum
+        // SELBEN Aufruf (agy F25): neu ist er nur bei ANDERER Kennung als der schon bekannten, oder —
+        // ganz ohne Kennung — bei einem Namen, nachdem der letzte Aufruf schon Argumente hat.
+        const startsNew = !last || (tc.id ? !!last.id && tc.id !== last.id : !!tc.function?.name && !!last.name && !!last.args)
         index = startsNew ? calls.length : calls.length - 1
       }
       const slot = (calls[index] ??= { name: '', args: '' })
@@ -1094,6 +1097,9 @@ async function chatWithToolsViaOpenAiCompatible(
   const streaming = isCloudChatBackend(backend)
   const totalMs = opts.timeoutMs ?? 180000
   const startedAt = Date.now()
+  // Die Stillstandsgrenze muss unter der Zeitgrenze des Aufrufs liegen, sonst bleibt für die
+  // Wiederholung nie Zeit: die Petrol-Websuche ruft mit 120 s auf, genau der Stillstandsgrenze (agy F27).
+  const idleLimitMs = Math.min(STREAM_IDLE_LIMIT_MS, Math.floor(totalMs / 3))
   const usageOptionKey = `${backend}:${target.model}`
   const post = (timeoutMs: number, withUsageOption: boolean): Promise<Response> =>
     chatFetch(target.endpoint, {
@@ -1137,7 +1143,7 @@ async function chatWithToolsViaOpenAiCompatible(
   // Ein Anbieter, der `stream` übergeht, antwortet mit gewöhnlichem JSON — auch das wird gelesen.
   const attempt = async (timeoutMs: number): Promise<ToolChatBody> => {
     const r = await send(timeoutMs)
-    return streaming && isEventStream(r) ? readToolCallStream(r, opts.onStreamProgress) : await r.json() as ToolChatBody
+    return streaming && isEventStream(r) ? readToolCallStream(r, opts.onStreamProgress, idleLimitMs) : await r.json() as ToolChatBody
   }
 
   let json: ToolChatBody
@@ -1152,7 +1158,7 @@ async function chatWithToolsViaOpenAiCompatible(
     const failure = (x: unknown, retried: boolean): Error => {
       const again = retried ? ' — auch der Wiederholungsversuch schlug fehl' : ''
       if (x instanceof StreamStalledError) {
-        return new Error(`Der Anbieter hat ${Math.round(STREAM_IDLE_LIMIT_MS / 1000)} Sekunden lang keine Daten mehr gesendet${again}. Später erneut versuchen oder ein anderes Modell wählen.`)
+        return new Error(`Der Anbieter hat ${Math.round(x.limitMs / 1000)} Sekunden lang keine Daten mehr gesendet${again}. Später erneut versuchen oder ein anderes Modell wählen.`)
       }
       if (x instanceof StreamIncompleteError) {
         return new Error(`Die Antwort des Anbieters endete vorzeitig und ist unvollständig${again}. Später erneut versuchen oder ein anderes Modell wählen.`)
@@ -1171,6 +1177,9 @@ async function chatWithToolsViaOpenAiCompatible(
         throw e
       }
       console.log(`[LLM] Cloud-Aufruf nach ${Math.round((Date.now() - startedAt) / 1000)} s abgerissen: ${errorChainText(e)}`)
+      const suspended = /ERR_NETWORK_IO_SUSPENDED/i.test(errorChainText(e))
+      // Reicht die Restzeit ohnehin nicht, gleich melden statt erst die Pause abzuwarten (agy F27).
+      if (!suspended && totalMs - (Date.now() - startedAt) - CHAT_RETRY_DELAY_MS < STREAM_RETRY_MIN_REMAINING_MS) throw failure(e, false)
       // Abbrechbare Pause — „Abbrechen“ wartet nicht die 1,5 s ab (agy F20).
       await new Promise<void>(resolve => {
         const timer = setTimeout(done, CHAT_RETRY_DELAY_MS)
@@ -1182,7 +1191,6 @@ async function chatWithToolsViaOpenAiCompatible(
       // Zeitgrenze bleibt. Ausnahme Ruhezustand: dort ist die verstrichene Zeit keine Arbeitszeit —
       // die Restzeit wäre nach dem Aufwachen längst negativ, und genau für diesen Fall gibt es
       // die Wiederholung. Sie bekommt deshalb ein frisches Fenster.
-      const suspended = /ERR_NETWORK_IO_SUSPENDED/i.test(errorChainText(e))
       const retryMs = suspended ? totalMs : totalMs - (Date.now() - startedAt)
       if (!suspended && retryMs < STREAM_RETRY_MIN_REMAINING_MS) throw failure(e, false)
       console.log('[LLM] Netzverbindung war unterbrochen — Anfrage wird einmal wiederholt')

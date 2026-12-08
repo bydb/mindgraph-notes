@@ -220,6 +220,8 @@ interface DigestParams {
   window: number
   runId: string
   recordUsage: (usage: CallUsage | null) => void
+  /** Kostengrenze des Laufs erreicht? Dann kein weiterer bezahlter Hilfsaufruf (agy F26). */
+  overCostLimit?: () => Promise<boolean>
 }
 
 /**
@@ -323,7 +325,8 @@ export async function refreshCompacted(params: DigestParams & {
   let batchTokens = 0
   const flush = async (): Promise<void> => {
     if (batch.length === 0) return
-    const sections = await digestItems(batch, params)
+    // An der Kostengrenze bleiben die alten Kurzfassungen stehen (agy F26).
+    const sections = await params.overCostLimit?.() ? new Map<string, string>() : await digestItems(batch, params)
     for (const item of batch) {
       const old = messages[item.index].content ?? ''
       const summary = sections.get(item.id)

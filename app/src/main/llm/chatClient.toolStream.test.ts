@@ -135,6 +135,20 @@ describe('readToolCallStream — andere Stückelung als OpenAI (agy F17)', () =>
     expect(body.choices![0].message!.tool_calls!.map(c => c.function?.arguments)).toEqual(['{"p":1}', '{"p":2}'])
   })
 
+  // agy F25: beides ist EIN Aufruf.
+  it('hält eine spät gelieferte Kennung und einen Namen in zwei Stücken beim selben Aufruf', async () => {
+    const late = await readToolCallStream(sse(
+      delta({ tool_calls: [{ function: { name: 'write_note', arguments: '{"t":' } }] }) +
+      delta({ tool_calls: [{ id: 'call_1', function: { arguments: '"A"}' } }] }, 'tool_calls')
+    ))
+    expect(late.choices![0].message!.tool_calls!.map(c => [c.id, c.function?.name, c.function?.arguments])).toEqual([['call_1', 'write_note', '{"t":"A"}']])
+    const split = await readToolCallStream(sse(
+      delta({ tool_calls: [{ id: 'call_1', function: { name: 'write' } }] }) +
+      delta({ tool_calls: [{ function: { name: '_note', arguments: '{}' } }] }, 'tool_calls')
+    ))
+    expect(split.choices![0].message!.tool_calls!.map(c => [c.function?.name, c.function?.arguments])).toEqual([['write_note', '{}']])
+  })
+
   it('nimmt Argumente als Objekt an und zählt den Fortschritt weiter als Zahl', async () => {
     const seen: number[] = []
     const body = await readToolCallStream(sse(
@@ -196,6 +210,17 @@ describe('eine Wiederholung über Aufbau und Strom (agy F19)', () => {
     const failed = expect(p).rejects.toThrow(/Anbieter hat 120 Sekunden lang keine Daten mehr gesendet — auch der Wiederholungsversuch/)
     await vi.advanceTimersByTimeAsync(2 * STREAM_IDLE_LIMIT_MS + CHAT_RETRY_DELAY_MS + 1000)
     await failed
+  })
+
+  // agy F27: Die Petrol-Websuche ruft mit 120 s auf — genau der Stillstandsgrenze.
+  it('lässt bei kurzer Zeitgrenze des Aufrufs noch Zeit für die Wiederholung nach einem Stillstand', async () => {
+    vi.useFakeTimers()
+    let attempts = 0
+    netFetch.mockImplementation(async () => (++attempts === 1 ? stalling(delta({ content: 'halb' })).res : sse(TOOL_STREAM)))
+    const p = chatWithTools(MSGS, TOOLS, { ...OPTS, timeoutMs: 120_000 })
+    await vi.advanceTimersByTimeAsync(40_000 + CHAT_RETRY_DELAY_MS + 100)
+    await expect(p).resolves.toMatchObject({ toolCalls: [{ name: 'write_note' }] })
+    expect(attempts).toBe(2)
   })
 
   it('bricht die Pause vor der Wiederholung beim Abbrechen sofort ab', async () => {

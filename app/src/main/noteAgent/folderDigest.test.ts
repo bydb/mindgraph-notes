@@ -123,11 +123,20 @@ describe('folder_digest', () => {
     const run = await setup(await journal(['01', '02', '03'], 3))
     mockChat.mockImplementation(answerWithRefs())
     let asked = 0
-    const d = deps(run, { overCostLimit: vi.fn(async () => ++asked >= 1) })
+    const d = deps(run, { overCostLimit: vi.fn(async () => ++asked >= 2) })
     const res = await runFolderDigest(args(), d)
     expect(mockChat).toHaveBeenCalledTimes(1)
     expect(res.content).toContain('Kostengrenze des Laufs erreicht — 2 Pakete nicht ausgewertet')
     expect(res.content).toContain('## 2026-01')
+  })
+
+  // agy F26: Ist die Grenze schon vor der Auswertung erreicht, läuft auch das erste Paket nicht.
+  it('macht keinen einzigen Aufruf, wenn die Kostengrenze schon erreicht ist', async () => {
+    const run = await setup(await journal(['01', '02', '03'], 3))
+    mockChat.mockImplementation(answerWithRefs())
+    const res = await runFolderDigest(args(), deps(run, { overCostLimit: async () => true }))
+    expect(mockChat).not.toHaveBeenCalled()
+    expect(res.content).toContain('Kostengrenze des Laufs erreicht — 3 Pakete nicht ausgewertet')
   })
 
   it('verwirft Befunde mit fremder Fundstelle und zählt sie', async () => {

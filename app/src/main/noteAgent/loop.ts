@@ -600,6 +600,7 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
     const refreshed = await refreshCompacted({
       messages, instruction: run.instruction, chatOptions, window: budget.window, runId: run.runId,
       recordUsage: usage => { refreshUsages.push(usage) },
+      overCostLimit: async () => costLimitReached(await costOfCalls(refreshUsages, chatOptions), params.costLimitUsd),
       reread: async (toolName, args) => {
         const tool = lookupTool(toolName)
         if (!tool || !allowed.has(toolName)) return null
@@ -665,6 +666,12 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
   const stopAtCostLimit = async (): Promise<NoteAgentLoopResult | null> => {
     if (!params.costLimitUsd || callUsages.length === 0) return null
     const costSoFar = await costOfCalls(callUsages, chatOptions)
+    // Aufrufe ohne bekannten Preis (LLMBase meldet keine Kosten; fehlt dann der Katalogpreis,
+    // rechnet die App 0 USD) zählt die Grenze nicht mit — das soll im Lauf stehen (agy F27).
+    if (costSoFar && costSoFar.unpricedCalls > 0 && !warnedNoUsage) {
+      warnedNoUsage = true
+      onStep(nextSeq(run), 'kosten', 'Für mindestens einen Aufruf ist kein Preis bekannt — die Kostengrenze zählt ihn nicht mit')
+    }
     if (!costLimitReached(costSoFar, params.costLimitUsd)) return null
     const spent = knownRunCostUsd(costSoFar)
     onStep(nextSeq(run), 'kosten', `Kostengrenze erreicht — ${spent.toLocaleString('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USD, Lauf hält an`)
@@ -673,11 +680,21 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
     const text = costLimitMessage(spent, params.costLimitUsd, names, { continuable: !run.web })
     // Web-Lauf ohne geschriebenes Ergebnis: wie beim Runden-Limit ein Fehler, kein Abschluss.
     if (run.web && !run.web.wrote) throw failWithHint(text)
-    run.transcript = messages.slice(); run.transcriptTokens = usedTokens(budget)
+    // Hielt der Lauf direkt nach einer abgeschnittenen Antwort an, steht ihr Bruchstück noch im
+    // Verlauf, und der Hinweis dahinter entfällt bei der Fortsetzung (F24). Wie in F16 ersetzen,
+    // damit das Modell den halben Text nicht für seine Antwort hält (agy F28).
+    let ghostTokens = 0
+    if (cutFragment && messages.includes(cutFragment)) {
+      ghostTokens = Math.max(0, estimateTokens(cutFragment.content ?? '') - estimateTokens(CUT_FRAGMENT_PLACEHOLDER))
+      messages[messages.indexOf(cutFragment)] = { role: 'assistant', content: CUT_FRAGMENT_PLACEHOLDER }
+    }
+    run.transcript = messages.slice(); run.transcriptTokens = Math.max(0, usedTokens(budget) - ghostTokens)
     // Ohne Format-Hinweis: der schöbe ein fehlendes Ergebnis auf das Modell, angehalten hat aber die Grenze.
     return { text, hitMaxIterations: false, cost: costSoFar, stoppedAtCostLimit: true }
   }
   let warnedNoUsage = false
+  // Bruchstück der letzten werkzeuglos abgeschnittenen Antwort, solange keine neue Antwort kam.
+  let cutFragment: ChatMessage | null = null
   // Preise jetzt holen, nicht erst beim Bilanzieren: sonst wartet der Nutzer am
   // Ende des Laufs auf eine Netzabfrage, die längst hätte laufen können.
   warmPricingCache(chatOptions)
@@ -688,6 +705,8 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
   const compactIfTight = async (midRound: boolean): Promise<boolean> => {
     if (params.compaction === false || run.web || writeOnly || compactions >= MAX_COMPACTIONS || failedCompactions >= 2) return false
     if (remainingForInput(budget) >= Math.floor(budget.window * TOOL_RESULT_SHARE)) return false
+    // Das Verdichten ist ein bezahlter Aufruf — an der Kostengrenze unterbleibt es (agy F26).
+    if (await ctx.overCostLimit?.()) return false
     const outcome = await compactReadResults({
       messages, instruction: run.instruction, chatOptions, window: budget.window, runId: run.runId,
       recordUsage: usage => { callUsages.push(usage) }, includeUnseen: midRound
@@ -738,7 +757,10 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
     // Erst Platz schaffen, dann prüfen: Ein Folgelauf beginnt oft mit vollem Verlauf — ohne diese
     // Reihenfolge scheiterte er an „Kontext voll“, bevor das Verdichten eine Chance hatte.
     // Das Verdichten ist selbst ein bezahlter Aufruf — danach noch einmal fragen (agy F23).
-    if (await compactIfTight(false)) {
+    // Auch nach einem FEHLGESCHLAGENEN Verdichten: bezahlt ist es trotzdem (agy F26).
+    const usagesBeforeCompaction = callUsages.length
+    await compactIfTight(false)
+    if (callUsages.length > usagesBeforeCompaction) {
       const afterCompaction = await stopAtCostLimit()
       if (afterCompaction) return afterCompaction
     }
@@ -803,6 +825,7 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
     }
     const result = await chatWithTools(messages, writeOnly && !hasResult() ? resultTools : tools, { ...chatOptions, ...(callCap ? { maxTokens: callCap, reasoningMaxTokens: reasoningCapable ? reasoningBudgetForCall(callCap) : undefined } : {}), onStreamProgress, telemetryModule: 'note-agent', telemetryRunId: run.runId })
     callUsages.push(result.usage ?? null)
+    cutFragment = null
     if (run.abort.signal.aborted) throw new Error('Abgebrochen')
     // Ohne gemeldeten Verbrauch zählt die Kostengrenze den Aufruf nicht mit — das soll niemand
     // erst an der Rechnung merken (agy F21).
@@ -877,6 +900,7 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
         }
       } else {
         pushMessage({ role: 'user', content: cutTextMessage({ allowSplit: !run.web }) })
+        cutFragment = result.assistantMessage
       }
       continue
     }

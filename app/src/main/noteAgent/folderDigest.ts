@@ -298,7 +298,7 @@ export async function runFolderDigest(args: FolderDigestArgs, deps: FolderDigest
       for (const q of queue) for (const p of q.pkg.pieces) statuses.set(p.relPath, { relPath: p.relPath, status: 'ausgelassen', reason: 'Aufrufgrenze erreicht' })
       break
     }
-    if (calls > 0 && await deps.overCostLimit?.()) {
+    if (await deps.overCostLimit?.()) {
       costStopped = true
       coverage.incomplete = `Kostengrenze des Laufs erreicht — ${queue.length} Pakete nicht ausgewertet.`
       for (const q of queue) for (const p of q.pkg.pieces) statuses.set(p.relPath, { relPath: p.relPath, status: 'ausgelassen', reason: 'Kostengrenze erreicht' })
