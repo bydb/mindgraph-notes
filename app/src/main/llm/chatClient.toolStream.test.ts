@@ -255,6 +255,41 @@ describe('stream_options abgelehnt (agy F21)', () => {
   })
 })
 
+// Gemessen 08.12.2026, google/gemini-4-neon über OpenRouter: rund 200 s nur Lebenszeichen, dann
+// das Fehler-Ereignis 504/timeout — das Modell liefert den Werkzeugaufruf erst am Stück.
+describe('Modell liefert im Strom nichts bis zur Zeitüberschreitung', () => {
+  const timeoutEvent = ': OPENROUTER PROCESSING\n\n' + ev({ choices: [], error: { code: 504, message: 'The operation was aborted', metadata: { error_type: 'timeout' } } })
+  const plain = () => new Response(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: 'am Stück' } }], usage: { prompt_tokens: 5, completion_tokens: 3 } }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+  const bodies = () => netFetch.mock.calls.map(c => JSON.parse((c[1] as RequestInit).body as string))
+
+  it('wiederholt einmal ohne Strom, meldet es und bleibt für das Modell dabei', async () => {
+    const o = { ...OPTS, openrouterModel: 'v/liefert-am-stueck', timeoutMs: 600_000 }
+    netFetch.mockImplementation(async (_u: string, init: RequestInit) => (JSON.parse(init.body as string).stream ? sse(timeoutEvent) : plain()))
+    const progress: Array<{ unstreamed?: boolean }> = []
+    const res = await chatWithTools(MSGS, TOOLS, { ...o, onStreamProgress: x => progress.push(x) })
+    expect(res.text).toBe('am Stück')
+    expect(res.promptTokens).toBe(5)
+    expect(progress.some(x => x.unstreamed)).toBe(true)
+    await chatWithTools(MSGS, TOOLS, o)
+    expect(bodies().map(b => b.stream)).toEqual([true, false, false])
+    expect(bodies()[1].stream_options).toBeUndefined()
+  })
+
+  it('fällt nicht zurück, wenn vor dem Fehler schon Inhalt kam', async () => {
+    const o = { ...OPTS, openrouterModel: 'v/bricht-mittendrin', timeoutMs: 600_000 }
+    netFetch.mockImplementation(async () => sse(delta({ content: 'halb' }) + ev({ choices: [], error: { code: 504, message: 'aborted', metadata: { error_type: 'timeout' } } })))
+    await expect(chatWithTools(MSGS, TOOLS, o)).rejects.toThrow(/504/)
+    expect(netFetch).toHaveBeenCalledTimes(1)
+  })
+
+  it('fällt bei anderen Fehlern im Strom nicht zurück', async () => {
+    const o = { ...OPTS, openrouterModel: 'v/gedrosselt', timeoutMs: 600_000 }
+    netFetch.mockImplementation(async () => sse(ev({ error: { code: 429, message: 'rate-limited' } })))
+    await expect(chatWithTools(MSGS, TOOLS, o)).rejects.toThrow(/429/)
+    expect(netFetch).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('Stillstandsgrenze im Antwortstrom', () => {
   it('bricht ab und schließt den Strom, wenn kein Byte mehr kommt', async () => {
     vi.useFakeTimers()

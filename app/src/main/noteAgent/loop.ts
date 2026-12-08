@@ -824,6 +824,11 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
     // dass etwas ankommt — vorher stand der Lauf bis zu 20 Minuten ohne jedes Zeichen.
     let lastProgressAt = Date.now()
     const onStreamProgress: ChatOptions['onStreamProgress'] = progress => {
+      if (progress.retry && progress.unstreamed) {
+        onStep(nextSeq(run), 'modell', 'Dieses Modell liefert die Antwort erst am Stück — der Aufruf wird ohne Zwischenstand wiederholt und kann mehrere Minuten dauern')
+        lastProgressAt = Date.now()
+        return
+      }
       if (progress.retry) {
         onStep(nextSeq(run), 'modell', `${progress.stalled ? 'Der Anbieter sendet seit zwei Minuten nichts mehr' : 'Verbindung zum Anbieter unterbrochen'} — der Aufruf wird einmal wiederholt (der abgebrochene Versuch kann berechnet worden sein)`)
         lastProgressAt = Date.now()
@@ -831,7 +836,9 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
       }
       if (Date.now() - lastProgressAt < STREAM_PROGRESS_STEP_MS) return
       lastProgressAt = Date.now()
-      onStep(nextSeq(run), 'modell', `Antwort läuft — bisher rund ${progress.receivedChars.toLocaleString('de-DE')} Zeichen empfangen`)
+      onStep(nextSeq(run), 'modell', progress.receivedChars > 0
+        ? `Antwort läuft — bisher rund ${progress.receivedChars.toLocaleString('de-DE')} Zeichen empfangen`
+        : 'Das Modell arbeitet — bisher ist noch kein Inhalt angekommen')
     }
     const result = await chatWithTools(messages, writeOnly && !hasResult() ? resultTools : tools, { ...chatOptions, ...(callCap ? { maxTokens: callCap, reasoningMaxTokens: reasoningCapable ? reasoningBudgetForCall(callCap) : undefined } : {}), onStreamProgress, telemetryModule: 'note-agent', telemetryRunId: run.runId })
     callUsages.push(result.usage ?? null)

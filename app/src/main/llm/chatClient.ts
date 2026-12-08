@@ -118,7 +118,8 @@ export interface ChatOptions {
   // Nur Cloud-Werkzeugaufrufe (gestreamt, agy F05): meldet, wie viele Zeichen der Antwort schon
   // da sind, und mit `retry`, dass der Aufruf nach einem Verbindungsabbruch wiederholt wird.
   // `stalled`: die Wiederholung folgt auf einen Stillstand beim Anbieter, nicht auf einen Netzabriss.
-  onStreamProgress?: (progress: { receivedChars: number; retry?: boolean; stalled?: boolean }) => void
+  // `unstreamed`: der Strom brachte keinen Inhalt, die Wiederholung läuft ohne Strom.
+  onStreamProgress?: (progress: { receivedChars: number; retry?: boolean; stalled?: boolean; unstreamed?: boolean }) => void
   // Kontextfenster in Token (nur Ollama: `options.num_ctx`).
   //
   // OHNE diesen Wert erbt der Request Ollamas GLOBALE Einstellung — und die kennt
@@ -917,7 +918,7 @@ export class StreamIncompleteError extends Error {
   }
 }
 
-type ToolChatBody = { choices?: OpenAIChatChoice[]; usage?: { prompt_tokens?: number; completion_tokens?: number }; error?: unknown }
+type ToolChatBody = { choices?: OpenAIChatChoice[]; usage?: { prompt_tokens?: number; completion_tokens?: number }; error?: unknown; /** Nur bei Fehler-Ereignis im Strom: so viele Zeichen Inhalt kamen davor an. */ receivedBeforeError?: number }
 
 function isEventStream(res: Response): boolean {
   return /text\/event-stream/i.test(res.headers.get('content-type') ?? '')
@@ -1055,7 +1056,7 @@ export async function readToolCallStream(
   // Messwert für die Stillstandsgrenze: die längste Pause zwischen zwei Datenstücken.
   console.log(`[LLM] Antwortstrom: ${chunks} Stücke, längste Pause ${(longestGapMs / 1000).toFixed(1)} s`)
 
-  if (error !== undefined) return { error, usage }
+  if (error !== undefined) return { error, usage, receivedBeforeError: received }
   // Ein Strom ohne Abschlussgrund und ohne `[DONE]` wurde unterwegs beendet, auch wenn die
   // Verbindung „ordentlich“ schloss. Als fertig durchgereicht, würde ein halber Werkzeugaufruf mit
   // leeren Angaben ausgeführt oder halber Text als Ergebnis gewertet (agy F18).
@@ -1077,6 +1078,24 @@ export async function readToolCallStream(
 /** Unter dieser Restzeit lohnt die Wiederholung eines abgerissenen Stroms nicht mehr. */
 const STREAM_RETRY_MIN_REMAINING_MS = 30_000
 
+/**
+ * Modelle, die lange Antworten nicht als Strom liefern (`backend:modell`), für diese App-Sitzung.
+ *
+ * Gemessen am 08.12.2026 mit `google/gemini-4-neon` über OpenRouter, dreimal in Folge: Beim großen
+ * Schreibaufruf kam rund 200 s lang kein einziges Datenstück (nur Lebenszeichen), dann das
+ * Fehler-Ereignis `504 … error_type: timeout`. Das Modell liefert einen Werkzeugaufruf erst, wenn
+ * er fertig ist, und OpenRouter wartet im Strom nicht so lange auf das erste Zeichen. Ohne Strom
+ * gab es diese Grenze nicht (565 s am 07.12.2026). Solche Modelle laufen deshalb ohne Strom weiter.
+ */
+const STREAM_FIRST_BYTE_TIMEOUT = new Set<string>()
+
+/** Fehler-Ereignis „Zeitüberschreitung“, bevor irgendein Inhalt kam. */
+function isFirstByteTimeout(body: ToolChatBody): boolean {
+  if (body.error === undefined || body.error === null || body.choices?.length || body.receivedBeforeError) return false
+  const err = body.error as { code?: unknown; metadata?: { error_type?: unknown } }
+  return Number(err?.code) === 504 || err?.metadata?.error_type === 'timeout'
+}
+
 /** Modelle, deren Endpunkt `stream_options` abgelehnt hat (`backend:modell`), für diese App-Sitzung. */
 const STREAM_USAGE_OPTION_REJECTED = new Set<string>()
 
@@ -1094,13 +1113,13 @@ async function chatWithToolsViaOpenAiCompatible(
 
   // Cloud wird gestreamt (agy F05); LM Studio bleibt beim einteiligen Körper — dort gibt es
   // weder Zwischenstationen, die stille Leitungen trennen, noch Kosten nach dem Abbruch.
-  const streaming = isCloudChatBackend(backend)
   const totalMs = opts.timeoutMs ?? 180000
   const startedAt = Date.now()
   // Die Stillstandsgrenze muss unter der Zeitgrenze des Aufrufs liegen, sonst bleibt für die
   // Wiederholung nie Zeit: die Petrol-Websuche ruft mit 120 s auf, genau der Stillstandsgrenze (agy F27).
   const idleLimitMs = Math.min(STREAM_IDLE_LIMIT_MS, Math.floor(totalMs / 3))
   const usageOptionKey = `${backend}:${target.model}`
+  let streaming = isCloudChatBackend(backend) && !STREAM_FIRST_BYTE_TIMEOUT.has(usageOptionKey)
   const post = (timeoutMs: number, withUsageOption: boolean): Promise<Response> =>
     chatFetch(target.endpoint, {
       method: 'POST',
@@ -1201,6 +1220,18 @@ async function chatWithToolsViaOpenAiCompatible(
         if (opts.signal?.aborted || !broken(e2)) throw e2
         throw failure(e2, true)
       }
+    }
+  }
+  // Der Strom lief in die Zeitüberschreitung, bevor ein Zeichen kam: dieses Modell liefert die
+  // Antwort erst am Stück. Einmal ohne Strom wiederholen und es sich für das Modell merken.
+  if (streaming && isFirstByteTimeout(json) && !opts.signal?.aborted) {
+    const remaining = totalMs - (Date.now() - startedAt)
+    if (remaining >= STREAM_RETRY_MIN_REMAINING_MS) {
+      console.log(`[LLM] ${target.model}: Strom nach ${Math.round((Date.now() - startedAt) / 1000)} s ohne Inhalt abgebrochen — Aufruf wird ohne Strom wiederholt, das Modell läuft ab jetzt ohne Strom`)
+      STREAM_FIRST_BYTE_TIMEOUT.add(usageOptionKey)
+      opts.onStreamProgress?.({ receivedChars: 0, retry: true, unstreamed: true })
+      streaming = false
+      json = await attempt(remaining)
     }
   }
   const bodyError = errorInOkBody(json)
