@@ -20,14 +20,14 @@ const ev = (o: unknown) => `data: ${JSON.stringify(o)}\n\n`
 const delta = (d: unknown, finish?: string) => ev({ choices: [{ delta: d, ...(finish ? { finish_reason: finish } : {}) }] })
 
 /** Ereignisstrom; `chunkSize` zerteilt ihn absichtlich mitten in Zeilen. */
-function sse(text: string, chunkSize = 0, failAfter = -1): Response {
+function sse(text: string, chunkSize = 0, failAfter = -1, failWith = 'net::ERR_CONNECTION_RESET'): Response {
   const bytes = new TextEncoder().encode(text)
   const size = chunkSize || bytes.length
   let pos = 0
   let sent = 0
   const body = new ReadableStream<Uint8Array>({
     pull(controller) {
-      if (failAfter >= 0 && sent >= failAfter) { controller.error(new Error('net::ERR_CONNECTION_RESET')); return }
+      if (failAfter >= 0 && sent >= failAfter) { controller.error(new Error(failWith)); return }
       if (pos >= bytes.length) { controller.close(); return }
       controller.enqueue(bytes.slice(pos, pos + size))
       pos += size
@@ -155,6 +155,17 @@ describe('chatWithTools über die Cloud, gestreamt', () => {
       expect(attempts).toBe(2)
       expect(progress.some(x => x.retry)).toBe(true)
       expect(res.toolCalls[0].name).toBe('write_note')
+    })
+
+    // Real, 08.12.2026: OpenRouter-Strom starb nach 190 s mit diesem Fehler, der Lauf war verloren.
+    it('wiederholt auch nach einem Protokollfehler der langlebigen Verbindung', async () => {
+      vi.useFakeTimers()
+      let attempts = 0
+      netFetch.mockImplementation(async () => (++attempts === 1 ? sse(TOOL_STREAM, 20, 2, 'net::ERR_QUIC_PROTOCOL_ERROR') : sse(TOOL_STREAM)))
+      const p = chatWithTools(MSGS, TOOLS, { ...OPTS, timeoutMs: 600_000 })
+      await vi.advanceTimersByTimeAsync(CHAT_RETRY_DELAY_MS + 10)
+      await expect(p).resolves.toMatchObject({ toolCalls: [{ name: 'write_note' }] })
+      expect(attempts).toBe(2)
     })
 
     it('wiederholt nicht, wenn vom Zeitfenster des Aufrufs kaum etwas übrig ist', async () => {

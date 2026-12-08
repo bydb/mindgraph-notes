@@ -225,8 +225,12 @@ function requestSignal(timeoutMs: number, external?: AbortSignal): AbortSignal {
 // Notiz-Agent-Lauf, wo ein einziger Aussetzer die komplette Recherche gekostet hat.
 // Bewusst eng: nur Fehler, die eindeutig „Verbindung weg" heißen. HTTP-Fehler (429, 5xx)
 // gehören NICHT hierher — die behandelt der Aufrufer mit eigenen Meldungen.
+// Seit Cloud-Antworten gestreamt werden (08.12.2026), reißt die Verbindung auch als Protokollfehler
+// der langlebigen HTTP/2- oder HTTP/3-Verbindung ab: real `net::ERR_QUIC_PROTOCOL_ERROR` nach 190 s
+// mitten in einem Agent-Lauf über OpenRouter — ohne Eintrag hier gab es keine Wiederholung und der
+// rohe Fehlertext landete beim Nutzer.
 const TRANSIENT_NET_ERROR =
-  /ERR_NETWORK_IO_SUSPENDED|ERR_NETWORK_CHANGED|ERR_INTERNET_DISCONNECTED|ERR_CONNECTION_RESET|ERR_CONNECTION_CLOSED|ERR_CONNECTION_ABORTED|ECONNRESET/i
+  /ERR_NETWORK_IO_SUSPENDED|ERR_NETWORK_CHANGED|ERR_INTERNET_DISCONNECTED|ERR_CONNECTION_RESET|ERR_CONNECTION_CLOSED|ERR_CONNECTION_ABORTED|ECONNRESET|ERR_QUIC_PROTOCOL_ERROR|ERR_HTTP2_PROTOCOL_ERROR|ERR_HTTP2_PING_FAILED|ERR_INCOMPLETE_CHUNKED_ENCODING/i
 
 /**
  * Sammelt ALLE Meldungen der Fehlerkette zu einem Text.
@@ -1038,6 +1042,9 @@ async function chatWithToolsViaOpenAiCompatible(
     // die Antwort mit den Kopfzeilen schon übergeben. Die Zusage bleibt „einmal wiederholen“,
     // aber nur in der Restzeit des Aufrufs statt mit frischem Zeitfenster, und sichtbar im Lauf:
     // der abgerissene Versuch kann beim Anbieter berechnet worden sein, ohne dass ein Verbrauch ankam.
+    if (streaming && !opts.signal?.aborted) {
+      console.log(`[LLM] Antwortstrom nach ${Math.round((Date.now() - startedAt) / 1000)} s abgebrochen: ${errorChainText(e)}`)
+    }
     if (opts.signal?.aborted || !streaming || !isTransientNetworkError(e)) throw e
     const remaining = totalMs - (Date.now() - startedAt)
     const lost = (detail: unknown) => new Error(
