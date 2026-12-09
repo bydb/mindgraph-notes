@@ -1,0 +1,287 @@
+// Regelwerk-Ordner ist Opt-in (docs/codex-collab/agent-regelwerk-ordner.md, F14):
+// Ein Lauf OHNE gesetzten Regelordner bekommt denselben Auftrag und dieselben Werkzeuge
+// wie vor dem Bau des Regelwerks. Die Prüfsummen unten wurden am 09.12.2026 auf Commit
+// 5b22cbb3 erhoben, bevor loop.ts oder skills.ts für das Regelwerk angefasst wurden.
+// Wer Systemprompt oder Werkzeuge aus anderem Grund ändert, erhebt sie neu — aber nie in
+// derselben Änderung, die am Regelwerk baut.
+
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { createHash } from 'crypto'
+import { promises as fs } from 'fs'
+import * as os from 'os'
+import * as path from 'path'
+
+vi.mock('../llm/chatClient', async (orig) => ({
+  ...(await (orig as () => Promise<Record<string, unknown>>)()),
+  chatWithTools: vi.fn(),
+  catalogContextLength: vi.fn(async () => null)
+}))
+
+import { chatWithTools } from '../llm/chatClient'
+import { runNoteAgentLoop } from './loop'
+import type { AgentRun } from './runRegistry'
+
+const mockChat = chatWithTools as unknown as ReturnType<typeof vi.fn>
+const sha = (s: string) => createHash('sha256').update(s).digest('hex')
+let vault: string
+
+function makeRun(): AgentRun {
+  return {
+    runId: 'run-optin', senderId: 987_701, noteId: 'n', vaultPath: vault,
+    targetFolderRel: 'Ziel', targetFolderAbs: path.join(vault, 'Ziel'),
+    attachmentIds: [], instruction: 'Schreibe eine Leihbestätigung', skills: [],
+    status: 'running', abort: new AbortController(), seq: 0,
+    results: new Map(), sources: new Set<string>(), datasets: new Map(),
+    folderReads: new Map(), collectedFolders: new Set(), toolsUsed: new Set()
+  } as unknown as AgentRun
+}
+
+beforeEach(async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date(2026, 11, 9, 12, 0, 0))
+  mockChat.mockReset()
+  mockChat.mockResolvedValue({ text: 'Fertig.', toolCalls: [], assistantMessage: { role: 'assistant', content: 'Fertig.' } })
+  vault = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'mindgraph-loop-optin-')))
+})
+afterEach(async () => {
+  vi.useRealTimers()
+  await fs.rm(vault, { recursive: true, force: true })
+})
+
+describe('Lauf ohne Regelwerk-Ordner', () => {
+  it('Systemprompt und Werkzeugliste sind zeichengleich zum Stand vor dem Regelwerk', async () => {
+    await runNoteAgentLoop({ run: makeRun(), noteContent: '', agentMemory: '', chatOptions: { backend: 'ollama' } as never, onStep: vi.fn(), onContext: vi.fn() })
+    const messages = mockChat.mock.calls[0][0] as Array<{ role: string; content: string }>
+    const tools = mockChat.mock.calls[0][1] as Array<{ name: string; description: string; parameters: unknown }>
+    const system = messages.find(m => m.role === 'system')!.content
+    expect(system.includes(vault)).toBe(false)
+    const toolDefs = JSON.stringify(tools.map(t => ({ name: t.name, description: t.description, parameters: t.parameters })))
+    expect(sha(system)).toBe('96e3e7da7800f8d4cf6b7b6fb92bededaca0797411d88993e88fb4440f49fbed')
+    expect(sha(toolDefs)).toBe('4969db62191f7555d189e871e761cd6fb2061a0bac7f45231b9348bc074322df')
+  })
+
+  // F17: Runde 1 ohne Anhang allein deckt zu wenig ab. Die folgenden Fälle halten auch
+  // Ordner-Hinweise, note_read, Quellenliste, Schlussrunde und Fortsetzung fest.
+  const defsOf = (callIndex: number) => JSON.stringify(
+    (mockChat.mock.calls[callIndex][1] as Array<{ name: string; description: string; parameters: unknown }>)
+      .map(t => ({ name: t.name, description: t.description, parameters: t.parameters }))
+  )
+  const transcriptOf = (callIndex: number) => JSON.stringify(
+    (mockChat.mock.calls[callIndex][0] as Array<{ role: string; content: string; tool_name?: string }>)
+      .map(m => ({ role: m.role, content: m.content, tool_name: m.tool_name }))
+  )
+
+  it('Ordner-Lauf mit note_read: Verlauf, Werkzeuge, Quellen und Antwort unverändert', async () => {
+    const { registerContextFolder, clearContextAttachments } = await import('./contextFiles')
+    await fs.mkdir(path.join(vault, 'Journal'), { recursive: true })
+    await fs.mkdir(path.join(vault, 'Regeln'), { recursive: true })
+    await fs.writeFile(path.join(vault, 'Journal', 'innen.md'), 'innen', 'utf8')
+    await fs.writeFile(path.join(vault, 'Regeln', 'Vorgabe Verleih.md'), '---\nstatus: gültig\n---\nDie Leihfrist beträgt höchstens 14 Kalendertage.', 'utf8')
+    const agentRun = makeRun()
+    const reg = await registerContextFolder(agentRun.senderId, path.join(vault, 'Journal'), true, vault)
+    if (!reg.ok) throw new Error(reg.error)
+    agentRun.attachmentIds = [reg.attachment.id]
+    try {
+      mockChat
+        .mockResolvedValueOnce({
+          text: '',
+          toolCalls: [
+            { id: 'a', name: 'note_read', arguments: { path: 'Journal/innen.md' } },
+            { id: 'b', name: 'note_read', arguments: { path: 'Regeln/Vorgabe Verleih.md' } }
+          ],
+          assistantMessage: { role: 'assistant', content: '' }
+        })
+        .mockResolvedValue({ text: 'Fertig.', toolCalls: [], assistantMessage: { role: 'assistant', content: 'Fertig.' } })
+      const res = await runNoteAgentLoop({ run: agentRun, noteContent: '', agentMemory: '', chatOptions: { backend: 'ollama' } as never, onStep: vi.fn(), onContext: vi.fn() })
+      const transcript = transcriptOf(1)
+      expect(transcript.includes(vault)).toBe(false)
+      expect(sha(transcript)).toBe('45a8bfcfa8c897faf117ac5f52ee919a750d4110790dc56560eb1e2802b22958')
+      expect(sha(defsOf(0))).toBe('c80e1d1cc139facd05f7632fb3ac9bf65e107976de083b5e5f0bc3965509d032')
+      expect([...agentRun.sources].sort()).toEqual(['[[Vorgabe Verleih]]', '[[innen]]'])
+      expect(sha(JSON.stringify({ text: res.text, hit: res.hitMaxIterations }))).toBe('ece604e27327a7330bd9e828d4ac153a2c36af19c098b6bb8df66dc782dc7982')
+    } finally {
+      clearContextAttachments(agentRun.senderId)
+    }
+  })
+
+  it('Schlussrunde: nur die bisherigen Ergebnis-Werkzeuge, gleiche Hinweise', async () => {
+    await fs.writeFile(path.join(vault, 'a.md'), 'Inhalt', 'utf8')
+    mockChat.mockResolvedValue({
+      text: '', toolCalls: [{ id: 'c-note_read', name: 'note_read', arguments: { path: 'a.md' } }],
+      assistantMessage: { role: 'assistant', content: '' }, promptTokens: 2_000
+    })
+    await runNoteAgentLoop({ run: makeRun(), noteContent: '', agentMemory: '', chatOptions: { backend: 'ollama' } as never, onStep: vi.fn(), onContext: vi.fn() })
+    expect(mockChat).toHaveBeenCalledTimes(20)
+    expect(sha(defsOf(19))).toBe('c0d4373432107ebd65333eb373c222885543f0a63f1b41a30a870c370b7a6881')
+    expect(sha(transcriptOf(19))).toBe('2fcc832c12e808bdb585ca2ea5a62bd38b962183f5abfed69449b0390c1d7628')
+  })
+
+  it('Fortsetzung: der Folgeauftrag sieht denselben Verlauf wie bisher', async () => {
+    await runNoteAgentLoop({
+      run: makeRun(), noteContent: '', agentMemory: '', chatOptions: { backend: 'ollama' } as never, onStep: vi.fn(), onContext: vi.fn(),
+      continuation: {
+        priorMessages: [
+          { role: 'user', content: 'Schreibe eine Leihbestätigung' },
+          { role: 'assistant', content: 'Für wen?' }
+        ],
+        answer: 'Für Frau Kessler'
+      }
+    } as never)
+    expect(sha(transcriptOf(0))).toBe('0b6efb89a3472963cf2ae33849bb6dfe9eee0ccfd3e9b91272b7cfaafe7775a8')
+    expect(sha(defsOf(0))).toBe('4969db62191f7555d189e871e761cd6fb2061a0bac7f45231b9348bc074322df')
+  })
+})
+
+// Gegenstück: MIT gewähltem Regelordner bekommt der Lauf Liste, Werkzeug und Lesestand.
+describe('Lauf mit Regelwerk-Ordner', () => {
+  const F = 'Ressourcen/Regelwerk'
+  const setup = async () => {
+    const { loadRunRules } = await import('./agentRules')
+    await fs.mkdir(path.join(vault, F), { recursive: true })
+    await fs.mkdir(path.join(vault, '.mindgraph'), { recursive: true })
+    await fs.writeFile(path.join(vault, F, 'Vorgabe Verleih.md'), 'Gilt für alle Leihgeräte.\n\n- Die Leihfrist beträgt höchstens **14 Kalendertage**.\n' + 'Weitere Erläuterung zur Ausleihe. '.repeat(60), 'utf8')
+    await fs.writeFile(path.join(vault, F, 'Vorgabe Cloud.md'), 'Personenbezogene Daten dürfen nicht in Google Tabellen liegen.', 'utf8')
+    await fs.writeFile(path.join(vault, '.mindgraph', 'vault-settings.json'), JSON.stringify({ agentRules: { folder: F } }), 'utf8')
+    const agentRun = makeRun()
+    agentRun.rules = (await loadRunRules(vault)).rules
+    return agentRun
+  }
+  const loop = (agentRun: ReturnType<typeof makeRun>) =>
+    runNoteAgentLoop({ run: agentRun, noteContent: '', agentMemory: '', chatOptions: { backend: 'ollama' } as never, onStep: vi.fn(), onContext: vi.fn() })
+  const call = (id: string, name: string, args: Record<string, unknown>) => ({ text: '', toolCalls: [{ id, name, arguments: args }], assistantMessage: { role: 'assistant', content: '' } })
+  const done = { text: 'Fertig.', toolCalls: [], assistantMessage: { role: 'assistant', content: 'Fertig.' } }
+  const write = call('w', 'write_note', { file_name: 'Leihbestätigung', markdown: '# Leihbestätigung\n\nDie Rückgabe der Geräte erfolgt nach 31 Tagen im Medienzentrum.\n' })
+
+  it('Liste im Systemprompt, Werkzeug im Angebot, gelesene Regel + Zitat ergibt belegte Abweichung', async () => {
+    const agentRun = await setup()
+    mockChat
+      .mockResolvedValueOnce(call('r', 'note_read', { path: `${F}/Vorgabe Verleih.md` }))
+      .mockResolvedValueOnce(write)
+      .mockResolvedValueOnce(call('c', 'report_rule_check', {
+        checked: ['R2', 'R1'],
+        deviations: [
+          { rule: 'R2', quote: 'Die Leihfrist beträgt höchstens 14 Kalendertage', request: 'Rückgabe nach 31 Tagen' },
+          { rule: 'R1', quote: 'Personenbezogene Daten dürfen nicht in Google Tabellen liegen', request: 'Google-Tabelle' }
+        ],
+        no_rule_for: ['Honorar']
+      }))
+      .mockResolvedValue(done)
+    await loop(agentRun)
+    const system = (mockChat.mock.calls[0][0] as Array<{ role: string; content: string }>)[0].content
+    expect(system).toContain('REGELWERK DES NUTZERS')
+    expect(system).toContain(`- R2 | Vorgabe Verleih | path: ${F}/Vorgabe Verleih.md`)
+    expect((mockChat.mock.calls[0][1] as Array<{ name: string }>).map(t => t.name)).toContain('report_rule_check')
+    const report = agentRun.rules!.report!
+    expect(report.checked.map(c => c.id)).toEqual(['R2'])
+    expect(report.unread.map(c => c.id)).toEqual(['R1'])
+    expect(report.deviations.map(d => d.state)).toEqual(['ok', 'unread'])
+    // Regeln stehen in der Prüfzeile, nicht unter den Quellen; ihr Leseergebnis wird nicht verdichtet.
+    expect([...agentRun.sources]).toEqual([])
+    expect([...agentRun.rules!.protectedCallIds]).toEqual(['r'])
+    expect(agentRun.results.size).toBe(1)
+    expect(mockChat).toHaveBeenCalledTimes(4)
+  })
+
+  it('Pfad aus dem Titel statt aus dem Dateinamen: die gemeinte Regel wird gelesen', async () => {
+    const agentRun = await setup()
+    await fs.writeFile(path.join(vault, F, 'Vorgabe Aufbewahrung.md'), '---\ntitle: Vorgabe Aufbewahrung und Löschung\n---\nLeihbestätigungen werden zwei Jahre aufbewahrt.', 'utf8')
+    const { loadRunRules } = await import('./agentRules')
+    agentRun.rules = (await loadRunRules(vault)).rules
+    mockChat
+      .mockResolvedValueOnce(call('r', 'note_read', { path: `${F}/Vorgabe Aufbewahrung und Löschung.md` }))
+      .mockResolvedValue({ text: 'Gelesen.', toolCalls: [], assistantMessage: { role: 'assistant', content: 'Gelesen.' } })
+    await loop(agentRun)
+    const tool = (mockChat.mock.calls[1][0] as Array<{ role: string; content: string }>).find(m => m.role === 'tool')!
+    expect(tool.content).toContain('zwei Jahre aufbewahrt')
+    expect(agentRun.rules!.entries.find(e => e.path.endsWith('Vorgabe Aufbewahrung.md'))!.read).toBe('full')
+  })
+
+  it('falscher Parametername oder Kennung statt Pfad: die Regel wird trotzdem gelesen; ganz ohne Angabe kommt eine Anleitung', async () => {
+    const agentRun = await setup()
+    mockChat
+      .mockResolvedValueOnce({ text: '', toolCalls: [
+        { id: 'a', name: 'note_read', arguments: { Pfad: `${F}/Vorgabe Cloud.md` } },
+        { id: 'b', name: 'note_read', arguments: { id: 'R2' } },
+        { id: 'c', name: 'note_read', arguments: {} }
+      ], assistantMessage: { role: 'assistant', content: '' } })
+      .mockResolvedValue({ text: 'Gelesen.', toolCalls: [], assistantMessage: { role: 'assistant', content: 'Gelesen.' } })
+    await loop(agentRun)
+    expect(agentRun.rules!.entries.map(e => e.read)).toEqual(['full', 'full'])
+    const tools = (mockChat.mock.calls[1][0] as Array<{ role: string; content: string }>).filter(m => m.role === 'tool')
+    expect(tools[2].content).toContain('note_read braucht den Parameter path. Beispiel: {"path": "Ressourcen/Regelwerk/Vorgabe Cloud.md"}')
+  })
+
+  it('Prüfrunde 5: hinter dem Ende gelesen zählt nicht; Archiv-Notiz wird nicht zur gültigen Regel (F18)', async () => {
+    const agentRun = await setup()
+    await fs.mkdir(path.join(vault, F, 'Archiv'), { recursive: true })
+    await fs.writeFile(path.join(vault, F, 'Archiv', 'Vorgabe Cloud.md'), 'Alte Fassung: Google Tabellen sind erlaubt.', 'utf8')
+    mockChat
+      .mockResolvedValueOnce({ text: '', toolCalls: [
+        { id: 'a', name: 'note_read', arguments: { path: `${F}/Vorgabe Cloud.md`, offset: 99999 } },
+        { id: 'b', name: 'note_read', arguments: { path: `${F}/Archiv/Vorgabe Cloud.md` } }
+      ], assistantMessage: { role: 'assistant', content: '' } })
+      .mockResolvedValue({ text: 'Gelesen.', toolCalls: [], assistantMessage: { role: 'assistant', content: 'Gelesen.' } })
+    await loop(agentRun)
+    expect(agentRun.rules!.entries.map(e => e.read)).toEqual(['none', 'none'])
+    const tools = (mockChat.mock.calls[1][0] as Array<{ role: string; content: string }>).filter(m => m.role === 'tool')
+    expect(tools[1].content).toContain('Alte Fassung')
+  })
+
+  it('Prüfrunde 5: die Rückfrage zu „keine Abweichung“ kommt höchstens einmal (F22)', async () => {
+    const agentRun = await setup()
+    mockChat
+      .mockResolvedValueOnce(call('r', 'note_read', { path: `${F}/Vorgabe Cloud.md` }))
+      .mockResolvedValueOnce(write)
+      .mockResolvedValueOnce(call('c1', 'report_rule_check', { checked: ['R1'], deviations: [] }))
+      .mockResolvedValueOnce(call('c2', 'report_rule_check', { checked: ['R1'], deviations: [] }))
+      .mockResolvedValue(done)
+    await loop(agentRun)
+    const last = mockChat.mock.calls[mockChat.mock.calls.length - 1][0] as Array<{ content: string; tool_name?: string }>
+    const feedback = last.filter(m => m.tool_name === 'report_rule_check').map(m => m.content.includes('KEINE Abweichung'))
+    expect(feedback).toEqual([true, false])
+  })
+
+  it('Prüfrunde 5: in der Schlussrunde steht report_rule_check neben den Schreibwerkzeugen (F20)', async () => {
+    const agentRun = await setup()
+    await fs.writeFile(path.join(vault, 'a.md'), 'Inhalt', 'utf8')
+    mockChat.mockResolvedValue({ text: '', toolCalls: [{ id: 'x', name: 'note_read', arguments: { path: 'a.md' } }], assistantMessage: { role: 'assistant', content: '' }, promptTokens: 2_000 })
+    await loop(agentRun)
+    const names = (mockChat.mock.calls[19][1] as Array<{ name: string }>).map(t => t.name)
+    expect(names).toContain('report_rule_check')
+    expect(names.every(n => n.startsWith('write_') || n === 'shell_stage_file' || n === 'report_rule_check')).toBe(true)
+  })
+
+  it('ohne Abgleich: genau eine Erinnerung, danach endet der Lauf trotzdem erfolgreich', async () => {
+    const agentRun = await setup()
+    mockChat.mockResolvedValueOnce(write).mockResolvedValue(done)
+    const res = await loop(agentRun)
+    expect(res.text).toBe('Fertig.')
+    expect(mockChat).toHaveBeenCalledTimes(3)
+    const last = mockChat.mock.calls[2][0] as Array<{ role: string; content: string }>
+    expect(last.filter(m => m.role === 'user' && m.content.includes('Abgleich mit dem Regelwerk'))).toHaveLength(1)
+    expect(agentRun.rules!.report).toBeUndefined()
+    expect(agentRun.results.size).toBe(1)
+  })
+
+  it('ohne Ergebnis keine Erinnerung an den Abgleich', async () => {
+    const agentRun = await setup()
+    mockChat.mockResolvedValue({ text: 'Dazu steht nichts im Vault.', toolCalls: [], assistantMessage: { role: 'assistant', content: 'Dazu steht nichts im Vault.' } })
+    await loop(agentRun)
+    expect(mockChat).toHaveBeenCalledTimes(1)
+  })
+
+  it('der letzte Aufruf von report_rule_check gilt', async () => {
+    const agentRun = await setup()
+    mockChat
+      .mockResolvedValueOnce(write)
+      .mockResolvedValueOnce(call('c1', 'report_rule_check', { checked: ['R1'], deviations: [] }))
+      .mockResolvedValueOnce(call('r', 'note_read', { path: `${F}/Vorgabe Cloud.md` }))
+      .mockResolvedValueOnce(call('c2', 'report_rule_check', { checked: ['R1'], deviations: [] }))
+      .mockResolvedValue(done)
+    await loop(agentRun)
+    const feedback = (mockChat.mock.calls[2][0] as Array<{ role: string; content: string; tool_name?: string }>).filter(m => m.tool_name === 'report_rule_check')[0].content
+    expect(feedback).toContain('wurde aber nicht mit note_read gelesen')
+    expect(agentRun.rules!.report!.checked.map(c => c.id)).toEqual(['R1'])
+    expect(agentRun.rules!.report!.unread).toEqual([])
+  })
+})

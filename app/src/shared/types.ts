@@ -649,6 +649,8 @@ export interface NoteAgentDoneEvent {
   error?: string;
   text?: string;
   hitMaxIterations?: boolean;
+  /** Abgleich mit dem Regelwerk-Ordner. Fehlt, wenn der Vault keinen Regelordner hat. */
+  rules?: import('./agentRules').AgentRulesRunStatus;
   results: NoteAgentResultCard[];
   // Webrecherche-Provenienz (nur bei aktivierter Webrecherche) — Suchen + Seitenabrufe.
   web?: {
@@ -1050,6 +1052,8 @@ export interface ElectronAPI {
   mcpConfirmReadOnly: (id: string, confirmed: boolean) => Promise<{ success: boolean; server?: McpServerSummary; error?: string }>;
   mcpReapprove: (id: string) => Promise<{ success: boolean; server?: McpServerSummary; error?: string }>;
   noteAgentRemember: (vaultPath: string, text: string) => Promise<{ success: boolean; relPath?: string; error?: string }>;
+  noteAgentRulesStatus: (vaultPath: string) => Promise<import('./agentRules').AgentRulesFolderStatus>;
+  noteAgentRulesSetFolder: (vaultPath: string, folder: string) => Promise<{ success: boolean; error?: string; status?: import('./agentRules').AgentRulesFolderStatus }>;
   noteAgentMemoryStatus: (vaultPath: string) => Promise<{ state: 'empty' | 'filled' | 'long'; relPath: string; rules: import('./agentMemoryRules').MemoryRule[]; rulesHidden: number; rulesNotInRun: number; freeLines: number }>;
   imageGenHasKey: () => Promise<boolean>;
   // Agent-Skills Stufe 1

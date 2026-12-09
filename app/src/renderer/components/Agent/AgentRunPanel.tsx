@@ -5,6 +5,7 @@
 // unter der Notiz und Agent-Tab). Zwei Implementierungen derselben Karten wären
 // zwei Orte für dieselben Fehler.
 
+import { AgentRulesCheck } from './AgentRulesCheck'
 import { useUIStore } from '../../stores/uiStore'
 import { computerStepLabel } from '../../../shared/computerControl'
 import { useEffect, useRef, useState } from 'react'
@@ -333,6 +334,7 @@ export function AgentRunPanel({ run, onCancel, onAccept, onDiscard, onPreview, o
             </div>
           )}
           {run.mcp && <McpProvenanceBlock mcp={run.mcp} />}
+          {run.rules && run.results.length > 0 && <AgentRulesCheck status={run.rules} />}
           {run.results.map(r => (
             <div key={r.resultId} className="ai-bar-agent-card">
               <div className="ai-bar-agent-card-head">

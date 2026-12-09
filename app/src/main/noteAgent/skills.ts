@@ -3,6 +3,8 @@
 // native Freigabe pro Lauf und darf direkte Nebenwirkungen haben.
 // Entscheidung 11: Write-Skills nehmen strukturierte Daten, nie Binärformate vom LLM.
 
+import { findRuleByPath, recordRuleRead } from './agentRules'
+import { evaluateRuleCheck, ruleCheckFeedback, resolveRule } from '../../shared/agentRules'
 import { dayKey, localDayBounds } from '../../shared/dayLog'
 import { DAY_OVERVIEW_MAX_CHARS, dayOverviewDateError, formatDayOverview } from '../../shared/dayOverview'
 import { clampResults, formatVaultSearchResult, VAULT_SEARCH_MAX_QUERY } from './vaultSearchFormat'
@@ -995,6 +997,57 @@ export function createNoteAgentRegistry(): ToolRegistry<NoteAgentContext> {
     }
   })
 
+  // Abgleich mit dem Regelwerk festhalten. Angeboten wird das Werkzeug nur, wenn der Nutzer
+  // einen Regelordner gewählt hat (loop.ts) — sonst sieht es kein Modell.
+  registry.register({
+    name: 'report_rule_check',
+    description: 'Hält fest, wie der Auftrag zum Regelwerk des Nutzers passt. GENAU EINMAL aufrufen, nachdem das Ergebnis geschrieben ist. Nur Regeln nennen, die du in diesem Lauf mit note_read gelesen hast. Zitate wörtlich aus der Regel übernehmen. Ändert nichts am Ergebnis und sperrt nichts — der Nutzer sieht den Abgleich als Hinweis.',
+    parameters: {
+      type: 'object',
+      properties: {
+        checked: { type: 'array', items: { type: 'string' }, description: 'Kennungen der Regeln aus der Regelliste (z.B. "R2"), die du gelesen und mit dem Auftrag abgeglichen hast.' },
+        deviations: {
+          type: 'array',
+          description: 'Stellen, an denen der Auftrag einer Regel widerspricht. Leer, wenn es keine gibt.',
+          items: {
+            type: 'object',
+            properties: {
+              rule: { type: 'string', description: 'Kennung der Regel aus der Regelliste.' },
+              quote: { type: 'string', description: 'Wörtliches Zitat aus der Regel, mindestens ein halber Satz.' },
+              request: { type: 'string', description: 'Was der Auftrag stattdessen verlangt.' }
+            },
+            required: ['rule', 'quote', 'request']
+          }
+        },
+        unclear: {
+          type: 'array',
+          description: 'Punkte, die eine Regel verlangt, zu denen der Auftrag aber nichts sagt — offen, keine Abweichung.',
+          items: {
+            type: 'object',
+            properties: {
+              rule: { type: 'string', description: 'Kennung der Regel aus der Regelliste.' },
+              quote: { type: 'string', description: 'Wörtliches Zitat aus der Regel.' },
+              open: { type: 'string', description: 'Was im Auftrag fehlt oder offen bleibt.' }
+            },
+            required: ['rule', 'quote', 'open']
+          }
+        },
+        no_rule_for: { type: 'array', items: { type: 'string' }, description: 'Themen des Auftrags, zu denen das Regelwerk nichts sagt.' }
+      },
+      required: ['checked', 'deviations']
+    },
+    isWrite: false,
+    run: async (args, ctx) => {
+      const rules = ctx.run.rules
+      if (!rules) return { ok: false, content: 'Fehler: In diesem Lauf gibt es kein Regelwerk.' }
+      const report = evaluateRuleCheck(args, rules.entries)
+      rules.report = report
+      const askNoDeviation = !rules.askedNoDeviation
+      if (report.deviations.length === 0 && report.checked.length > 0) rules.askedNoDeviation = true
+      return { ok: true, content: ruleCheckFeedback(report, { askNoDeviation }), display: `report_rule_check: ${report.checked.length} Regeln geprüft, ${report.deviations.filter(d => d.state === 'ok').length} Abweichungen` }
+    }
+  })
+
   registry.register({
     name: 'note_read',
     description: noteReadTool.description,
@@ -1003,13 +1056,35 @@ export function createNoteAgentRegistry(): ToolRegistry<NoteAgentContext> {
     run: async (args, ctx) => {
       // Pfad ohne Endung („…/2026/08/19“) ist fast immer eine Notiz: .md ergänzen statt ablehnen —
       // der Fehlversuch kostete real einen ganzen Schritt (11.11.2026).
-      const given = requireString(args, 'path')
+      let given = requireString(args, 'path')
+      // Regelwerk-Läufe: ein Modell rief note_read wiederholt mit falschem Parameternamen auf und
+      // drehte sich an „path fehlt“ fest (qwen3.6:35b-a3b, 09.12.2026). Naheliegende Namen annehmen,
+      // sonst sagen, wie der Aufruf aussehen muss.
+      if (!given && ctx.run.rules) {
+        given = ['Pfad', 'pfad', 'Path', 'file', 'note', 'name', 'rule', 'id'].map(k => requireString(args, k)).find(Boolean) ?? null
+        const byId = given ? resolveRule(given, ctx.run.rules.entries) : null
+        if (byId && !/[\\/]/.test(given ?? '')) given = byId.path
+        if (!given) {
+          const example = ctx.run.rules.entries[0]?.path ?? 'Ordner/Notiz.md'
+          return { ok: false, content: `Fehler: note_read braucht den Parameter path. Beispiel: {"path": "${example}"} — der Wert steht in der Regelliste hinter „path:“.`, display: 'note_read: (ohne Pfad)' }
+        }
+      }
       // Passend zum verbleibenden Kontext lesen statt abgelehnt zu werden: Vorher lieferte
       // note_read immer bis zu 8000 Zeichen, der Loop lehnte das bei knappem Platz ab, und
       // das Modell probierte die nächste Notiz — bis zum Schrittlimit (real, 11.11.2026).
       const limit = ctx.maxResultTokens?.()
       let rel = given && !path.extname(given) ? `${given}.md` : given
       let res = await noteReadTool.run({ ...args, path: rel }, telegramCtx(ctx))
+      // Regelwerk: Modelle bilden den Pfad gern aus dem TITEL der Regel statt aus dem Dateinamen
+      // („Vorgabe Aufbewahrung und Löschung.md“ statt „Vorgabe Aufbewahrung.md“) — das kostete
+      // real eine Runde (2 von 16 Läufen, 09.12.2026). Nur wenn es die Datei NICHT gibt und sie
+      // direkt im Regelordner liegen sollte — nie eine vorhandene Archiv-Notiz umbiegen (F18).
+      const rules = ctx.run.rules
+      if (rules && !res.ok && rel && /ENOENT|no such file/i.test(res.content)
+        && path.posix.dirname(rel.replace(/\\/g, '/')).toLowerCase() === rules.folder.toLowerCase()) {
+        const meant = resolveRule(path.basename(rel, '.md'), rules.entries)
+        if (meant) { rel = meant.path; res = await noteReadTool.run({ ...args, path: rel }, telegramCtx(ctx)) }
+      }
       // Pfad falsch abgeschrieben (Emojis, Sonderzeichen): die EINE gemeinte Notiz selbst finden,
       // statt den Fehlversuch ans Modell zurückzugeben (notePathRepair.ts).
       let repairedFrom = ''
@@ -1041,7 +1116,16 @@ export function createNoteAgentRegistry(): ToolRegistry<NoteAgentContext> {
           maxChars = Math.floor(maxChars / 2)
         }
       }
-      if (res.ok && rel) ctx.run.sources.add(`[[${path.basename(rel, '.md')}]]`)
+      // Regelwerk (nur wenn der Nutzer einen Regelordner gewählt hat): Lesestand der Regel
+      // fortschreiben. Regeln erscheinen in der Prüfzeile, nicht unter den Quellen.
+      const rule = res.ok && rel ? findRuleByPath(ctx.run.rules, rel) : undefined
+      if (rule && ctx.run.rules && res.content.startsWith('[Ende der Notiz')) {
+        // Hinter dem Ende gelesen: kein Wort der Regel kam an — der Lesestand bleibt (F18).
+      } else if (rule && ctx.run.rules) {
+        const next = /weiterlesen mit offset=(\d+)\]\s*$/.exec(res.content)
+        const offset = Number(args.offset)
+        recordRuleRead(ctx.run.rules, rule, Number.isFinite(offset) && offset > 0 ? Math.floor(offset) : 0, next ? Number(next[1]) : null)
+      } else if (res.ok && rel) ctx.run.sources.add(`[[${path.basename(rel, '.md')}]]`)
       // Ablehnung bei Nicht-Markdown umformulieren: die Telegram-Fassung sagt nur, was
       // NICHT geht. Ein Modell ohne Ausweg erfindet sich dann einen („lade die Datei
       // hoch") — real passiert. Der Hinweis darf nur Werkzeuge nennen, die dieser Lauf hat.
@@ -1054,7 +1138,7 @@ export function createNoteAgentRegistry(): ToolRegistry<NoteAgentContext> {
           display: `note_read: ${rel}`
         }
       }
-      const outside = res.ok && rel ? outsideAttachedFolders(ctx, rel) : null
+      const outside = res.ok && rel && !rule ? outsideAttachedFolders(ctx, rel) : null
       const withOutside = outside
         ? `HINWEIS: Diese Notiz liegt ${OUTSIDE_NOTE} — verwende sie nur, wenn der Auftrag sie meint.\n\n${res.content}`
         : res.content

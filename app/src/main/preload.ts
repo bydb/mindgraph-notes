@@ -325,6 +325,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   noteAgentRemember: (vaultPath: string, text: string) => ipcRenderer.invoke('note-agent-remember', vaultPath, text),
   noteAgentMemoryStatus: (vaultPath: string) => ipcRenderer.invoke('note-agent-memory-status', vaultPath),
+  noteAgentRulesStatus: (vaultPath: string) => ipcRenderer.invoke('note-agent-rules-status', vaultPath),
+  noteAgentRulesSetFolder: (vaultPath: string, folder: string) => ipcRenderer.invoke('note-agent-rules-set-folder', vaultPath, folder),
   imageGenHasKey: () => ipcRenderer.invoke('image-gen-has-key'),
   // Agent-Skills Stufe 1: Vault-Skills verwalten
   noteSkillsList: (vaultPath: string) => ipcRenderer.invoke('note-skills-list', vaultPath),
@@ -365,6 +367,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     error?: string
     text?: string
     hitMaxIterations?: boolean
+    rules?: import('../shared/agentRules').AgentRulesRunStatus
     results: Array<{ resultId: string; suggestedName: string; kind: string; summary: string; sources: string[] }>
     web?: {
       queries: Array<{ query: string; status: string }>

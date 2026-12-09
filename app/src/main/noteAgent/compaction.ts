@@ -63,7 +63,7 @@ function labelFor(messages: ChatMessage[], toolIndex: number): string {
  * Modell viele Notizen in EINER Runde anfordert: dann gibt es nichts „Gesehenes“, und ohne
  * Verdichten würden die späteren Leseaufrufe derselben Runde abgelehnt (gemessen 12.11.2026).
  */
-export function selectCompactable(messages: ChatMessage[], maxTokens: number, includeUnseen = false): CompactionItem[] {
+export function selectCompactable(messages: ChatMessage[], maxTokens: number, includeUnseen = false, keepIds?: ReadonlySet<string>): CompactionItem[] {
   let lastAssistant = -1
   for (let i = messages.length - 1; i >= 0; i--) {
     if (messages[i].role === 'assistant') { lastAssistant = i; break }
@@ -74,6 +74,8 @@ export function selectCompactable(messages: ChatMessage[], maxTokens: number, in
   for (let i = 0; i < end; i++) {
     const m = messages[i]
     if (m.role !== 'tool' || !m.tool_name || !COMPACTABLE_TOOLS.has(m.tool_name)) continue
+    // Wortlaut, der stehen bleiben muss (gelesene Regeln: Zitate werden wörtlich geprüft).
+    if (keepIds && m.tool_call_id && keepIds.has(m.tool_call_id)) continue
     const content = m.content ?? ''
     if (content.length < MIN_ITEM_CHARS || content.startsWith(COMPACTED_PREFIX) || /^(Tool-)?Fehler:/.test(content)) continue
     const tokens = estimateTokens(content)
@@ -263,9 +265,10 @@ async function digestItems(items: CompactionItem[], params: DigestParams): Promi
 export async function compactReadResults(params: DigestParams & {
   messages: ChatMessage[]
   includeUnseen?: boolean
+  keepIds?: ReadonlySet<string>
 }): Promise<CompactionOutcome | null> {
   const { messages, window } = params
-  const items = selectCompactable(messages, Math.floor(window * COMPACTION_INPUT_SHARE), params.includeUnseen === true)
+  const items = selectCompactable(messages, Math.floor(window * COMPACTION_INPUT_SHARE), params.includeUnseen === true, params.keepIds)
   const total = items.reduce((n, it) => n + it.tokens, 0)
   if (items.length === 0 || total < MIN_COMPACTION_TOKENS) return null
 

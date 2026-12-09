@@ -4,6 +4,8 @@
 // Am 23.11.2026 unverändert aus main/index.ts herausgelöst (Muster: main/email/ipc.ts).
 // Die Handler werden erst in registerNoteAgentIpc() angemeldet, nicht beim Import.
 // Was der Block aus index.ts braucht, kommt über NoteAgentIpcDeps herein.
+import { loadRunRules, rulesRunStatus, rulesFolderStatus, writeRulesFolder, type LoadedRules } from './agentRules'
+import { EMPTY_AGENT_RULES_STATUS } from '../../shared/agentRules'
 import { BrowserWindow, ipcMain, dialog } from 'electron'
 import { FIND_NOTES_SEMANTIC_QUERY_FLOOR, FIND_NOTES_SEMANTIC_TOP_K } from './findNotes'
 import * as path from 'path'
@@ -89,6 +91,20 @@ export interface NoteAgentIpcDeps {
   ollamaCapabilityResolver: OllamaCapabilityResolver
   getVaultRagManager: () => VaultRagManager
   getLMStudioUrl: (port?: unknown) => string
+}
+
+/** Prüfstatus für die Ergebniskarte. Ohne Regelordner: kein Feld — die Karte bleibt wie bisher. */
+function rulesField(run: AgentRun): { rules?: ReturnType<typeof rulesRunStatus> } {
+  // Gelesene Regeln stehen sonst in der Prüfzeile. Gab es keinen Abgleich, gibt es keine
+  // Prüfzeile mit Regeln — dann bleiben sie gewöhnliche Quellen der Ergebnisse (F11).
+  if (run.rules && !run.rules.report) {
+    const read = run.rules.entries.filter(e => e.read !== 'none').map(e => `[[${path.basename(e.path, '.md')}]]`)
+    for (const result of run.results.values()) {
+      for (const source of read) if (!result.sources.includes(source)) result.sources.push(source)
+    }
+  }
+  const status = rulesRunStatus(run.rules, run.rulesNotice, run.results.size > 0)
+  return status ? { rules: status } : {}
 }
 
 export function registerNoteAgentIpc(deps: NoteAgentIpcDeps): void {
@@ -709,6 +725,10 @@ export function registerNoteAgentIpc(deps: NoteAgentIpcDeps): void {
         }
       }
 
+      // Regelwerk-Ordner (Opt-in je Vault): nur wenn gewählt, und nie im Recherche-Lauf.
+      // Ohne Ordner bleibt `rules` leer und der Lauf ist in nichts anders.
+      const loadedRules = web ? {} : await loadRunRules(params.vaultPath, continuation?.prev.rules).catch(() => ({} as LoadedRules))
+
       const run = startRun({
         senderId: event.sender.id,
         noteId: params.noteId,
@@ -740,6 +760,8 @@ export function registerNoteAgentIpc(deps: NoteAgentIpcDeps): void {
         await closeMcpForRun(mcp)
         return { success: false, error: 'Es läuft bereits ein Agent-Lauf in diesem Fenster — erst abbrechen oder abwarten.' }
       }
+      if (loadedRules.rules) run.rules = loadedRules.rules
+      if (loadedRules.notice) run.rulesNotice = loadedRules.notice
       // Abbrechen schließt die Verbindungen sofort (ein laufender Aufruf endet damit).
       if (mcp) run.abort.signal.addEventListener('abort', () => { void closeMcpForRun(mcp) }, { once: true })
       if (continuation) {
@@ -893,6 +915,7 @@ export function registerNoteAgentIpc(deps: NoteAgentIpcDeps): void {
               results: publicResults(run),
               web: webRunProvenance(run),
               mcp: mcpProvenance(run.mcp),
+              ...rulesField(run),
               ...promptSkillFields(run)
             })
           }
@@ -959,6 +982,7 @@ export function registerNoteAgentIpc(deps: NoteAgentIpcDeps): void {
               results: publicResults(run),
               web: webRunProvenance(run),
               mcp: mcpProvenance(run.mcp),
+              ...rulesField(run),
               ...promptSkillFields(run)
             })
           }
@@ -1139,6 +1163,29 @@ export function registerNoteAgentIpc(deps: NoteAgentIpcDeps): void {
       return await agentMemoryStatus(vaultPath)
     } catch {
       return { ...EMPTY_MEMORY_STATUS }
+    }
+  })
+
+  // Regelwerk-Ordner des Vaults (Opt-in): Status für Auftragskarte und Vault-Einstellungen.
+  ipcMain.handle('note-agent-rules-status', async (event, vaultPath: string) => {
+    if (!isTrustedSender(event)) return { ...EMPTY_AGENT_RULES_STATUS }
+    try {
+      assertApprovedVault(vaultPath, 'note-agent-rules-status')
+      return await rulesFolderStatus(vaultPath)
+    } catch {
+      return { ...EMPTY_AGENT_RULES_STATUS }
+    }
+  })
+
+  // Ordner wählen oder (leer) entfernen. Schreibt nur das eigene Feld in vault-settings.json.
+  ipcMain.handle('note-agent-rules-set-folder', async (event, vaultPath: string, folder: string) => {
+    if (!isTrustedSender(event)) return { success: false, error: 'Nicht autorisierter Aufrufer' }
+    try {
+      assertApprovedVault(vaultPath, 'note-agent-rules-set-folder')
+      await writeRulesFolder(vaultPath, folder)
+      return { success: true, status: await rulesFolderStatus(vaultPath) }
+    } catch (e) {
+      return { success: false, error: e instanceof Error ? e.message : String(e) }
     }
   })
 

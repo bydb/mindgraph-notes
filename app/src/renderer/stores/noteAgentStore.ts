@@ -66,6 +66,8 @@ export interface AgentRunUiState {
   text: string
   errorText: string
   hitMaxIterations: boolean
+  /** Abgleich mit dem Regelwerk-Ordner — nur wenn der Vault einen hat. */
+  rules?: import('../../shared/agentRules').AgentRulesRunStatus
   /** Startzeitpunkt (Renderer-Uhr) — für die laufende Zeitanzeige im Panel. */
   startedAt: number | null
   /** Letzter gemeldeter Stand des Kontextbudgets — Grundlage des Balkens im Panel. */
@@ -639,7 +641,8 @@ export function initNoteAgentEvents(): void {
       outcome: p.ok ? 'ok' : p.cancelled ? 'cancelled' : 'error',
       text: p.text || '',
       errorText: p.error || '',
-      hitMaxIterations: !!p.hitMaxIterations
+      hitMaxIterations: !!p.hitMaxIterations,
+      rules: p.rules
     })) ?? {})
   })
 

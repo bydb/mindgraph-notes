@@ -14,6 +14,7 @@
 // „nur Vault“, kein „lokal“ als Garantie und die Sofortwirkung von Shell/Rechner
 // direkt am Schalter.
 
+import { EMPTY_AGENT_RULES_STATUS, type AgentRulesFolderStatus } from '../../../shared/agentRules'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useUIStore, flushUISettings } from '../../stores/uiStore'
 import { ContextWindowRow } from './ContextWindowRow'
@@ -368,13 +369,25 @@ export function AgentView({ tabId }: Props) {
       .catch(() => { if (req === memoryReq.current) setMemory({ state: 'unknown', relPath: '', vault: vaultPath }) })
   }, [vaultPath])
   useEffect(() => { refreshMemory() }, [refreshMemory, run.phase])
+  // Regelwerk-Ordner des Vaults (Opt-in): nur wenn gewählt, zeigt die Karte eine Zeile.
+  const [rulesStatus, setRulesStatus] = useState<{ vault: string; status: AgentRulesFolderStatus }>({ vault: '', status: EMPTY_AGENT_RULES_STATUS })
+  const rulesReq = useRef(0)
+  const refreshRules = useCallback(() => {
+    const req = ++rulesReq.current
+    if (!vaultPath) { setRulesStatus({ vault: '', status: EMPTY_AGENT_RULES_STATUS }); return }
+    window.electronAPI.noteAgentRulesStatus(vaultPath)
+      .then(status => { if (req === rulesReq.current) setRulesStatus({ vault: vaultPath, status }) })
+      .catch(() => { if (req === rulesReq.current) setRulesStatus({ vault: vaultPath, status: EMPTY_AGENT_RULES_STATUS }) })
+  }, [vaultPath])
+  useEffect(() => { refreshRules() }, [refreshRules, run.phase])
+  const rules = rulesStatus.vault === (vaultPath ?? '') ? rulesStatus.status : EMPTY_AGENT_RULES_STATUS
   useEffect(() => { refreshImageKey() }, [refreshImageKey, run.phase])
   // Gedächtnis-Anzeige nur für den aktuellen Vault — auch im ersten Render nach einem
   // Wechsel, bevor der Effekt „wird geprüft“ setzt (Codex F18).
   const memoryState: MemoryState = memory.vault === (vaultPath ?? '') ? memory.state : 'checking'
   useEffect(() => {
-    const onFocus = () => { refreshMemory(); refreshImageKey() }
-    const onSettingsClosed = () => { refreshMemory(); refreshImageKey(true) }
+    const onFocus = () => { refreshMemory(); refreshImageKey(); refreshRules() }
+    const onSettingsClosed = () => { refreshMemory(); refreshImageKey(true); refreshRules() }
     const onImageKeyChanged = () => refreshImageKey(true)
     window.addEventListener('focus', onFocus)
     window.addEventListener('mindgraph:settingsClosed', onSettingsClosed)
@@ -384,7 +397,7 @@ export function AgentView({ tabId }: Props) {
       window.removeEventListener('mindgraph:settingsClosed', onSettingsClosed)
       window.removeEventListener('mindgraph:imageKeyChanged', onImageKeyChanged)
     }
-  }, [refreshMemory, refreshImageKey])
+  }, [refreshMemory, refreshImageKey, refreshRules])
   const openMemoryNote = async () => {
     const vp = useNotesStore.getState().vaultPath
     if (!vp || !memory.relPath || memory.vault !== vp) return
@@ -1237,6 +1250,18 @@ export function AgentView({ tabId }: Props) {
           {/* Gedächtnis: nur „wird berücksichtigt“, wenn es Inhalt gibt — eine leere Notiz
               erzeugt keinen Gedächtnisblock im Lauf. Leer (und während der Prüfung) entfällt
               die Zeile: sie hätte nichts zu tun (Design-Runde F08). „Unbekannt“ bleibt sichtbar. */}
+          {rules.state !== 'off' && (
+          <div className="agent-card-row is-two-col">
+            <span className="agent-card-label">{t('agentCard.rowRules')}</span>
+            <div className="agent-card-value">
+              {rules.state === 'ok' && <span>{t('agentCard.rulesOk', { folder: rules.folder, n: rules.ruleCount })}</span>}
+              {rules.state === 'ok' && <span className="agent-card-help">{t('agentCard.rulesWeb')}</span>}
+              {rules.state === 'ok' && rules.cut > 0 && <span className="agent-card-warn-text">{t('agentCard.rulesCut', { n: rules.cut })}</span>}
+              {rules.state === 'folder-missing' && <span className="agent-card-warn-text">{t('agentCard.rulesFolderMissing', { folder: rules.folder })}</span>}
+              {rules.state === 'no-rules' && <span className="agent-card-warn-text">{t('agentCard.rulesNoRules', { folder: rules.folder })}</span>}
+            </div>
+          </div>
+          )}
           {memoryState !== 'empty' && memoryState !== 'checking' && (
           <div className="agent-card-row is-two-col">
             <span className="agent-card-label">{t('agentCard.rowMemory')}</span>

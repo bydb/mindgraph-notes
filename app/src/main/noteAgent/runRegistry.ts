@@ -8,6 +8,8 @@ import type { DayOverviewData } from '../../shared/dayOverview'
 import type { BrandRunContext } from '../brand/brandService'
 import type { ChatMessage } from '../llm/chatClient'
 import type { AgentRoute } from '../../shared/agentRoute'
+import type { AgentRulesRunState } from './agentRules'
+import type { AgentRulesRunStatus } from '../../shared/agentRules'
 import type { VaultQueryResult } from '../rag/vaultRetrieve'
 import { randomBytes } from 'crypto'
 import { beginOllamaActivity } from '../rag/ollamaActivity'
@@ -164,6 +166,11 @@ export interface AgentRun {
   // lokal rechnet und Bilder versteht — sonst der Grund. Vom Loop beim Start gesetzt.
   imageView?: AgentImageViewState
   imageViewOff?: string
+  // Regelwerk-Ordner (noteAgent/agentRules.ts): Schnappschuss beim Start. Fehlt ganz, wenn der
+  // Nutzer keinen Ordner gewählt hat — dann ist der Lauf in nichts anders (Opt-in).
+  rules?: AgentRulesRunState
+  // Ordner gewählt, aber nicht nutzbar (fehlt, keine gültige Regel): nur für die Anzeige.
+  rulesNotice?: AgentRulesRunStatus
   // Gesprächsverlauf am Ende eines erfolgreichen Laufs — Grundlage für „Antworten und
   // weitermachen“ (Folgelauf mit allem bisher Gelesenen). Nur Main-seitig, nie an den Renderer.
   transcript?: ChatMessage[]
@@ -352,7 +359,8 @@ export function finishRun(run: AgentRun, status: Exclude<AgentRunStatus, 'runnin
       collectedFolders: new Set(run.collectedFolders),
       ...(run.skillBlocks?.size ? { skillBlocks: new Map(run.skillBlocks) } : {}),
       ...(run.foreignData ? { foreignData: run.foreignData } : {}),
-      ...(run.mcpServers?.length ? { mcpServers: run.mcpServers } : {})
+      ...(run.mcpServers?.length ? { mcpServers: run.mcpServers } : {}),
+      ...(run.rules ? { rules: run.rules } : {})
     })
   } else {
     continuations.delete(run.senderId)
@@ -362,6 +370,8 @@ export function finishRun(run: AgentRun, status: Exclude<AgentRunStatus, 'runnin
 }
 
 export interface RunContinuation {
+  /** Regelwerk des Vorgängers: Kennungen und Lesestand gelten im Folgelauf weiter. */
+  rules?: AgentRulesRunState
   runId: string
   vaultPath: string
   instruction: string

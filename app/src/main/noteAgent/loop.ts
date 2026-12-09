@@ -3,6 +3,8 @@
 // und ohne Text-Fallback für Tool-Calls: das Capability-Gate lässt nur Modelle mit
 // nativen Tool-Calls in den Loop (Plan F07 — Capability sauber getrennt von Qualität).
 
+import { findRuleByPath, snapshotRuleReads } from './agentRules'
+import { rulesPromptBlock } from '../../shared/agentRules'
 import { brandPromptBlock } from '../../shared/brand'
 import { localDateString } from '../../shared/calendarEvent'
 import { AGENT_OCR_PAGE_BUDGET, agentOcrUnavailable } from '../ocr/agentOcr'
@@ -398,6 +400,8 @@ export async function runNoteAgentLoop(params: NoteAgentLoopParams): Promise<Not
     allowed.add('query_dataset')
     allowed.add('peek_dataset')
   }
+  // Regelwerk: das Werkzeug gibt es nur, wenn der Nutzer einen Regelordner gewählt hat (Opt-in).
+  if (run.rules) allowed.add('report_rule_check')
   const lookupTool = (name: string) => registry.get(name) ?? mcpTools.get(name)
   ctx.allowedTools = allowed
   const tools = [
@@ -474,7 +478,7 @@ export async function runNoteAgentLoop(params: NoteAgentLoopParams): Promise<Not
   }
 
   const shellAttachments = run.shell ? JSON.stringify(await getShellAttachmentPaths(run.senderId, run.attachmentIds)) : ''
-  const systemMessage: ChatMessage = { role: 'system', content: buildSystemPrompt(run, params.noteContent, run.senderId, params.agentMemory, shellAttachments) }
+  const systemMessage: ChatMessage = { role: 'system', content: buildSystemPrompt(run, params.noteContent, run.senderId, params.agentMemory, shellAttachments) + (run.rules ? rulesPromptBlock(run.rules.folder, run.rules.entries, run.rules.cut) : '') }
   // Endet der gespeicherte Verlauf auf einer `user`-Nachricht (interner Schubs direkt vor einem
   // Halt an der Kostengrenze), stünden mit der Antwort zwei `user`-Nachrichten in Folge — strenge
   // Modellvorlagen lehnen das ab (agy F24, wie F16). Der Schubs entfällt: die Antwort des Nutzers
@@ -648,7 +652,8 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
   let writeOnly = false
   let warnedLastTurns = false
   // Ergebnis-Werkzeuge für den Schluss: write_* und das Übergeben einer Shell-Datei.
-  const resultTools = tools.filter(t => t.name.startsWith('write_') || t.name === 'shell_stage_file')
+  // report_rule_check gibt es nur mit Regelwerk; dann darf es auch in der Schlussrunde neben das Ergebnis (F20).
+  const resultTools = tools.filter(t => t.name.startsWith('write_') || t.name === 'shell_stage_file' || t.name === 'report_rule_check')
   const hasResult = (): boolean => run.web ? run.web.wrote : run.results.size > 0
   // Shell-Läufe brauchen Luft für Erkunden/Schreiben/Korrigieren — dasselbe Budget wie Ordner-Läufe.
   // Rechner-Läufe wie Shell-/Ordner-Läufe: das Ergebnis wird erst geschrieben und DANN
@@ -718,7 +723,8 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
     if (await ctx.overCostLimit?.()) { compactionSkippedForCost = true; return false }
     const outcome = await compactReadResults({
       messages, instruction: run.instruction, chatOptions, window: budget.window, runId: run.runId,
-      recordUsage: usage => { callUsages.push(usage) }, includeUnseen: midRound
+      recordUsage: usage => { callUsages.push(usage) }, includeUnseen: midRound,
+      ...(run.rules ? { keepIds: run.rules.protectedCallIds } : {})
     })
     if (run.abort.signal.aborted) throw new Error('Abgebrochen')
     if (!outcome) return false
@@ -981,6 +987,16 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
         })
         continue
       }
+      // Regelwerk gewählt, Ergebnis da, Abgleich fehlt: einmal erinnern. Ohne Antwort darauf
+      // zeigt die Karte „Nicht gegen das Regelwerk geprüft“ — der Lauf scheitert daran nie.
+      if (run.rules && !run.rules.report && !run.rules.nudged && run.results.size > 0 && iteration < maxIterations) {
+        run.rules.nudged = true
+        pushMessage({
+          role: 'user',
+          content: 'Das Ergebnis liegt vor. Es fehlt noch der Abgleich mit dem Regelwerk: Lies die Regeln aus der Regelliste, die den Auftrag berühren könnten und die du noch nicht gelesen hast, mit note_read, und rufe dann EINMAL report_rule_check auf. Ändere das Ergebnis nicht.'
+        })
+        continue
+      }
       run.transcript = messages.slice(); run.transcriptTokens = usedTokens(budget)
       return { text: withFormatHint(result.text), hitMaxIterations: false, cost: await costOfCalls(callUsages, chatOptions) }
     }
@@ -1048,6 +1064,7 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
         }
       }
       try {
+        const undoRuleRead = run.rules && call.name === 'note_read' ? snapshotRuleReads(run.rules) : null
         const toolResult = await tool.run(call.arguments, ctx)
         if (run.abort.signal.aborted) throw new Error('Abgebrochen')
         // Abgelehnte Tool-Aufrufe im Protokoll zeigen — sonst sieht der Lauf nach
@@ -1056,6 +1073,9 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
         // Nur ERFOLGREICHE Aufrufe zählen für die Tätigkeitsart: Ein abgelehntes
         // write_xlsx macht aus einem Rechercheauftrag keine Tabellen-Auswertung.
         else recordToolUse(run, call.name)
+        // Gelesene Regel: ihr Wortlaut bleibt stehen (keine Verdichtung) — Zitate werden wörtlich geprüft.
+        if (run.rules && toolResult.ok && call.name === 'note_read' && toolResult.display?.startsWith('note_read: ')
+          && findRuleByPath(run.rules, toolResult.display.slice('note_read: '.length))) run.rules.protectedCallIds.add(call.id)
         let content = toolResult.content
         // Zu großes Leseergebnis: nie still kürzen, sondern durch einen Hinweis ersetzen,
         // der den Weg zum Blättern nennt. Nur für Werkzeuge ohne Nebenwirkung (F37).
@@ -1066,6 +1086,9 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
             content = `Fehler: Das Ergebnis wäre zu groß für den verbleibenden Kontext (etwa ${size.toLocaleString('de-DE')} Token, Platz für ${limit.toLocaleString('de-DE')}). ${smallerPiecesHint(call.name)} — oder schreibe das Ergebnis aus dem, was du schon hast.`
             onStep(nextSeq(run), call.name, shortToolError(content))
             rejectedReads++
+            // Die Regel kam beim Modell nicht an: Lesestand und Verdichtungsschutz zurücknehmen (F18).
+            undoRuleRead?.()
+            run.rules?.protectedCallIds.delete(call.id)
             // Beim Modell kam nichts an — für die Lese-Abdeckung gilt die Datei wieder als ungelesen (Codex F10).
             if (call.name === 'read_context_file' && typeof call.arguments?.file === 'string') forgetFolderFileRead(run, call.arguments.file)
           } else if (toolResult.ok) {
@@ -1166,6 +1189,11 @@ function summarizeArgs(skill: string, args: Record<string, unknown>): string {
     return json === '{}' ? '' : json.length > 160 ? `${json.slice(0, 160)}…` : json
   }
   switch (skill) {
+    case 'report_rule_check': {
+      // Nur Mengen: zeigt im Protokoll, was das Modell wirklich gemeldet hat.
+      const count = (v: unknown) => (Array.isArray(v) ? v.length : v ? 1 : 0)
+      return `${count(args.checked)} Regeln, ${count(args.deviations)} Abweichungen, ${count(args.unclear)} offen`
+    }
     case 'find_notes': {
       const list = (k: string): string => (Array.isArray(args[k]) ? (args[k] as unknown[]).map(String).join(', ') : pick(k))
       return pick('from_set')
