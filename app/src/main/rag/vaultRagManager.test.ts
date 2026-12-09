@@ -176,6 +176,23 @@ describe('Konfiguration', () => {
     expect(raw.features).toEqual({ email: true })
     expect(raw.vaultRag).toEqual(cfg)
   })
+
+  it('unlesbare Einstellungsdatei: setConfig scheitert und ersetzt sie nicht; getConfig bleibt beim Default', async () => {
+    const file = path.join(vault, '.mindgraph', 'vault-settings.json')
+    await fs.mkdir(path.dirname(file), { recursive: true })
+    await fs.writeFile(file, '{ "features": { "email": tr')
+    const m = manager()
+    expect((await m.getConfig(vault)).enabled).toBe(false)
+    await expect(m.setConfig(vault, { enabled: true })).rejects.toThrow(/nicht lesbar/)
+    expect(await fs.readFile(file, 'utf-8')).toBe('{ "features": { "email": tr')
+  })
+
+  it('erste Einstellungsdatei entsteht mit schemaVersion und leeren Schaltern', async () => {
+    const m = manager()
+    await m.setConfig(vault, { enabled: true })
+    const raw = JSON.parse(await fs.readFile(path.join(vault, '.mindgraph', 'vault-settings.json'), 'utf-8'))
+    expect(raw).toEqual({ schemaVersion: 1, features: {}, vaultRag: { enabled: true, excludeFolders: [] } })
+  })
 })
 
 describe('Job-Lebenszyklus', () => {

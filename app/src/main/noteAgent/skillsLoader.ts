@@ -7,6 +7,7 @@
 
 import { promises as fs, constants as fsConstants } from 'fs'
 import * as path from 'path'
+import { readVaultSettings, updateVaultSettings } from '../vaultSettingsFile'
 import { parseMemoryRules, countMemoryFreeLines, type MemoryRule } from '../../shared/agentMemoryRules'
 
 export const SKILLS_DIRNAME = 'Skills'
@@ -62,13 +63,12 @@ function parseSkillFile(content: string): { name?: string; description?: string;
 
 async function readSkillsDisabled(vaultPath: string): Promise<Set<string>> {
   try {
-    const raw = await fs.readFile(path.join(vaultPath, '.mindgraph', 'vault-settings.json'), 'utf-8')
-    const parsed = JSON.parse(raw) as { skillsDisabled?: unknown }
-    if (Array.isArray(parsed.skillsDisabled)) {
+    const parsed = await readVaultSettings(vaultPath)
+    if (parsed && Array.isArray(parsed.skillsDisabled)) {
       return new Set(parsed.skillsDisabled.filter((s): s is string => typeof s === 'string'))
     }
   } catch {
-    /* keine Settings-Datei → alles aktiviert */
+    /* Settings-Datei unlesbar oder Pfad nach außen → alles aktiviert */
   }
   return new Set()
 }
@@ -182,21 +182,14 @@ export function fmtChars(n: number): string {
 // Deaktivierungs-Liste in vault-settings.json fortschreiben — andere Felder
 // (features etc.) bleiben unangetastet.
 export async function setSkillEnabled(vaultPath: string, folderName: string, enabled: boolean): Promise<void> {
-  const settingsFile = path.join(vaultPath, '.mindgraph', 'vault-settings.json')
-  let settings: Record<string, unknown> = {}
-  try {
-    settings = JSON.parse(await fs.readFile(settingsFile, 'utf-8')) as Record<string, unknown>
-  } catch {
-    /* Datei fehlt → neu anlegen */
-  }
-  const current = new Set(
-    Array.isArray(settings.skillsDisabled) ? (settings.skillsDisabled as unknown[]).filter((s): s is string => typeof s === 'string') : []
-  )
-  if (enabled) current.delete(folderName)
-  else current.add(folderName)
-  settings.skillsDisabled = Array.from(current).sort()
-  await fs.mkdir(path.dirname(settingsFile), { recursive: true })
-  await fs.writeFile(settingsFile, JSON.stringify(settings, null, 2), 'utf-8')
+  await updateVaultSettings(vaultPath, (settings) => {
+    const current = new Set(
+      Array.isArray(settings.skillsDisabled) ? (settings.skillsDisabled as unknown[]).filter((s): s is string => typeof s === 'string') : []
+    )
+    if (enabled) current.delete(folderName)
+    else current.add(folderName)
+    return { ...settings, skillsDisabled: Array.from(current).sort() }
+  })
 }
 
 // Zusatzdateien eines Skills (references/, assets/ — Spec-Layout), max. 2 Ebenen.

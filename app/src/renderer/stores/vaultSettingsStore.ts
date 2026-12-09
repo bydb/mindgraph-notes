@@ -22,6 +22,9 @@ interface VaultSettingsState {
 }
 
 
+// Laufende Nummer je Schalter: ordnet einen späten Fehlschlag dem richtigen Klick zu.
+const saveSeq = new Map<string, number>()
+
 export const useVaultSettingsStore = create<VaultSettingsState>()((set, get) => ({
   currentVaultPath: '',
   features: { ...DEFAULT_FEATURES },
@@ -53,19 +56,31 @@ export const useVaultSettingsStore = create<VaultSettingsState>()((set, get) => 
   },
 
   setFeatureActive: async (key: keyof VaultFeatures, active: boolean) => {
-    const { currentVaultPath, features, extra } = get()
+    const { currentVaultPath, features } = get()
     if (!currentVaultPath) return
 
     const updated = { ...features, [key]: active }
     set({ features: updated })
+    const seq = (saveSeq.get(key) ?? 0) + 1
+    saveSeq.set(key, seq)
 
-    // Fremde Schlüssel mitschreiben — sonst löscht ein Feature-Toggle das Vault-RAG-Opt-in.
-    const settings: VaultSettings & Record<string, unknown> = {
-      ...extra,
-      schemaVersion: 1,
-      features: updated
+    // Nur der umgelegte Schalter geht an den Main; der führt ihn mit dem Stand auf der Platte
+    // zusammen und lässt alles andere stehen (übrige Schalter, vaultRag, skillsDisabled, …).
+    // Vorher ging die ganze Datei aus dem beim Vault-Wechsel gelesenen Stand mit — ein Schalter
+    // löschte damit jüngere Änderungen des Mains, eines zweiten Fensters oder des Syncs.
+    const settings = { schemaVersion: 1, features: { [key]: active } }
+    const saved = await window.electronAPI.saveVaultSettings(currentVaultPath, settings)
+    if (!saved) {
+      // Nicht gespeichert (Datei unlesbar, Pfad abgelehnt): Schalter zurück, sonst zeigt die
+      // Oberfläche einen Stand, den es auf der Platte nicht gibt. Nur wenn seither niemand
+      // denselben Schalter erneut umgelegt hat — ein später Fehlschlag überschreibt keinen
+      // neueren Klick.
+      if (get().currentVaultPath === currentVaultPath && saveSeq.get(key) === seq) {
+        set((state) => ({ features: { ...state.features, [key]: features[key] } }))
+      }
+      console.error(`[VaultSettings] ${key} konnte nicht gespeichert werden:`, currentVaultPath)
+      return
     }
-    await window.electronAPI.saveVaultSettings(currentVaultPath, settings)
     console.log(`[VaultSettings] ${key} = ${active} for vault:`, currentVaultPath)
   },
 

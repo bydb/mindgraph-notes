@@ -182,6 +182,7 @@ import { setupTray, hideTransportWindow, updateShortcut, showTransportWindow } f
 import { createMainRegistry, discoverMainPlugins } from './plugins/registry'
 import { isPluginGateEnabled } from '../shared/plugins/moduleGate'
 import { registerPluginTransport, isTrustedSender } from './plugins/transport'
+import { readVaultSettings, saveVaultFeatures } from './vaultSettingsFile'
 import { registerMcpIpc } from './mcp/ipc'
 import { revokeActiveMcpSessions } from './mcp/agentTools'
 import { readContextBlock } from './noteAgent/contextFiles'
@@ -7696,28 +7697,24 @@ ipcMain.handle('load-graph-data', async (_event, vaultPath: string) => {
 
 // ============ VAULT SETTINGS (Per-Vault Feature Toggles) ============
 
-ipcMain.handle('vault-settings-load', async (_event, vaultPath: string) => {
+ipcMain.handle('vault-settings-load', async (event, vaultPath: string) => {
+  if (!isTrustedSender(event)) return null
   try {
     assertApprovedVault(vaultPath, 'vault-settings-load')
-    const settingsFile = path.join(vaultPath, '.mindgraph', 'vault-settings.json')
-    const content = await fs.readFile(settingsFile, 'utf-8')
-    return JSON.parse(content)
+    return await readVaultSettings(vaultPath)
   } catch {
     return null
   }
 })
 
-ipcMain.handle('vault-settings-save', async (_event, vaultPath: string, settings: object) => {
+// Der Renderer ändert nur die Modul-Schalter (`features`). Alles andere in der Datei gehört
+// Main-seitigen Teilen (vaultRag, skillsDisabled, …) und bleibt unangetastet — vorher schrieb
+// der Store die ganze Datei aus einem alten Stand und löschte deren Änderungen (F09/F12).
+ipcMain.handle('vault-settings-save', async (event, vaultPath: string, settings: object) => {
+  if (!isTrustedSender(event)) return false
   try {
     assertApprovedVault(vaultPath, 'vault-settings-save')
-    const mindgraphDir = path.join(vaultPath, '.mindgraph')
-    await fs.mkdir(mindgraphDir, { recursive: true })
-    await fs.writeFile(
-      path.join(mindgraphDir, 'vault-settings.json'),
-      JSON.stringify(settings, null, 2),
-      'utf-8'
-    )
-    return true
+    return await saveVaultFeatures(vaultPath, settings)
   } catch (error) {
     console.error('Fehler beim Speichern der Vault-Settings:', error)
     return false

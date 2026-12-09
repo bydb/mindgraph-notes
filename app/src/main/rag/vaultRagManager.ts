@@ -13,6 +13,7 @@ import { INDEX_POLICY_VERSION, isDerivedAiNote } from '../../shared/rag/indexPol
 import { diffIndexAgainstVault, diffSize, type ScannedHash } from '../../shared/rag/reconcile'
 import { RAG_INDEX_VERSION } from '../../shared/rag/types'
 import * as path from 'path'
+import { readVaultSettings, updateVaultSettings } from '../vaultSettingsFile'
 import { randomBytes } from 'crypto'
 import type { VaultRagSettings } from '../../shared/types'
 import { RAG_VAULT_FORMAT_VERSION, excludeKeyFor, isIndexable, normalizeRelPath, type VaultIndexContainer, type VaultQueryFilters } from '../../shared/rag/vaultIndex'
@@ -237,8 +238,8 @@ export class VaultRagManager {
   async getConfig(vaultPath: string): Promise<VaultRagSettings> {
     let config: VaultRagSettings
     try {
-      const file = await this.safeSettingsFile(vaultPath, 'vault-rag-config-read')
-      const raw = JSON.parse(await fs.readFile(file, 'utf-8')) as { vaultRag?: unknown }
+      await this.safeSettingsFile(vaultPath, 'vault-rag-config-read')
+      const raw = await readVaultSettings(vaultPath)
       config = normalizeConfig(raw?.vaultRag)
     } catch {
       config = { ...DEFAULT_CONFIG }
@@ -248,18 +249,22 @@ export class VaultRagManager {
   }
 
   async setConfig(vaultPath: string, patch: Partial<VaultRagSettings>): Promise<VaultRagSettings> {
+    // Freigabe- und Symlink-Prüfung wie bisher (Codex F34), geschrieben wird über die
+    // gemeinsame Stelle: nur das eigene Feld, nacheinander, atomar. Eine unlesbare Datei wird
+    // nicht mehr durch eine fast leere ersetzt, sondern der Aufruf scheitert (F12).
     const mindgraphDir = await this.deps.assertSafePath(path.join(vaultPath, '.mindgraph'), 'vault-rag-config-write')
-    await fs.mkdir(mindgraphDir, { recursive: true })
-    const file = await this.deps.assertSafePath(path.join(mindgraphDir, 'vault-settings.json'), 'vault-rag-config-write')
-    let current: Record<string, unknown> = {}
-    try {
-      current = JSON.parse(await fs.readFile(file, 'utf-8')) as Record<string, unknown>
-    } catch {
-      current = { schemaVersion: 1, features: {} }
-    }
-    const merged: VaultRagSettings = normalizeConfig({ ...normalizeConfig(current.vaultRag), ...patch })
-    if (patch.excludeFolders) merged.excludeFolders = patch.excludeFolders.map((f) => normalizeRelPath(f)).filter(Boolean)
-    await fs.writeFile(file, JSON.stringify({ ...current, vaultRag: merged }, null, 2), 'utf-8')
+    await this.deps.assertSafePath(path.join(mindgraphDir, 'vault-settings.json'), 'vault-rag-config-write')
+    let merged: VaultRagSettings = { ...DEFAULT_CONFIG }
+    await updateVaultSettings(vaultPath, (current) => {
+      merged = normalizeConfig({ ...normalizeConfig(current.vaultRag), ...patch })
+      if (patch.excludeFolders) merged.excludeFolders = patch.excludeFolders.map((f) => normalizeRelPath(f)).filter(Boolean)
+      return {
+        ...current,
+        schemaVersion: current.schemaVersion ?? 1,
+        features: current.features ?? {},
+        vaultRag: merged
+      }
+    })
     if (this.sameVault(vaultPath)) this.configCache = merged
     if (!merged.enabled) {
       // Abschalten stoppt den Job und invalidiert vorbereitete Starts (F30).
