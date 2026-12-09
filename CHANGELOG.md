@@ -2,6 +2,19 @@
 
 Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert.
 
+## [1.4.23] - 2026-12-09
+
+**Der Agent kann Aufträge jetzt mit Ihren eigenen Vorgaben abgleichen und zeigt am Ergebnis, wo ein Auftrag davon abweicht.** Sie wählen dafür unter Einstellungen → Vault einen Ordner mit Ihren Regeln als Notizen. Der Agent führt den Auftrag unverändert aus; der Abgleich ist ein Hinweis mit wörtlichem Zitat aus der Regel, nie eine Sperre. Außerdem zeigen Läufe über Cloud-Anbieter jetzt ihren Fortschritt und halten an einer einstellbaren Kostengrenze an.
+
+### Hintergrund
+
+- **Regelwerk-Ordner (freiwillig):** Ohne gewählten Ordner arbeitet der Agent wie bisher. Mit Ordner liest er die Regeln, die den Auftrag berühren könnten, und meldet über den Ergebniskarten Abweichungen, offene Punkte und Themen, zu denen es keine Regel gibt. Eine Regel gilt nur als geprüft, wenn der Agent sie in diesem Lauf wirklich gelesen hat, und ein Zitat nur, wenn es wörtlich in der Regel steht. Sonst steht dort „nicht belegt“ oder „nicht gegen das Regelwerk geprüft“.
+- **Was als Regel zählt:** Jede Notiz im Ordner und seinen Unterordnern. Nicht mitgezählt werden Notizen mit dem Status abgelöst, archiviert, ungültig, veraltet oder Entwurf sowie Unterordner mit „Archiv“ im Namen. Höchstens 40 Regeln je Lauf; die Einstellungen zeigen, wie viele erkannt wurden.
+- **Grenzen des Abgleichs:** Ob der Agent alle einschlägigen Regeln findet, hängt vom Modell ab. Im Test mit zwei lokalen Modellen fand er die eingebauten Abweichungen fast immer, vereinzelt meldete er einen offenen Punkt als Abweichung. Bei Aufträgen mit Webrecherche findet kein Abgleich statt. Bei einem Cloud-Modell gehen Titel und Kurzbeschreibung aller Regeln sowie die gelesenen Regeln an den Anbieter.
+- **Cloud-Läufe sichtbar und begrenzt:** Antworten von Cloud-Anbietern kommen jetzt als laufender Strom; bei langen Antworten zeigt das Protokoll einmal je Minute den Stand, und nach zwei Minuten ohne Daten wird der Aufruf beendet und einmal wiederholt. Eine Kostengrenze je Lauf (Einstellungen → KI & Modelle) hält den Lauf an, bevor er teuer wird; was bis dahin entstanden ist, bleibt erhalten.
+- **Lange Antworten:** Wie viel ein Cloud-Modell je Antwort schreiben darf, richtet sich jetzt nach dem Modellkatalog des Anbieters statt nach einem festen Wert. Bei Modellen mit Denkschritten bleibt ein Teil davon für die eigentliche Antwort reserviert. Endet ein Lauf trotzdem an dieser Grenze, nennt die Meldung den Grund und rät zum Aufteilen.
+- **Behoben:** Ein Schalter unter Einstellungen → Vault konnte andere Einstellungen desselben Vaults zurücksetzen, etwa den eingeschalteten Vault-Index oder abgeschaltete Skills. Jeder Schalter ändert jetzt nur noch sich selbst.
+
 ## [1.4.22] - 2026-12-06
 
 **Fragen an Ihre Notizen verstehen jetzt Zeitangaben wie „diese Woche“ oder „gestern“.** Die App sucht dann nur in Notizen aus diesem Zeitraum und zeigt unter der Frage, welchen Zeitraum sie verstanden hat. Passt das nicht, sucht ein Klick auf „Ohne Zeitraum suchen“ in allen Notizen. Das gilt im Chat des Agent-Tabs (Schalter „Notizen“) und im Notes Chat (Kontext „Vault“).
