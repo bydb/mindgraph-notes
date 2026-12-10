@@ -2,6 +2,18 @@
 
 Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert.
 
+## [1.4.24] - 2026-12-10
+
+**Der Abgleich mit Ihrem Regelwerk lässt sich jetzt leichter nachprüfen.** Ein Klick auf eine Regel in der Prüfzeile öffnet die zugehörige Notiz. Eine belegte Abweichung bleibt als „zuvor gemeldet“ sichtbar, auch wenn der Agent sie im selben Lauf später nicht mehr nennt. Außerdem behoben: Aufträge mit Wörtern wie „E-Mail-Adresse“ wurden fälschlich als unvollständig gewertet.
+
+### Hintergrund
+
+- **Regel öffnen:** Die Namen der Regeln in der Prüfzeile über dem Ergebnis sind jetzt anklickbar, bei gelesenen Regeln ebenso wie bei Abweichungen und offenen Punkten. So sehen Sie die Stelle im Zusammenhang, statt nur das Zitat.
+- **Zuvor gemeldet:** Ein Modell berichtet während eines Laufs manchmal mehrfach über den Abgleich, und der letzte Bericht ersetzte bisher die früheren. Eine Abweichung mit gültigem Zitat konnte so wieder verschwinden. Sie bleibt jetzt stehen, gekennzeichnet als „zuvor gemeldet“; ob sie noch zutrifft, entscheiden Sie.
+- **Hinweis vor dem Lauf:** Die Aktionsleiste im Editor zeigt, ob für diesen Vault ein Regelwerk gewählt ist und wie viele Regeln erkannt wurden. Bisher stand das nur im Agent-Tab.
+- **Behoben:** Die Prüfung, ob ein Ergebnis vollständig ist, las aus „E-Mail-Adresse“ oder „per Mail“ im Auftrag, es sei ein Mail-Entwurf verlangt, und bemängelte dessen Fehlen. Solche Aufträge laufen jetzt normal durch.
+- **Grenzen:** Wie viele Abweichungen gefunden werden, hängt weiter vom Modell ab und schwankt von Lauf zu Lauf. Der Abgleich bleibt ein Hinweis und ersetzt nicht die eigene Prüfung.
+
 ## [1.4.23] - 2026-12-09
 
 **Der Agent kann Aufträge jetzt mit Ihren eigenen Vorgaben abgleichen und zeigt am Ergebnis, wo ein Auftrag davon abweicht.** Sie wählen dafür unter Einstellungen → Vault einen Ordner mit Ihren Regeln als Notizen. Der Agent führt den Auftrag unverändert aus; der Abgleich ist ein Hinweis mit wörtlichem Zitat aus der Regel, nie eine Sperre. Außerdem zeigen Läufe über Cloud-Anbieter jetzt ihren Fortschritt und halten an einer einstellbaren Kostengrenze an.
