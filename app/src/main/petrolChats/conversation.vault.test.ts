@@ -306,8 +306,16 @@ describe('Lernkarten: der Main kennt die Herkunft der Antwort (F04)', () => {
     if (!v.ok || !c.ok) throw new Error('send')
     const noteAnswer = v.messages[1]
     const chatAnswer = c.messages[3]
-    expect(convs.answerForCards(SENDER, VAULT, id, noteAnswer.at)).toEqual({ question: 'Wo liegt das Inventar?', answer: `${SECRET} [1].`, noteContent: true })
-    expect(convs.answerForCards(SENDER, VAULT, id, chatAnswer.at)).toEqual({ question: 'Normale Frage', answer: 'Antwort', noteContent: false })
+    expect(convs.answerForCards(SENDER, VAULT, id, noteAnswer.at)).toEqual({ question: 'Wo liegt das Inventar?', answer: `${SECRET} [1].`, noteContent: true, localOnly: false })
+    expect(convs.answerForCards(SENDER, VAULT, id, chatAnswer.at)).toEqual({ question: 'Normale Frage', answer: 'Antwort', noteContent: false, localOnly: false })
+  })
+
+  it('eine Zusammenfassung eines Zeitraums ist als nur-lokal markiert (agy F35)', async () => {
+    const { id } = created()
+    vaultImpl = async () => ({ success: true, result: { kind: 'answer', answer: 'Der Termin wurde verlegt [1].', sources: [], route: 'local', routeLabel: 'qwen', overviewRead: { read: 1, total: 1 } } })
+    const r = await convs.send(SENDER, VAULT, id, REQ({ question: 'Was ist gestern alles vorgefallen?', kind: 'vault' }))
+    if (!r.ok) throw new Error('send')
+    expect(convs.answerForCards(SENDER, VAULT, id, r.messages[1].at)).toMatchObject({ noteContent: true, localOnly: true })
   })
 
   it('keine Karten zu Meldungen, Fehlern, fremden Gesprächen oder unbekannten Antworten', async () => {

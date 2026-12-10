@@ -127,15 +127,24 @@ function findAll(question: string): Found[] {
   return found
 }
 
+// Beginnt wie eine Frage oder Aufforderung, oder enthält ein Fragezeichen.
+const WHOLE_QUESTION = /^(?:was|welche[rsnm]?|wer|wen|wem|wie|wo|wann|warum|wieso|womit|woran|worüber|wozu|gib|gebe|zeig|zeige|fasse|liste|nenne|such|suche|what|which|who|whom|how|where|when|why|give|show|summari[sz]e|list|tell|find)(?![\p{L}\d])|\?/iu
+
 function inQuotes(question: string, start: number, end: number): boolean {
   // Steht die GANZE Frage in Anführungszeichen (aus einem Beispiel kopiert, real 10.12.2026), ist
   // das kein Zitat innerhalb der Frage — sonst liefe sie still ohne Zeitraum.
+  // Nur, wenn darin erkennbar eine Frage oder Aufforderung steht: „Diese Woche“ oder "Yesterday"
+  // allein bleiben gesuchte Titel (agy F39). Ein Satzzeichen hinter dem schließenden Zeichen zählt
+  // nicht zur Frage ("Was war gestern los"?).
   const lead = question.length - question.trimStart().length
-  const body = question.trim()
+  const trimmed = question.trim()
+  const body = trimmed.replace(/[?!.\s]+$/u, '')
+  // Ein Fragezeichen direkt hinter dem schließenden Zeichen macht den Inhalt zur Frage (agy F44).
+  const askedAfter = /\?[?!.\s]*$/u.test(trimmed.slice(body.length))
   for (const re of QUOTED) {
     re.lastIndex = 0
     for (let m = re.exec(question); m; m = re.exec(question)) {
-      if (m.index === lead && m[0].length === body.length) continue
+      if (m.index === lead && m[0].length === body.length && (askedAfter || WHOLE_QUESTION.test(m[0].slice(1, -1).trim()))) continue
       if (start >= m.index && end <= m.index + m[0].length) return true
     }
   }
@@ -247,7 +256,7 @@ const TOPIC_FREE = new Set([
   'vorgefallen', 'vorgefallene', 'vorkommnisse', 'ereignis', 'ereignisse', 'geschah', 'passierte', 'war', 'waren', 'gewesen', 'alle', 'alles',
   'durchsuche', 'durchsuchen', 'durchsuch', 'dokument', 'dokumente', 'dokumenten', 'unterlagen', 'überblick',
   'übersicht', 'zusammenfassung', 'wichtig', 'wichtige', 'wichtiges', 'wichtigen', 'wichtigste', 'wichtigsten',
-  'everything', 'all', 'summary', 'overview', 'document', 'documents', 'search', 'important'
+  'everything', 'all', 'summary', 'overview', 'document', 'documents', 'search', 'important', 'from', 'that'
 ])
 // „relevant“ in jeder Beugung, auch im häufigen Tippfehler „relavant“.
 const TOPIC_FREE_STEM = /^rel[ae]vant/
@@ -266,8 +275,30 @@ export function stripTimePhrase(question: string, scope: Pick<TimeScope, 'start'
 }
 
 /** Zahl der Inhaltswörter, die ein Thema tragen können. */
+const FILLER_ACRONYMS = new Set(['OK', 'HI', 'PS', 'NO', 'JA', 'SO', 'UND', 'NB'])
+
 export function topicWordCount(text: string): number {
-  return lexicalQueryTokens(text).filter((w) => !TOPIC_FREE.has(w) && !TOPIC_FREE_STEM.test(w)).length
+  const words = lexicalQueryTokens(text).filter((w) => !TOPIC_FREE.has(w) && !TOPIC_FREE_STEM.test(w)).length
+  // Der Wortabgleich verwirft Wörter unter drei Zeichen und schreibt klein. Zwei Dinge gingen so
+  // als Thema verloren (agy F39): Kürzel in Großbuchstaben („KI“, „IT“, „EU“) und das Hauptwort
+  // „Waren“, das kleingeschrieben ein Hilfsverb ist.
+  // Gesprächskürzel sind kein Thema (agy F44).
+  const acronyms = (text.match(/(?<![\p{L}\d])\p{Lu}{2}(?![\p{L}\d])/gu) ?? []).filter((a) => !FILLER_ACRONYMS.has(a)).length
+  const goods = /(?<=[\p{L}\d,;:]\s+)Waren(?![\p{L}\d])/u.test(text) ? 1 : 0
+  return words + acronyms + goods
+}
+
+// Wörter, mit denen jemand ausdrücklich ALLES eines Zeitraums verlangt. Nur dann bleibt eine
+// Frage ohne Thema eine Überblicksfrage; ein knappes „Und diese Woche?“ ist eine Folgefrage.
+const OVERVIEW_WORDS = new Set([
+  'alles', 'alle', 'zusammenfassen', 'fasse', 'summarize', 'summarise', 'vorgefallen', 'passiert', 'geschehen', 'los', 'zusammenfassung', 'überblick', 'übersicht', 'ereignisse', 'vorkommnisse',
+  'everything', 'all', 'happened', 'summary', 'overview'
+])
+
+/** Verlangt die Frage ausdrücklich einen Überblick? Dann wird sie nicht als Folgefrage umgeschrieben (agy F36). */
+export function asksForOverview(text: string): boolean {
+  // Ohne den Auftragswort-Filter: der wirft gerade „alles“ und „Zusammenfassung“ weg (agy F43).
+  return lexicalQueryTokens(text, { dropRequestWords: false, compoundHeads: false }).some((w) => OVERVIEW_WORDS.has(w))
 }
 
 export function prepareVaultQuestion(question: string, now: Date, language: 'de' | 'en'): PreparedQuestion {

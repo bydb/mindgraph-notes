@@ -141,12 +141,13 @@ import { LOOP_LIMITS, runLoopResearch } from './llm/petrolWebLoop'
 import { DEEP_LIMITS, checkQuestionTerms, maxPagesForPlace } from '../shared/webChatDeep'
 import { isEmailDraftCloudAllowed, isPetrolVaultCloudAllowed, CLOUD_PROVIDER_META, shortenCloudModelId, type CloudProviderSettings } from '../shared/llmBackend'
 import { friendlyOllamaError, ollamaErrorDetail } from '../shared/ollamaError'
-import { WEB_CHAT_CHARS_PER_TOKEN, freezeWebSourcesToFit, stripStrayThink, petrolCloudAllowed, type QueueEntry, type WebDeepInfo, sentenceExtras, webChatCharBudget, webChatWideLimits, type WebChatWideLimits, webChatNumCtx, contextLengthFromShow, WEB_CHAT_MAX_SOURCES, WEB_CHAT_SOURCES_MAX, type WebChatProvenance, type WebChatResult, type PetrolWebRequest, type WebFetchFailure, type WebSkippedHit, type WebSource } from '../shared/webChat'
+import { WEB_CHAT_ANSWER_TOKENS, WEB_CHAT_CHARS_PER_TOKEN, freezeWebSourcesToFit, stripStrayThink, petrolCloudAllowed, type QueueEntry, type WebDeepInfo, sentenceExtras, webChatCharBudget, webChatWideLimits, type WebChatWideLimits, webChatNumCtx, contextLengthFromShow, WEB_CHAT_MAX_SOURCES, WEB_CHAT_SOURCES_MAX, type WebChatProvenance, type WebChatResult, type PetrolWebRequest, type WebFetchFailure, type WebSkippedHit, type WebSource } from '../shared/webChat'
 import { WebSnapshotStore, sanitizeScopeId, sanitizeSnapshotId } from './llm/petrolWebSnapshots'
 import { PetrolConversations, parseSendRequest, withoutImageBytes, type RouteRunInput, type RouteRunResult, type TurnTap, type VaultRunInput, type VaultRunResult, type WebProgressEvent } from './petrolChats/conversation'
 import { runVaultTurn, sendVaultToCloud } from './petrolChats/vaultTurn'
 import { resolveQuestionTime, type VaultTimeDeps } from './rag/vaultTimeFilter'
-import { readOverviewHits } from './rag/overviewHits'
+import { overviewBudgetFor, readOverviewHits } from './rag/overviewHits'
+import { resolveOverviewNote } from './rag/overviewPaths'
 import { readCanonicalFile } from './rag/vaultStore'
 import { followUpHistoryIfEnabled } from '../shared/vaultFollowUp'
 import { chatAnswerCardSource, chatCardSourceLabel } from '../shared/chatFlashcards'
@@ -6372,6 +6373,17 @@ async function petrolVaultCloudAllowedNow(cloud: { model: string; provider: 'ope
 }
 
 /** Was die Zeitauflösung einer Notiz-Frage von außen braucht — für Petrol-Chat und Notiz-Chat gleich. */
+/** Aufgelöster Vault-Pfad, kurz gemerkt: die Übersicht prüft hunderte Pfade je Frage. */
+const overviewVaultRealCache = new Map<string, { at: number; real: Promise<string> }>()
+function overviewVaultReal(vaultPath: string): Promise<string> {
+  const hit = overviewVaultRealCache.get(vaultPath)
+  if (hit && Date.now() - hit.at < 5_000) return hit.real
+  const real = fs.realpath(vaultPath)
+  real.catch(() => overviewVaultRealCache.delete(vaultPath))
+  overviewVaultRealCache.set(vaultPath, { at: Date.now(), real })
+  return real
+}
+
 function vaultTimeDeps(mgr: ReturnType<typeof getVaultRagManager>): VaultTimeDeps {
   return {
     realpath: p => fs.realpath(p),
@@ -6379,10 +6391,12 @@ function vaultTimeDeps(mgr: ReturnType<typeof getVaultRagManager>): VaultTimeDep
     policyOutdated: vaultPath => mgr.policyOutdated(vaultPath),
     now: () => Date.now(),
     datedFiles: (vaultPath, range) => mgr.datedFiles(vaultPath, range),
-    // Pfade aus dem Protokoll: nur innerhalb des Vaults, nur vorhandene Dateien.
+    // Pfade aus dem Protokoll: nur echte Markdown-Notizen im Vault, auch hinter Symlinks geprüft,
+    // nichts aus versteckten Ordnern (agy F37). Asynchron, der Vault wird je Lauf einmal aufgelöst.
     noteExists: async (vaultPath, relPath) => {
       try {
-        return (await fs.stat(validatePath(vaultPath, relPath))).isFile()
+        assertApprovedVault(vaultPath, 'vault-overview-exists')
+        return (await resolveOverviewNote(await overviewVaultReal(vaultPath), relPath)) !== null
       } catch {
         return false
       }
@@ -6412,9 +6426,14 @@ async function runPetrolVault(event: IpcMainInvokeEvent, i: VaultRunInput): Prom
         // Zeitbezug („diese Woche“): Notizdatum und Tagesprotokoll, beides lokal gelesen.
         questionTime: (vault, question, language, ignoreTimeScope) => resolveQuestionTime(vault, question, language, { ignoreTimeScope }, vaultTimeDeps(mgr)),
         // Zusammenfassung eines Zeitraums: Notizanfänge, nur innerhalb des Vaults gelesen. Der Aufrufer nutzt das nur auf dem lokalen Weg.
-        readOverviewHits: (vault, overview) => readOverviewHits(vault, overview, {
-          readCanonical: async (v, rel) => readCanonicalFile(await assertSafePath(validatePath(v, rel), 'petrol-vault-overview'))
-        }),
+        // Das Budget richtet sich nach dem Kontextfenster des lokalen Modells (agy F38).
+        readOverviewHits: async (vault, overview, model) => readOverviewHits(vault, overview, {
+          readCanonical: async (v, rel) => {
+            const real = await resolveOverviewNote(await overviewVaultReal(v), rel)
+            if (!real) throw new Error('Keine lesbare Notiz im Vault')
+            return readCanonicalFile(await assertSafePath(real, 'petrol-vault-overview'))
+          }
+        }, overviewBudgetFor(await ollamaContextLength(model), WEB_CHAT_CHARS_PER_TOKEN, WEB_CHAT_ANSWER_TOKENS)),
         // Jedes Mal frisch von der Platte: die Freigabe kann zwischen Suche und Versand entzogen werden.
         cloudAllowed: petrolVaultCloudAllowedNow,
         resolveLocal: async model => (await resolveLocalModel(model, { fresh: true })).name,
@@ -9894,6 +9913,11 @@ ipcMain.handle('petrol-conv-flashcards', async (event, vaultPath: unknown, id: u
     ? { model: r.cloud.model, provider: (r.cloud.provider === 'llmbase' ? 'llmbase' : 'openrouter') as 'openrouter' | 'llmbase' }
     : null
   let model = typeof r.model === 'string' ? r.model : ''
+  // Zusammenfassung eines Zeitraums: sie enthält Notizen, die der Index ausschließt (Mails). Die
+  // Freigabe „Notizen im Chat“ deckt das nicht — nie über einen Cloud-Anbieter (agy F35).
+  if (src.localOnly && (cloud || r.backend === 'lm-studio')) {
+    return { success: false, error: 'Diese Zusammenfassung stammt aus den Notizen eines Zeitraums und bleibt auf diesem Rechner. Lernkarten daraus gehen nur mit einem lokalen Ollama-Modell. Es wurde nichts gesendet.' }
+  }
   if (src.noteContent) {
     if (cloud) {
       const ui = await loadUISettings().catch(() => ({} as Record<string, unknown>))

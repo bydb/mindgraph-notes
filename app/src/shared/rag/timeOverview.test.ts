@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { DayLogEvent } from '../dayLog'
-import { collectOverviewNotes, groupOverview, overviewNoteName } from './timeOverview'
+import { collectOverviewNotes, groupOverview, isOverviewPath, overviewNoteName } from './timeOverview'
 
 const at = (d: number, h = 10) => new Date(2026, 11, d, h).getTime()
 const scope = { from: at(7, 0), to: new Date(2026, 11, 10, 23, 59, 59, 999).getTime() }
@@ -68,5 +68,20 @@ describe('groupOverview', () => {
 describe('overviewNoteName', () => {
   it('Dateiname ohne Ordner und Endung', () => {
     expect(overviewNoteName('100 - Projekte/202612091200 - Sitzung.md')).toBe('202612091200 - Sitzung')
+  })
+})
+
+describe('agy F37/F40 — nur Notizen, keine Doppelten', () => {
+  it('versteckte Ordner und andere Dateiarten kommen nicht in die Übersicht', () => {
+    expect(isOverviewPath('Projekte/A.md')).toBe(true)
+    expect(isOverviewPath('Projekte/A.MD')).toBe(true)
+    for (const p of ['.obsidian/daily.md', '.mindgraph/x.md', 'a/.git/b.md', 'bild.png', '.env', 'a//b.md', 'sub\\.mindgraph\\a.md', '']) expect(isOverviewPath(p)).toBe(false)
+    const notes = collectOverviewNotes([saved('.obsidian/daily.md', at(8)), saved('bild.png', at(8)), saved('A.md', at(8))], [{ path: '.trash/B.md', at: at(8) }], scope)
+    expect(notes.map((n) => n.path)).toEqual(['A.md'])
+  })
+
+  it('dieselbe Datei in anderer Schreibweise steht nur einmal da', () => {
+    const notes = collectOverviewNotes([saved('plan.md', at(9))], [{ path: 'Plan.md', at: at(8) }], scope)
+    expect(notes).toEqual([{ path: 'plan.md', reason: 'edited', at: at(9) }])
   })
 })

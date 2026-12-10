@@ -40,6 +40,24 @@ export interface VaultTimeOverview {
 
 export const OVERVIEW_MAX_NOTES = 200
 
+/**
+ * Kommt der Pfad für die Übersicht in Frage? Nur Markdown-Notizen, kein verstecktes Segment
+ * (`.mindgraph`, `.obsidian`, `.git` …) — wie `isIndexable` für den Index (agy F37). Das
+ * Tagesprotokoll kennt mehr, als eine Notiz ist.
+ */
+export function isOverviewPath(relPath: string): boolean {
+  if (relPath.includes('\\')) return false
+  const parts = relPath.split('/')
+  if (parts.some((p) => p === '' || p.startsWith('.'))) return false
+  return /\.md$/i.test(parts[parts.length - 1])
+}
+
+// Schlüssel zum Zusammenführen: auf macOS und Windows meinen `Plan.md` und `plan.md` dieselbe
+// Datei; nach einer Umbenennung nur der Schreibweise kannten Protokoll und Index verschiedene
+// (agy F40). Auf Linux fallen zwei Notizen, die sich NUR in der Schreibweise unterscheiden, hier
+// zu einem Eintrag zusammen.
+const overviewKey = (p: string): string => foldPathForMatch(p).toLowerCase()
+
 const dayStart = (ms: number): number => {
   const d = new Date(ms)
   return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
@@ -58,13 +76,13 @@ export function collectOverviewNotes(
   const byKey = new Map<string, VaultOverviewNote>()
   const inScope = (at: number) => at >= scope.from && at <= scope.to
   for (const e of [...events].sort((a, b) => a.at - b.at)) {
-    if (!inScope(e.at)) continue
-    const key = foldPathForMatch(e.note)
+    if (!inScope(e.at) || !isOverviewPath(e.note)) continue
+    const key = overviewKey(e.note)
     if (!key) continue
     let created = e.kind === 'note-saved' && e.created
     if (e.kind === 'note-moved') {
       // Den alten Pfad gibt es nicht mehr; was er trug, geht auf den neuen über.
-      const oldKey = foldPathForMatch(e.from)
+      const oldKey = overviewKey(e.from)
       const old = oldKey ? byKey.get(oldKey) : undefined
       if (old) { created = created || old.reason === 'created'; byKey.delete(oldKey) }
     }
@@ -72,8 +90,8 @@ export function collectOverviewNotes(
     byKey.set(key, { path: e.note, reason: created || prev?.reason === 'created' ? 'created' : 'edited', at: e.at })
   }
   for (const f of dated) {
-    if (!inScope(f.at)) continue
-    const key = foldPathForMatch(f.path)
+    if (!inScope(f.at) || !isOverviewPath(f.path)) continue
+    const key = overviewKey(f.path)
     if (!key || byKey.has(key)) continue
     byKey.set(key, { path: f.path, reason: 'note-date', at: f.at })
   }

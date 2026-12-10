@@ -89,8 +89,13 @@ export async function timeFilterFor(vaultPath: string, scope: Pick<TimeScope, 'f
   return { info, filters: { timeScope: { from: scope.from, to: scope.to, touched } }, events: log.state === 'ok' ? log.events : [] }
 }
 
-/** Mehr Pfade prüft die Übersicht nicht auf Vorhandensein — ein Monat voller Mails bleibt schnell. */
-const OVERVIEW_EXISTS_LIMIT = 1000
+/**
+ * Mehr Pfade prüft die Übersicht nicht auf Vorhandensein. Was darüber liegt (die ältesten),
+ * fällt weg statt ungeprüft nachzurücken (agy F40) — `total` ist dann eine Untergrenze.
+ */
+export const OVERVIEW_EXISTS_LIMIT = 2000
+/** So viele Pfade prüft die Übersicht gleichzeitig; dazwischen kommt der Hauptprozess zum Zug. */
+const OVERVIEW_EXISTS_BATCH = 50
 
 /**
  * Die Notizen eines Zeitraums als Liste (Fragen ohne Thema). Nur Pfade und Zeitpunkte, kein
@@ -108,8 +113,13 @@ export async function overviewFor(
   if (deps.noteExists) {
     const exists = deps.noteExists
     const head = notes.slice(0, OVERVIEW_EXISTS_LIMIT)
-    const alive = await Promise.all(head.map((n) => exists(vaultPath, n.path).catch(() => false)))
-    notes = [...head.filter((_, i) => alive[i]), ...notes.slice(OVERVIEW_EXISTS_LIMIT)]
+    const alive: typeof head = []
+    for (let i = 0; i < head.length; i += OVERVIEW_EXISTS_BATCH) {
+      const batch = head.slice(i, i + OVERVIEW_EXISTS_BATCH)
+      const ok = await Promise.all(batch.map((n) => exists(vaultPath, n.path).catch(() => false)))
+      alive.push(...batch.filter((_, j) => ok[j]))
+    }
+    notes = alive
   }
   return groupOverview(notes)
 }

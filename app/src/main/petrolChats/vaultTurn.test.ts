@@ -428,6 +428,24 @@ describe('Zeitbezug (notizen-chat-zeitbezug.md, Rev. 3)', () => {
       deps.stream = async (route, messages) => { streamed.push({ route, messages }); return 'Der Termin wurde verlegt [1].' }
     }
 
+    it('eine ausdrückliche Überblicksfrage wird nie umgeschrieben — auch nicht als Folgefrage über die Cloud (agy F36)', async () => {
+      withOverview()
+      deps.cloudAllowed = async () => true
+      const r = await run({ ...INPUT, question: SUMMARY_Q, cloud: CLOUD, history: [{ question: 'Was steht zu Projekt Alpha?' }] })
+      expect(streamed).toHaveLength(0)
+      expect(reads).toBe(0)
+      expect(r.result).toMatchObject({ kind: 'not-found', reason: 'needs-topic', summaryLocalOnly: true })
+    })
+
+    it('das Modell des lokalen Wegs reist zum Leser mit (Budget nach Kontextfenster, agy F38)', async () => {
+      withOverview()
+      const models: string[] = []
+      deps.readOverviewHits = async (_v, _o, model) => { models.push(model); return { hits: [], read: 0, total: 2 } }
+      await run({ ...INPUT, question: SUMMARY_Q })
+      expect(models).toHaveLength(1)
+      expect(models[0]).toBeTruthy()
+    })
+
     it('lokal: liest die Notizen des Zeitraums und lässt daraus zusammenfassen, ohne Suche', async () => {
       withOverview()
       const r = await run({ ...INPUT, question: SUMMARY_Q })

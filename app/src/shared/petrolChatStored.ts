@@ -253,7 +253,7 @@ const storedTimeScope = shape({
   dayLog: oneOf('ok', 'missing', 'broken'), loggedSince: maybe(num), gaps: maybe(bool)
 })
 const storedOverviewNote = shape({
-  path: prim(x => typeof x === 'string' && x.length <= 1000),
+  path: prim(x => typeof x === 'string' && x.length <= 1024),
   reason: oneOf('created', 'edited', 'note-date'),
   at: num
 })

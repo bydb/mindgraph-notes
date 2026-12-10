@@ -421,7 +421,7 @@ export const NotesChat: React.FC<NotesChatProps> = ({ onClose, modeRequest }) =>
     const canRetry = !!scope && v.reason !== 'needs-topic' && msg.vaultPath === vaultPath && contextMode === 'vault' && !!msg.question
     return (
       <div className="nc-vault-time">
-        {v.overview && <VaultTimeOverviewList overview={v.overview} />}
+        {v.overview && <VaultTimeOverviewList overview={v.overview} vaultPath={msg.vaultPath} />}
         {scope && (
           <div className="nc-vault-scope">
             {t('petrolChat.vaultScopeLabel', { range: scope.label })}

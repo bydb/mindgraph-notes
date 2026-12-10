@@ -10,6 +10,8 @@ export async function openVaultNote(relPath: string): Promise<boolean> {
       const abs = `${vault}/${relPath}`
       const content = await window.electronAPI.readFile(abs)
       note = await createNoteFromFile(abs, relPath, content)
+      // Vault inzwischen gewechselt: die Notiz gehört nicht in den neuen Bestand (agy F41).
+      if (useNotesStore.getState().vaultPath !== vault) return false
       useNotesStore.getState().addNote(note)
     }
     useNotesStore.getState().selectNote(note.id)

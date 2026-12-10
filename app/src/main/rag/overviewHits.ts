@@ -12,6 +12,7 @@
  */
 
 import { frontmatterEndOffset } from '../../shared/rag/chunking'
+import { isDerivedAiNote } from '../../shared/rag/indexPolicy'
 import type { VaultOverviewNote, VaultTimeOverview } from '../../shared/rag/timeOverview'
 import { sha256Hex, type CanonicalFile } from './vaultStore'
 import type { VaultHit } from './vaultRetrieve'
@@ -22,10 +23,27 @@ export const OVERVIEW_SUMMARY_MAX_NOTES = 60
 export const OVERVIEW_NOTE_MAX = 1_500
 export const OVERVIEW_NOTE_MIN = 400
 
-/** Auszugslänge je Notiz: das Budget gleichmäßig verteilt, in festen Grenzen. */
-export function overviewNoteCap(count: number): number {
-  if (count <= 0) return OVERVIEW_NOTE_MAX
-  return Math.max(OVERVIEW_NOTE_MIN, Math.min(OVERVIEW_NOTE_MAX, Math.floor(OVERVIEW_SUMMARY_BUDGET / count)))
+/** Je Notiz kommen Quellenkopf und Trenner dazu (`vaultPrompt.ts`): bis 120 Zeichen Name plus Rahmen. */
+export const OVERVIEW_NOTE_OVERHEAD = 140
+/** Systemtext, Zeitblock und Frage — fester Teil des Prompts neben den Auszügen. */
+export const OVERVIEW_FIXED_CHARS = 4_500
+
+/**
+ * Zeichenbudget für Auszüge samt Köpfen, passend zum Kontextfenster des lokalen Modells (agy F38).
+ * Ohne Anpassung sprengte der Prompt ein 8k-Fenster, und Ollama schnitt ihn still VORNE ab — dort
+ * stehen die Regeln und der UNTRUSTED-Rahmen. `charsPerToken` und `answerTokens` wie bei
+ * Webantworten. Unbekanntes Fenster: der Standardwert.
+ */
+export function overviewBudgetFor(contextTokens: number | null, charsPerToken: number, answerTokens: number): number {
+  if (!contextTokens || contextTokens <= 0) return OVERVIEW_SUMMARY_BUDGET
+  return Math.max(0, Math.min(OVERVIEW_SUMMARY_BUDGET, (contextTokens - answerTokens) * charsPerToken - OVERVIEW_FIXED_CHARS))
+}
+
+/** Wie viele Notizen und wie viele Zeichen je Notiz in das Budget passen. */
+export function overviewPlan(available: number, budget = OVERVIEW_SUMMARY_BUDGET): { count: number; cap: number } {
+  const count = Math.max(0, Math.min(available, OVERVIEW_SUMMARY_MAX_NOTES, Math.floor(budget / (OVERVIEW_NOTE_MIN + OVERVIEW_NOTE_OVERHEAD))))
+  if (count === 0) return { count: 0, cap: 0 }
+  return { count, cap: Math.max(OVERVIEW_NOTE_MIN, Math.min(OVERVIEW_NOTE_MAX, Math.floor(budget / count) - OVERVIEW_NOTE_OVERHEAD)) }
 }
 
 /**
@@ -38,6 +56,8 @@ export function overviewExcerptSpan(canonical: string, cap: number): { start: nu
   while (start < canonical.length && /\s/.test(canonical[start])) start++
   if (start >= canonical.length) return null
   let end = Math.min(canonical.length, start + cap)
+  // Nicht mitten in einem Surrogatpaar schneiden (Emoji) — sonst endet der Auszug mit einem halben Zeichen.
+  if (end < canonical.length && end > start && /[\uD800-\uDBFF]/.test(canonical[end - 1])) end--
   if (end < canonical.length) {
     const lineEnd = canonical.lastIndexOf('\n', end)
     // Nur an der Zeile kürzen, wenn dabei mehr als die Hälfte stehen bleibt.
@@ -62,13 +82,17 @@ export interface OverviewHits {
 export async function readOverviewHits(
   vaultPath: string,
   overview: VaultTimeOverview,
-  deps: { readCanonical(vaultPath: string, relPath: string): Promise<CanonicalFile> }
+  deps: { readCanonical(vaultPath: string, relPath: string): Promise<CanonicalFile> },
+  budget = OVERVIEW_SUMMARY_BUDGET
 ): Promise<OverviewHits> {
-  const notes: VaultOverviewNote[] = overview.days.flatMap((d) => d.notes).slice(0, OVERVIEW_SUMMARY_MAX_NOTES)
-  const cap = overviewNoteCap(notes.length)
+  const all: VaultOverviewNote[] = overview.days.flatMap((d) => d.notes)
+  const { count, cap } = overviewPlan(all.length, budget)
+  const notes = all.slice(0, count)
   const read = await Promise.all(notes.map(async (n): Promise<VaultHit | null> => {
     try {
       const file = await deps.readCanonical(vaultPath, n.path)
+      // Gespeicherte Chat-Antworten und Brain-Tagesnotizen sind selbst KI-Text — nie als Quelle (agy F37).
+      if (isDerivedAiNote(file.canonical)) return null
       const span = overviewExcerptSpan(file.canonical, cap)
       if (!span) return null
       const text = file.canonical.slice(span.start, span.end)

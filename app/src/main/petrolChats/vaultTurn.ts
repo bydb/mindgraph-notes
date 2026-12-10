@@ -25,7 +25,7 @@ import { answerFromVault, VAULT_QUESTION_MAX, type VaultAnswerMessages } from '.
 import { stripStrayThink } from '../../shared/webChat'
 import { buildVaultFollowUpMessages, parseVaultFollowUpReply, type VaultFollowUpTurn } from '../../shared/vaultFollowUp'
 import type { VaultQueryFilters } from '../../shared/rag/vaultIndex'
-import { asksForChanges, prepareVaultQuestion, topicWordCount } from '../../shared/rag/timeScope'
+import { asksForChanges, asksForOverview, prepareVaultQuestion, topicWordCount } from '../../shared/rag/timeScope'
 import { scopeReasonFor, type VaultQuestionTime } from '../rag/vaultTimeFilter'
 import type { OverviewHits } from '../rag/overviewHits'
 import type { VaultTimeOverview } from '../../shared/rag/timeOverview'
@@ -72,7 +72,7 @@ export interface VaultTurnDeps {
    * geht nie an einen Cloud-Anbieter (Nutzerentscheidung 10.12.2026). Fehlt die Funktion, bleibt
    * es bei der Liste.
    */
-  readOverviewHits?(vault: string, overview: VaultTimeOverview): Promise<OverviewHits>
+  readOverviewHits?(vault: string, overview: VaultTimeOverview, model: string): Promise<OverviewHits>
   /** Freigabe 'petrol-vault' — bei JEDEM Aufruf frisch aus den gespeicherten Einstellungen. */
   cloudAllowed(cloud: { model: string; provider: 'openrouter' | 'llmbase' }): Promise<boolean>
   /** Nachweislich lokales Ollama-Modell oder Fehler (`resolveLocalModel`, frisch). Liefert den Namen. */
@@ -185,12 +185,30 @@ export async function runVaultTurn(
   }
   if (!queryable) return { success: true, result: { kind: 'unavailable', sources: [], ...routeInfo, error: VAULT_TURN_ERRORS.notQueryable } }
 
+  // Zeitbezug: nur aus der getippten Frage, und VOR dem Umschreiben (agy F36) — eine ausdrückliche
+  // Überblicksfrage darf gar nicht erst an ein Modell gehen, um umgeschrieben zu werden. Ein Ausfall (Protokoll, Indexstand) heißt: ohne
+  // Zeitbezug weiter, wie vor dieser Funktion.
+  const language = await deps.language()
+  let time: VaultQuestionTime | null = null
+  if (deps.questionTime) {
+    try {
+      time = await deps.questionTime(input.vault, input.question, language, input.ignoreTimeScope === true)
+    } catch (err) {
+      deps.log?.(`[petrol-vault] Zeitbezug nicht auflösbar, es wird ohne Zeitraum gesucht: ${err instanceof Error ? err.message : String(err)}`)
+    }
+    if (signal.aborted) return { success: false, error: 'Abgebrochen.' }
+  }
+  // „Was ist gestern alles vorgefallen?“ ist keine Folgefrage: umgeschrieben bekäme sie das Thema
+  // der Vorfrage angehängt und liefe still als thematische Suche. Ein knappes „Und diese Woche?“
+  // wird weiter umgeschrieben (agy F30).
+  const explicitOverview = time?.needsTopic === true && asksForOverview(input.question)
+
   // 3. Folgefrage eigenständig machen (Stufe 3). Derselbe Modellweg, dieselbe Freigabe — `stream`
   // prüft sie beim Cloud-Weg unmittelbar vor dem Versand erneut. Jeder Ausfall heißt: mit der
   // getippten Frage weiter; nur ein Abbruch oder eine entzogene Freigabe beendet den Wechsel.
   let question = input.question
   let rewritten: string | undefined
-  if (input.history?.length) {
+  if (input.history?.length && !explicitOverview) {
     deps.onPhase?.('rewrite')
     try {
       const reply = await deps.stream(route, buildVaultFollowUpMessages(input.question, input.history, deps.sanitize), AbortSignal.any([signal, AbortSignal.timeout(REWRITE_TIMEOUT_MS)]), () => undefined)
@@ -204,18 +222,6 @@ export async function runVaultTurn(
     if (signal.aborted) return { success: false, error: 'Abgebrochen.' }
   }
   deps.onPhase?.('search')
-  // Zeitbezug: nur aus der getippten Frage. Ein Ausfall (Protokoll, Indexstand) heißt: ohne
-  // Zeitbezug weiter, wie vor dieser Funktion.
-  const language = await deps.language()
-  let time: VaultQuestionTime | null = null
-  if (deps.questionTime) {
-    try {
-      time = await deps.questionTime(input.vault, input.question, language, input.ignoreTimeScope === true)
-    } catch (err) {
-      deps.log?.(`[petrol-vault] Zeitbezug nicht auflösbar, es wird ohne Zeitraum gesucht: ${err instanceof Error ? err.message : String(err)}`)
-    }
-    if (signal.aborted) return { success: false, error: 'Abgebrochen.' }
-  }
   const scope = time?.info ?? null
   const filters = scope ? time?.filters : undefined
   // Suchtext je Fassung: mit Zeitraum ohne die Zeitwendung — sie zöge sonst Abschnitte nach
@@ -281,7 +287,7 @@ export async function runVaultTurn(
   let summary: { read: number; total: number } | null = null
   if (overview && answerTime && route.kind === 'local' && deps.readOverviewHits) {
     try {
-      const got = await deps.readOverviewHits(input.vault, overview)
+      const got = await deps.readOverviewHits(input.vault, overview, route.model)
       if (signal.aborted) return { success: false, error: 'Abgebrochen.' }
       if (got.hits.length > 0) {
         prepared = { hits: got.hits, belowFloor: false, noFreshSource: false, bestScore: null, candidatesConsidered: got.hits.length, staleFiles: [], identity: { model: '', digest: '' }, excludeMismatch: false }

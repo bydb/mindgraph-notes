@@ -1,14 +1,30 @@
 import { describe, expect, it } from 'vitest'
-import { OVERVIEW_NOTE_MAX, OVERVIEW_NOTE_MIN, OVERVIEW_SUMMARY_MAX_NOTES, overviewExcerptSpan, overviewNoteCap, readOverviewHits } from './overviewHits'
+import { OVERVIEW_NOTE_MAX, OVERVIEW_NOTE_OVERHEAD, OVERVIEW_SUMMARY_BUDGET, OVERVIEW_SUMMARY_MAX_NOTES, overviewBudgetFor, overviewExcerptSpan, overviewPlan, readOverviewHits } from './overviewHits'
 import { sha256Hex } from './vaultStore'
 import type { VaultTimeOverview } from '../../shared/rag/timeOverview'
 
-describe('overviewNoteCap', () => {
-  it('verteilt das Budget in festen Grenzen', () => {
-    expect(overviewNoteCap(1)).toBe(OVERVIEW_NOTE_MAX)
-    expect(overviewNoteCap(19)).toBe(1263)
-    expect(overviewNoteCap(60)).toBe(OVERVIEW_NOTE_MIN)
-    expect(overviewNoteCap(0)).toBe(OVERVIEW_NOTE_MAX)
+describe('overviewPlan / overviewBudgetFor (agy F38)', () => {
+  it('verteilt das Budget in festen Grenzen und rechnet die Quellenköpfe mit', () => {
+    expect(overviewPlan(1)).toEqual({ count: 1, cap: OVERVIEW_NOTE_MAX })
+    expect(overviewPlan(19)).toEqual({ count: 19, cap: 1123 })
+    expect(overviewPlan(200)).toEqual({ count: 44, cap: 405 })
+    expect(overviewPlan(0)).toEqual({ count: 0, cap: 0 })
+  })
+
+  it('der ganze Prompt bleibt im Budget', () => {
+    for (const n of [1, 19, 44, 71, 200]) {
+      const { count, cap } = overviewPlan(n)
+      expect(count * (cap + OVERVIEW_NOTE_OVERHEAD)).toBeLessThanOrEqual(OVERVIEW_SUMMARY_BUDGET)
+    }
+  })
+
+  it('ein 8k-Modell bekommt weniger, ein großes oder unbekanntes das volle Budget', () => {
+    expect(overviewBudgetFor(8192, 3, 1536)).toBe(15468)
+    expect(overviewBudgetFor(32768, 3, 1536)).toBe(OVERVIEW_SUMMARY_BUDGET)
+    expect(overviewBudgetFor(null, 3, 1536)).toBe(OVERVIEW_SUMMARY_BUDGET)
+    expect(overviewBudgetFor(2048, 3, 1536)).toBe(0)
+    expect(overviewPlan(71, 15468)).toEqual({ count: 28, cap: 412 })
+    expect(overviewPlan(5, 0)).toEqual({ count: 0, cap: 0 })
   })
 })
 
@@ -28,6 +44,12 @@ describe('overviewExcerptSpan', () => {
   it('kürzt hart, wenn die Notiz eine einzige lange Zeile ist', () => {
     const span = overviewExcerptSpan('x'.repeat(500), 100)!
     expect(span).toEqual({ start: 0, end: 100 })
+  })
+
+  it('schneidet nicht mitten in einem Emoji', () => {
+    const c = `${'a'.repeat(399)}\u{1F525}${'b'.repeat(50)}`
+    const span = overviewExcerptSpan(c, 400)!
+    expect(c.slice(span.start, span.end)).toBe('a'.repeat(399))
   })
 
   it('nur Frontmatter oder leer: kein Auszug', () => {
@@ -55,12 +77,18 @@ describe('readOverviewHits', () => {
     expect(files['A.md'].slice(h.sourceStart, h.sourceEnd)).toBe(h.text)
   })
 
-  it('liest höchstens die jüngsten Notizen bis zur Obergrenze', async () => {
+  it('liest höchstens so viele der jüngsten Notizen, wie ins Budget passen', async () => {
     const many = Array.from({ length: OVERVIEW_SUMMARY_MAX_NOTES + 5 }, (_, i) => `N${i}.md`)
     const seen: string[] = []
     const r = await readOverviewHits('/v', overview(many), { readCanonical: async (_v, rel) => { seen.push(rel); return { canonical: 'Text', sourceHash: 'h', mtime: 0, size: 4 } } })
-    expect(seen).toHaveLength(OVERVIEW_SUMMARY_MAX_NOTES)
-    expect(r).toMatchObject({ read: OVERVIEW_SUMMARY_MAX_NOTES, total: OVERVIEW_SUMMARY_MAX_NOTES + 5 })
+    expect(seen).toHaveLength(44)
+    expect(seen[0]).toBe('N0.md')
+    expect(r).toMatchObject({ read: 44, total: OVERVIEW_SUMMARY_MAX_NOTES + 5 })
+  })
+
+  it('eine gespeicherte Chat-Antwort wird nie zur Quelle', async () => {
+    const r = await readOverviewHits('/v', overview(['KI.md', 'A.md']), { readCanonical: async (v, rel) => rel === 'KI.md' ? { canonical: '---\nki-typ: vault-chat-antwort\n---\nAlte Antwort', sourceHash: 'k', mtime: 0, size: 1 } : deps.readCanonical(v, rel) })
+    expect(r.hits.map((h) => h.fileRel)).toEqual(['A.md'])
   })
 
   it('ein eigenes Notizdatum bleibt als Zeitbeleg erkennbar', async () => {

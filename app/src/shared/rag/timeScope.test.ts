@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { formatScopeLabel, formatToday, prepareVaultQuestion, resolveTimeScope, stripTimePhrase, topicWordCount } from './timeScope'
+import { asksForOverview, formatScopeLabel, formatToday, prepareVaultQuestion, resolveTimeScope, stripTimePhrase, topicWordCount } from './timeScope'
 
 // Samstag, 05.12.2026, 10:30 Ortszeit. Montag dieser Woche ist der 30.11.
 const NOW = new Date(2026, 11, 5, 10, 30)
@@ -247,5 +247,62 @@ describe('resolveTimeScope — die ganze Frage in Anführungszeichen', () => {
     const p = prepareVaultQuestion('„Was ist gestern alles vorgefallen? Gib mir eine Zusammenfassung.“', now, 'de')
     expect(p.scope?.label).toBe('09.12.2026')
     expect(p.needsTopic).toBe(true)
+  })
+})
+
+describe('agy F39 — Thema trotz kurzer oder mehrdeutiger Wörter, Zitate bleiben Zitate', () => {
+  const now = new Date(2026, 11, 10, 11)
+  it.each([
+    'Welche wichtigen Dokumente zu KI gab es gestern?',
+    'Alle wichtigen Dokumente zu EU von dieser Woche',
+    'Which important HR documents changed this week?',
+    'Welche Waren gab es gestern?'
+  ])('hat ein Thema: %s', (q) => {
+    const p = prepareVaultQuestion(q, now, 'de')
+    expect(p.scope).not.toBeNull()
+    expect(p.needsTopic).toBe(false)
+  })
+
+  it.each([
+    'Was waren die wichtigsten Ereignisse diese Woche?',
+    'Give me a summary of everything from yesterday',
+    'Summarize everything that happened this week'
+  ])('bleibt ohne Thema: %s', (q) => {
+    expect(prepareVaultQuestion(q, now, 'de').needsTopic).toBe(true)
+  })
+
+  it.each(['„Diese Woche“', '"Yesterday"', '"Gestern war alles gut"'])('gesuchter Titel bleibt ein Zitat: %s', (q) => {
+    expect(resolveTimeScope(q, now, 'de')).toBeNull()
+  })
+
+  it('Satzzeichen hinter dem schließenden Zeichen gehört nicht zur Frage', () => {
+    expect(resolveTimeScope('"Was war gestern los"?', now, 'de')).not.toBeNull()
+  })
+
+  it('asksForOverview trennt Überblick von knapper Folgefrage', () => {
+    expect(asksForOverview('Was ist gestern alles vorgefallen? Gib mir eine Zusammenfassung')).toBe(true)
+    expect(asksForOverview('Und diese Woche?')).toBe(false)
+    expect(asksForOverview('Und gestern?')).toBe(false)
+  })
+})
+
+describe('agy F43/F44 — Nachprüfung', () => {
+  const now = new Date(2026, 11, 10, 11)
+  it.each([
+    'Gib mir eine Zusammenfassung von gestern',
+    'Was war gestern alles?',
+    'Give me a summary of yesterday',
+    'Fasse diese Woche zusammen'
+  ])('ist eine Überblicksfrage: %s', (q) => {
+    expect(prepareVaultQuestion(q, now, 'de').needsTopic).toBe(true)
+    expect(asksForOverview(q)).toBe(true)
+  })
+
+  it.each(['OK, was ist gestern alles passiert?', 'HI, gib mir eine Zusammenfassung von gestern'])('Gesprächskürzel sind kein Thema: %s', (q) => {
+    expect(prepareVaultQuestion(q, now, 'de').needsTopic).toBe(true)
+  })
+
+  it.each(['"Hast du gestern etwas notiert"?', '"Did anything happen yesterday"?'])('Fragezeichen hinter dem Zitat: %s', (q) => {
+    expect(resolveTimeScope(q, now, 'de')).not.toBeNull()
   })
 })

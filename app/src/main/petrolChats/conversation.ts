@@ -717,7 +717,7 @@ export class PetrolConversations {
    * Für eine Notiz-Antwort darf der Kartentext nur dorthin, wohin auch ein Notiz-Wechsel dürfte.
    * Kein Text aus dem Renderer — sonst entschiede wieder dessen aktueller Modellweg.
    */
-  answerForCards(senderId: number, vault: string | null, id: unknown, at: unknown): { question: string; answer: string; noteContent: boolean } | { error: string } {
+  answerForCards(senderId: number, vault: string | null, id: unknown, at: unknown): { question: string; answer: string; noteContent: boolean; localOnly: boolean } | { error: string } {
     const conv = this.get(senderId, vault, id)
     if ('error' in conv) return { error: conv.error }
     const i = conv.messages.findIndex(m => m.role === 'assistant' && m.at === at)
@@ -725,7 +725,7 @@ export class PetrolConversations {
     if (!a || a.error || a.stopped || a.appNote || !a.content.trim()) return { error: 'Zu dieser Antwort gibt es keine Lernkarten.' }
     let question = ''
     for (let j = i - 1; j >= 0; j--) if (conv.messages[j].role === 'user') { question = conv.messages[j].content; break }
-    return { question, answer: a.web?.answer ?? a.content, noteContent: carriesNoteContent(a) }
+    return { question, answer: a.web?.answer ?? a.content, noteContent: carriesNoteContent(a), localOnly: Boolean(a.vault?.overviewRead) }
   }
 
   /** Welches Fenster hat dieses Gespräch offen? null = keins. */
