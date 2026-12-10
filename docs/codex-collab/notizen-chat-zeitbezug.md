@@ -582,6 +582,156 @@ Alle drei geprüften Punkte der Runde 5 sind sauber umgesetzt, ohne neue Fehler 
 2. **F33 (`timeScope.ts:107-108`):** Beide Muster für einfache Anführungszeichen erlauben wortinterne Apostrophe (`(?<=[\p{L}\d])'(?=[\p{L}\d])` bzw. `’`) und prüfen am Abschluss `(?![\p{L}\d])`. `"What does 'today's plan' mean in report W22?"` und `"What does ‘the team’s plan today’ mean in report W22?"` werden als Zitat erkannt (`null`). Echte Zeitfragen mit Possessiv-Apostroph (`"What did I note in project's file yesterday?"`, `"project’s file yesterday"`) sowie mit zwei getrennten Zitaten um eine Zeitangabe (`"What did I note in 'Alpha' yesterday about 'Beta'?"`, `"‚Alpha‘ gestern zu ‚Beta‘"`) werden weiter korrekt mit Zeitraum erkannt; beide Alternativen in der Wiederholung sind disjunkt (kein Backtracking-Risiko).
 3. **`vaultPrompt.ts:55-60`:** Ohne `time` bleiben `timeDe`/`timeEn` leer und der Prompt für DE und EN zeichengleich zum Stand vor dem Zeitbezug (SHA-256-Prüfsummentest `vaultPrompt.test.ts:79-83`). Mit `time` steht die neue Zeile in DE (`:56`) und EN (`:59`) inhaltlich deckungsgleich vor dem `UNTRUSTED`-Block und lässt Quellenköpfe unverändert.
 
+### F35 — Lernkarten (`petrol-conv-flashcards`) schicken lokale Zeitraum-Zusammenfassungen samt Mail-Inhalten in die Cloud
+Schwere: hoch
+ADR-Stelle: Stufe 2, Prüfpunkt 1 (`app/src/main/petrolChats/vaultTurn.ts:280-296,338`, `app/src/main/petrolChats/conversation.ts:584,720-729`, `app/src/main/index.ts:9886-9916`, `app/src/renderer/components/Agent/PetrolChat.tsx:724,777-798`)
+Status: [OFFEN]
+Bei einer Zeitraumfrage ohne Thema liest `runVaultTurn` (`vaultTurn.ts:282-296`) auf dem lokalen Weg die Anfänge aller Notizen der Übersicht — ausdrücklich auch Mail-Notizen aus vom Vault-Index ausgeschlossenen Ordnern — und speichert die erzeugte Zusammenfassung als `origin: 'vault'` mit `vault.overviewRead` (`vaultTurn.ts:338`, `conversation.ts:584`). Der Abfluss über Lernkarten hebt die Grenze „Mail-Inhalte nie in die Cloud“ jedoch auf:
+
+- `answerForCards` (`conversation.ts:720-729`) gibt nur `{ question, answer, noteContent: carriesNoteContent(a) }` zurück und unterscheidet nicht zwischen einer regulären Index-Antwort und einer lokal erzwungenen Zeitraum-Zusammenfassung (`a.vault?.overviewRead`).
+- `petrol-conv-flashcards` (`index.ts:9891-9916`) prüft bei `src.noteContent && cloud` lediglich `isPetrolVaultCloudAllowed(cloud, ...)`. Hat der Nutzer die Cloud-Freigabe `petrol-vault` für indexierte Notizen erteilt (bei denen Mail-Ordner ausgeschlossen sind) und wechselt später im Gespräch auf dieses Cloud-Modell, sendet `generateFlashcards` (`:9916`) den kompletten Antworttext der lokalen Zeitraum-Zusammenfassung — einschließlich zusammengefasster Mail-Inhalte — an den Cloud-Anbieter.
+- In der Oberfläche (`PetrolChat.tsx:724, 777-798`) reicht es dafür aus, dass irgendeine andere Nachricht im selben Gespräch `learningChat` auslöst (`msg.learning` oder `looksLikeLearning`): dann erscheint der Knopf „Lernkarten“ auch unter der lokalen Zeitraum-Zusammenfassung (`!msg.restored`) und schickt sie über `activeCloudRoute` (`:793`) an den Main. Auf IPC-Ebene (`petrol-conv-flashcards`) gibt es weder eine `learningChat`- noch eine `restored`-Sperre.
+
+Konkretes Beispiel: Im Gespräch wird zuerst eine Lernfrage gestellt (oder ein Web-Wechsel mit `learning: true`), dann auf lokalem Ollama `"Was ist gestern alles vorgefallen? Gib mir eine Zusammenfassung"` (fasst 16 Mail-Notizen zusammen), danach Modellauswahl auf OpenRouter mit aktivem `petrol-vault` und Klick auf „Lernkarten“ unter der Zusammenfassung → der Text der Mail-Zusammenfassung wird an OpenRouter gesendet.
+
+Vorschlag: `answerForCards` (`conversation.ts:720-729`) um ein Flag `localOnly: Boolean(a.vault?.overviewRead)` erweitern; in `petrol-conv-flashcards` (`index.ts:9897-9908`) bei `src.localOnly && cloud` hart ablehnen (unabhängig von `petrol-vault`, eigene Fehlermeldung wie `vaultSummaryLocalOnly`), und in `PetrolChat.tsx:777` den Lernkarten-Knopf unter Zeitraum-Zusammenfassungen bei aktivem Cloud-Weg (oder generell bei `msg.vault?.overviewRead`) sperren.
+
+### F36 — Folgefragen-Umschreibung läuft vor `questionTime`: Cloud-Versand trotz „nichts gesendet / kein Modell gefragt“ und stilles Umbiegen von Überblicksfragen
+Schwere: hoch
+ADR-Stelle: Stufe 2, Prüfpunkt 1 (`app/src/main/petrolChats/vaultTurn.ts:193-205,213,243-250,273,320`, `app/src/renderer/components/Agent/PetrolChat.tsx:960-961`, `app/src/renderer/utils/i18n/petrolChat.ts:143-148,607-612`)
+Status: [OFFEN]
+In `runVaultTurn` läuft Schritt 3 (Umschreiben einer Folgefrage per `deps.stream(route, buildVaultFollowUpMessages(...))`, `vaultTurn.ts:193-205`) **vor** `deps.questionTime` (`:213`). Bei eingeschaltetem `petrolVaultFollowUp` und mindestens einer früheren beantworteten Notiz-Frage im Gespräch (`input.history.length > 0`) entstehen zwei Fehler:
+
+1. **Cloud-Modellaufruf + unwahre Meldung „es wurde kein Modell gefragt“ (Regression zu F30):** Auf dem Cloud-Weg wird bei `"Was ist gestern alles vorgefallen? Gib mir eine Zusammenfassung"` in Zeile `196` zuerst ein Cloud-Aufruf mit der Frage und bis zu drei früheren Vault-Fragen gesendet (Notizinhalte gehen dabei nicht mit, wohl aber die Fragen an den Cloud-Anbieter — die Kernaussage „auf dem Cloud-Weg wird nichts gesendet“ hält also nicht). Gibt das Modell die Frage unverändert zurück (`parsed === null`), liefert Zeile `320` `kind: 'not-found', reason: 'needs-topic', overview, summaryLocalOnly: true`. `PetrolChat.tsx:961` rendert darauf `petrolChat.vaultOverviewLead` (`i18n/petrolChat.ts:144, 608`: „Die Liste stammt von der App, es wurde kein Modell gefragt.“) bzw. bei leerer Übersicht `vaultOverviewEmpty` (`:148, 612`: „Es wurde kein Modell gefragt.“) — obwohl unmittelbar davor ein Modell (auf dem Cloud-Weg sogar extern) aufgerufen wurde. Exakt diese Fehlaussage wurde in F30 für `vaultNeedsTopic` (`:143, 607`) bereits entfernt und ist in den beiden neuen Texten zurückgekehrt.
+2. **Überblicksfrage wird still zu einer thematischen Suche umgebogen:** Hängt das Umschreib-Modell einer allgemeinen Überblicksfrage („Was ist gestern alles vorgefallen?“) das Thema der Vorfrage an („Was ist gestern alles zu Projekt Alpha vorgefallen?“), ist `typedNeedsTopic` zwar `true` (`:243`), `:246` behält `rewritten` (da `topicWordCount >= 1`), `:250` überspringt die Gegenprobe und `:273` setzt `answerTime.needsTopic = false`. Statt der Tagesübersicht bzw. lokalen Zusammenfassung (inkl. Mail-Notizen) läuft still eine thematische Index-Suche nur zu „Projekt Alpha“.
+
+Konkretes Beispiel: Turn 1: `"Was steht zu Projekt Alpha?"` (beantwortet). Turn 2 auf Cloud-Modell mit aktivem `petrolVaultFollowUp`: `"Was ist gestern alles vorgefallen? Gib mir eine Zusammenfassung."` → Cloud-API wird in `vaultTurn.ts:196` aufgerufen; antwortet das Modell unverändert, zeigt die UI „es wurde kein Modell gefragt“, ergänzt es „Projekt Alpha“, entfällt die Übersicht komplett.
+
+Vorschlag: `prepareVaultQuestion` / `deps.questionTime` vor dem Umschreiben ausführen und bei expliziten Überblicksfragen (oder allgemein auf dem Cloud-Weg, wenn `needsTopic` zutrifft und kein kurzer Rückbezug vorliegt) keinen Umschreib-Aufruf starten. In `vaultOverviewLead` und `vaultOverviewEmpty` (`i18n/petrolChat.ts:144, 148, 608, 612`) wie in `vaultNeedsTopic` keine pauschale Behauptung „es wurde kein Modell gefragt“ ausgeben, solange ein vorgelagerter Umschreib-Schritt möglich ist.
+
+### F37 — Pfadprüfung für Tagesprotokoll-Pfade lässt versteckte Ordner (`.mindgraph`, `.git`, `.obsidian`), Nicht-Markdown-Dateien, interne Symlinks, abgeleitete KI-Notizen und unbegrenzte Dateigrößen durch
+Schwere: hoch
+ADR-Stelle: Stufe 2, Prüfpunkt 2 (`app/src/main/index.ts:6383-6389,6415-6417,2491-2495`, `app/src/main/rag/overviewHits.ts:69-95`, `app/src/main/rag/vaultStore.ts:68-72`, `app/src/main/dayLog.ts:52,104-106,208-210`, `app/src/shared/dayLog.ts:163-173`, `app/src/shared/rag/indexPolicy.ts:3-6,37-44`)
+Status: [OFFEN]
+Lexische Pfadausbrüche (`../`) und Symlinks **aus dem Vault heraus** fangen `validatePath` (`resolveInsideBase`, `safePath.ts:66-77`) und `assertSafePath` (`index.ts:1414-1438`) zuverlässig ab. Innerhalb der Vault-Wurzel bleiben jedoch vier Lücken offen:
+
+1. **Versteckte Ordner, Nicht-Markdown-Dateien und interne Symlinks werden gelesen:** Weder `vaultTimeDeps.noteExists` (`index.ts:6383-6389`) noch `readOverviewHits` (`index.ts:6415-6417`) noch `isDayLogEvent` beim Laden (`shared/dayLog.ts:167`, aufgerufen in `dayLog.ts:52`) prüfen auf `.md`-Endung oder versteckte Pfadsegmente (`.`-Präfix). `dayLog.ts:104-106` schließt beim Schreiben nur case-sensitiv `.mindgraph/` aus — Dateien in `.obsidian/`, `.git/` oder `.hidden/` landen regulär im Tagesprotokoll (anders als im Index, wo `isIndexable` in `vaultIndex.ts:207-211` jede Nicht-`.md`-Datei und jedes `.`-Segment abweist). Zudem akzeptieren `validatePath` und `assertSafePath` jeden **Symlink innerhalb des Vaults**: Zeigt eine früher protokollierte Notiz (oder ein Protokolleintrag) per Symlink auf `.mindgraph/vault-settings.json`, `.mindgraph/rag/vault-….ragbin`, `.git/config` oder `.env`, liegt der aufgelöste Zielpfad weiter im Vault → `readOverviewHits` liest die interne Datei ein und gibt ihren Inhalt an das Modell weiter.
+2. **Keine Größenbegrenzung vor vollständigem Einlesen:** `readCanonicalFile` (`vaultStore.ts:69`) liest jede Datei komplett per `fs.readFile(absPath, 'utf-8')` in den RAM, und `overviewHits.ts:69` startet bis zu 60 Lesevorgänge parallel per `Promise.all`. Bei sehr großen Dateien oder einem internen Symlink auf eine Binär-/`.ragbin`-Datei werden dutzende Megabyte komplett eingelesen, um danach 400–1500 Zeichen zu schneiden.
+3. **Gespeicherte Chat-Antworten (`ki-typ: vault-chat-antwort`) wandern in Übersicht und Zusammenfassung (Selbstzitat):** `PetrolChat.tsx:629, 645` speichert Antworten mit `ki-typ: vault-chat-antwort` über `write-file-new` (`index.ts:2493` → `writeFileSafe` → `noteWriteForDayLog` → `recordNoteWrite`). `dayLog.ts:210` überspringt aber nur `isBrainDayNote`, nicht `isDerivedAiNote` (`indexPolicy.ts:37-44`), und `overviewHits.ts:71-75` prüft `isDerivedAiNote` ebenfalls nicht. Eine als Notiz gespeicherte Chat-Antwort erscheint daher in der Übersicht und wird bei der nächsten Zeitraum-Zusammenfassung wieder als Quelle an das Modell gegeben (entgegen `indexPolicy.ts:3-6`).
+
+Konkretes Beispiel: (a) Eine Notiz in `.obsidian/daily.md` oder ein Symlink `Notiz.md -> .mindgraph/vault-settings.json` im Vault wird von `noteExists` als existent gemeldet und von `readOverviewHits` in den Prompt geladen. (b) Der Nutzer speichert eine lokale Tageszusammenfassung über „Als Notiz speichern“ und fragt später erneut „Was ist heute alles vorgefallen?“ → die eigene KI-Antwort wird als Quelle `[n]` zurückgespielt.
+
+Vorschlag: Für `noteExists` und `readOverviewHits` eine gemeinsame Prüf-Hilfsfunktion nutzen, die **auf dem per `realpath` aufgelösten Pfad** relativ zum realen Vault-Root prüft: (a) Endung `.md` (case-insensitiv), (b) kein Segment beginnt mit `.` (deckt `.mindgraph`, `.git`, `.obsidian`, `.trash`, `.env` auch case-insensitiv und hinter Symlinks ab), (c) Dateigrößen-Deckel (oder nur Dateianfang lesen). In `readOverviewHits` (und idealerweise `dayLog.ts:210`) zusätzlich `isDerivedAiNote(file.canonical)` herausfiltern.
+
+### F38 — `readOverviewHits` kennt `contextTokens` des lokalen Modells nicht: bei 8k-Modellen schneidet Ollama Regeln und `UNTRUSTED`-Schutz still vorne ab; Surrogatpaar-Schnitt in `overviewExcerptSpan`
+Schwere: hoch
+ADR-Stelle: Stufe 2, Prüfpunkt 5 (`app/src/main/rag/overviewHits.ts:20-23,36-48,67-68`, `app/src/main/rag/vaultPrompt.ts:60-85`, `app/src/main/index.ts:6436-6437`, `app/src/shared/webChat.ts:123-138`, `app/src/shared/rag/chunking.ts:99-102`)
+Status: [OFFEN]
+1. **Prompt sprengt 8k-Kontextfenster lokaler Modelle ohne Budgetanpassung:** `overviewHits.ts:20-23` packt fest bis zu `OVERVIEW_SUMMARY_BUDGET = 24_000` Zeichen reinen Auszugstext (bei 60 Notizen à 400 Zeichen). Dazu kommen bis zu 60 Quellenköpfe + Trenner (`vaultPrompt.ts:67`: `[n] <bis 120 Z.>\n` + `\n\n---\n\n` ≈ 3 000–7 800 Zeichen), System-Prompt + Zeitblock (`~1 500` Zeichen) und Frage (bis `2 000` Zeichen) → insgesamt rund **30 000–35 000 Zeichen (~10 000–12 000 Token)**. `runPetrolVault` (`index.ts:6437`) ruft `webChatNumCtx(totalChars, await ollamaContextLength(route.model))` auf, das bei einem lokalen Modell mit 8192 Token Kontextlänge hart auf `8192` deckelt (`webChat.ts:137`: `Math.min(want, contextTokens)`). Da `readOverviewHits` das Quellenbudget vorher nicht wie der Web-Chat (`webChatCharBudget`, `webChat.ts:123-126`) an `contextTokens` anpasst, schneidet Ollama den überlangen Prompt still **von vorne** ab — genau dort stehen in `vaultPrompt.ts:71-83` die Zitierregeln, der Zeitblock und der `SICHERHEIT` / `BEGIN_UNTRUSTED_CONTEXT`-Prompt-Injection-Rahmen (besonders kritisch, weil gerade hier fremde Mail-Notizen im Kontext stehen).
+2. **Defektes UTF-16 durch Surrogatpaar-Schnitt:** `overviewExcerptSpan` (`overviewHits.ts:40-46`) schneidet bei `start + cap` ohne Surrogatpaar-Ausrichtung (anders als `alignEnd` in `shared/rag/chunking.ts:99-102`). Am echten Code nachgeprüft: bei `'a'.repeat(399) + '🔥' + 'b'.repeat(50)` und `cap = 400` liefert `overviewExcerptSpan` `{ start: 0, end: 400 }`; der Auszug endet mit einem einsamen High-Surrogate `0xD83D` (`slice.isWellFormed() === false`).
+
+Vorschlag: Vor `readOverviewHits` die Kontextlänge des gewählten lokalen Modells (`ollamaContextLength(route.model)`) abfragen und ein effektives Zeichenbudget (abzüglich System-Prompt, Frage, Kopfzeilen-Overhead je Notiz und Antwortreserve) an `readOverviewHits` übergeben, sodass `maxNotes` und `cap` bei kleineren Modellen (z. B. 8k) sicher unter `contextTokens` bleiben. In `overviewExcerptSpan` den Schnittpunkt wie in `chunking.ts:99-102` an UTF-16-Surrogatpaaren ausrichten.
+
+### F39 — `timeScope.ts`: `TOPIC_FREE` verschluckt echte Themenfragen (2-Zeichen-Kürzel, „Waren“, „Zusammenfassung“), englische Funktionswörter fehlen, und die neue `inQuotes`-Regel behandelt ganze Zitate/Titel als Zeitraum (ohne Ausweg-Knopf)
+Schwere: mittel
+ADR-Stelle: Stufe 2, Prüfpunkt 3 (`app/src/shared/rag/timeScope.ts:130-143,237-253,269-280`, `app/src/shared/rag/lexical.ts:15-26`, `app/src/renderer/components/Agent/PetrolChat.tsx:884,971`, `app/src/renderer/components/NotesChat/NotesChat.tsx:421`)
+Status: [OFFEN]
+Gegen den echten Code (`prepareVaultQuestion`, `now = 2026-12-10`) geprüft:
+
+1. **Fragen MIT echtem Thema werden fälschlich als themenlos (`needsTopic: true`) behandelt:** Weil `lexicalTokens` (`lexical.ts:25`) alle Wörter unter 3 Zeichen verwirft und `TOPIC_FREE` (`timeScope.ts:237-251`) deutlich breiter geworden ist, kippen reale Fachfragen in die 60-Notizen-Übersicht bzw. -Zusammenfassung:
+   - 2-Zeichen-Themen (`KI`, `IT`, `EU`, `HR`, `AI`, `VW`, `DB`) mit den neuen Wörtern:
+     - `"Welche wichtigen Dokumente zu KI gab es gestern?"` → `needsTopic: true`
+     - `"Welche wichtigen Unterlagen zu IT gibt es heute?"` → `needsTopic: true`
+     - `"Alle wichtigen Dokumente zu EU von dieser Woche"` → `needsTopic: true`
+     - `"What important AI documents were edited yesterday?"` / `"Which important HR documents changed this week?"` → `needsTopic: true`
+   - Kleingeschriebene Homographen und Dokumentarten als Thema:
+     - `"Welche Waren gab es gestern?"` (`Waren` → `waren` in `TOPIC_FREE:247`) → `needsTopic: true`
+     - `"Welche Zusammenfassung habe ich diese Woche geschrieben?"` / `"Welche Übersicht war gestern?"` → `needsTopic: true`
+   - **Verschärfung in der UI:** Bei `overviewRead` (`PetrolChat.tsx:884`) und `reason === 'needs-topic'` (`PetrolChat.tsx:971`, `NotesChat.tsx:421`) wird der Knopf „Ohne Zeitraum suchen“ ausgeblendet — bei einer Fehleinstufung gibt es keinen Ein-Klick-Ausweg zur normalen Suche.
+   - **Gegenrichtung im Englischen:** `from` und `that` fehlen sowohl in `STOPWORDS` (`lexical.ts:20`) als auch in `TOPIC_FREE` (`timeScope.ts:241-250`). Deshalb liefern naheliegende englische Überblicksfragen wie `"Give me a summary of everything from yesterday"` und `"Summarize everything that happened this week"` weiter `needsTopic: false` (`searchText` behält `from` bzw. `that` als „Themenwort“) und scheitern an der 0,50-Schwelle.
+2. **Ganze Zitate und gesuchte Titel werden durch `inQuotes` (`timeScope.ts:138`) fälschlich als Zeitraum erkannt:** Die Regel `if (m.index === lead && m[0].length === body.length) continue` hebelt den Zitatschutz für jeden vollständig in Anführungszeichen eingegebenen Suchtext aus:
+   - `„Diese Woche“` → `scope: 07.12.–10.12.2026`, `needsTopic: true` (statt nach dem Abschnittstitel zu suchen, entsteht eine Wochenübersicht).
+   - `"Yesterday"` → `scope: 9 Dec 2026`, `needsTopic: true`.
+   - `„Was ist diese Woche in Amerika los?“` (das Fortbildungstitel-Beispiel aus dem eigenen Plan, Zeile 114) → `scope: 07.12.–10.12.2026`, harter Filter blendet die Monate alte Fortbildungsnotiz aus.
+   - `"Gestern war alles gut"` → `scope: 09.12.2026` (Volltext-Zitat wird auf gestern gefiltert).
+   - Umgekehrt greift die Ausnahme bei kopierten Fragen mit Satzzeichen außerhalb der Anführungszeichen (`"Was war gestern los"?`) nicht (`m[0].length === body.length - 1` → `null`).
+
+Vorschlag: (a) Vor der Kleinschreibung in `topicWordCount` 2-Zeichen-Großbuchstaben-Kürzel (`/\b[A-ZÄÖÜ]{2}\b/`) als Themenwort zählen und großgeschriebenes `Waren` (nicht am Satzanfang) nicht als Hilfsverb `waren` aussortieren; im Englischen `from`, `that` in `TOPIC_FREE` ergänzen. (b) Die Ganzfrage-Ausnahme in `inQuotes` nicht auf nackte Phrasen/Titel ohne Frage- oder Aufforderungsstruktur anwenden (mindestens ein Frage-/Befehlswort oder Satzende, sodass `„Diese Woche“` und `"Yesterday"` Zitate bleiben).
+
+### F40 — `overviewFor`: ungeprüfter Rest ab `OVERVIEW_EXISTS_LIMIT` (1000) verfälscht Liste und `total`, bis zu 2 000 synchrone `realpathSync`-Aufrufe blockieren den Main-Thread, und `foldPathForMatch` erzeugt Case-Duplikate
+Schwere: mittel
+ADR-Stelle: Stufe 2, Prüfpunkt 4 (`app/src/main/rag/vaultTimeFilter.ts:93,99-115`, `app/src/main/index.ts:6383-6389`, `app/src/main/safePath.ts:66-76`, `app/src/shared/rag/timeOverview.ts:53-81`, `app/src/shared/rag/vaultIndex.ts:182-184`)
+Status: [OFFEN]
+1. **Ungeprüfte gelöschte (und ungeprüfte) Pfade ab Index 1000:** In `vaultTimeFilter.ts:108-113` prüft `overviewFor` nur die ersten `OVERVIEW_EXISTS_LIMIT = 1000` Einträge mit `noteExists` und hängt den Rest ungeprüft wieder an (`notes = [...head.filter((_, i) => alive[i]), ...notes.slice(OVERVIEW_EXISTS_LIMIT)]`). Gelöschte Notizen ab Index 1000 blähen `overview.total` und `overview.cut` auf — und wurden in `head` viele Dateien gelöscht (z. B. nach einem Massenimport und anschließendem Aufräumen), rücken ungeprüfte Einträge aus `notes.slice(1000)` in die Top 200 der sichtbaren Liste (`groupOverview`) und sogar in die Top 60 für `readOverviewHits` auf.
+2. **Main-Thread-Blockade durch bis zu 2 000 synchrone `realpathSync`-Aufrufe:** `head.map((n) => exists(vaultPath, n.path))` ruft `vaultTimeDeps.noteExists` (`index.ts:6385`) synchron für alle bis zu 1 000 Einträge auf, bevor der erste `await` greift. `validatePath` (`safePath.ts:66-76`) führt je Aufruf zweimal `canonicalizeAllowingMissingSync` (`fs.realpathSync`) aus — bis zu 2 000 synchrone Syscalls in einem einzigen Event-Loop-Tick ohne `setImmediate`-Yield (entgegen der eigenen <50-ms-Leitlinie in `vaultStore.ts:126-135` und `vaultIndexer.ts:165`).
+3. **Duplikate auf case-insensitiven Dateisystemen (macOS/Windows):** `foldPathForMatch` (`vaultIndex.ts:182-184`) normalisiert Unicode (NFC) und entfernt Variantenselektoren, führt aber kein `.toLowerCase()` aus. Nach einer Groß-/Kleinschreibungs-Umbenennung (`Plan.md` → `plan.md`), solange der Index in `datedFiles` noch `Plan.md` hält, erzeugen `events` (`plan.md`) und `datedFiles` (`Plan.md`) zwei verschiedene Schlüssel in `collectOverviewNotes` (`timeOverview.ts:62, 76`). Auf APFS/NTFS bestätigt `noteExists` (`fs.stat`) beide Schreibweisen — dieselbe Datei erscheint doppelt in der Übersicht und wird zweimal in `readOverviewHits` gelesen.
+
+Vorschlag: `noteExists` vollständig asynchron ausführen (Vault-Realpath einmal vorab per `fs.realpath`, Einträge paketweise mit Yield prüfen) und nicht ungeprüfte Reste aus `notes.slice(1000)` in die sichtbare Spitze aufrücken lassen. Für die Deduplizierung zwischen `events` und `datedFiles` auf case-insensitiven Plattformen case-insensitiv oder über den kanonischen Pfad zusammenführen.
+
+### F41 — `VaultTimeOverviewList` ohne Vault-Bindung (Notiz-Chat öffnet falschen Vault), ohne Fehleranzeige und ohne Ordner-Tooltip; `openVaultNote` prüft Vault-Wechsel nach `await` nicht
+Schwere: mittel
+ADR-Stelle: Stufe 2, Prüfpunkt 6 (`app/src/renderer/components/Shared/VaultTimeOverviewList.tsx:18-52`, `app/src/renderer/components/NotesChat/NotesChat.tsx:421,424,454,473`, `app/src/renderer/components/Agent/PetrolVaultAnswer.tsx:118`, `app/src/renderer/utils/openVaultNote.ts:4-20`)
+Status: [OFFEN]
+1. **Fehlende Vault-Bindung im Notiz-Chat:** `NotesChat.tsx` behält den Verlauf über Vault-Wechsel hinweg und prüft deshalb sowohl in `canRetry` (`:421`: `msg.vaultPath === vaultPath`) als auch in `renderVaultFooter` (`:454`: `sameVault = msg.vaultPath === vaultPath`) die Vault-Zugehörigkeit. `<VaultTimeOverviewList overview={v.overview} />` (`:424`) bekommt `msg.vaultPath` jedoch nicht übergeben. Nach einem Wechsel von Vault A zu Vault B ruft ein Klick auf einen Listeneintrag `openVaultNote(n.path)` (`VaultTimeOverviewList.tsx:30`) gegen den **neuen** Vault B auf (`openVaultNote.ts:5`): existiert dort zufällig derselbe relative Pfad (z. B. `Inbox/Notizen.md` oder `README.md`), öffnet die App still die fremde Datei aus Vault B.
+2. **Kein Feedback bei fehlender Notiz:** Fehlt eine Notiz inzwischen (z. B. gelöscht/verschoben oder in einem wiedergeöffneten Petrol-Chat vom Vortag), schlägt `readFile` in `openVaultNote.ts:11` fehl, `:18` schreibt nur ein `console.warn('[Regelwerk] Notiz konnte nicht geöffnet werden:', e)` und der Nutzer erhält keinerlei sichtbaren Hinweis (anders als beim Quellenklick über `sourceJump.ts:72-74`).
+3. **Race Condition bei Vault-Wechsel in `openVaultNote.ts:11-15`:** Nach `await window.electronAPI.readFile(abs)` und `await createNoteFromFile(...)` prüft `openVaultNote` nicht erneut, ob `useNotesStore.getState().vaultPath === vault` noch gilt (anders als `PetrolChat.tsx:654-657`). Ein Vault-Wechsel während des Ladens fügt eine Notiz aus Vault A in den Store von Vault B ein.
+4. **Fehlender Ordner-Tooltip (`title`):** Der Button in `VaultTimeOverviewList.tsx:30` zeigt nur `overviewNoteName(n.path)` ohne `title={n.path}` (im Gegensatz zu `PetrolVaultAnswer.tsx:118` und `NotesChat.tsx:473`). Gleichnamige Notizen in verschiedenen Ordnern (z. B. `Projekt A/Notizen.md` und `emails/Notizen.md`) sind vor dem Klick optisch ununterscheidbar.
+
+Vorschlag: `VaultTimeOverviewList` ein optionales `vaultPath?: string` mitgeben (`NotesChat.tsx:424`: `msg.vaultPath`; `PetrolChat.tsx` / `PetrolVaultAnswer.tsx`: `vaultPath`), Klicks bei abweichendem aktiven Vault blockieren bzw. `notesChat.vaultOtherVault` melden, fehlgeschlagene `openVaultNote`-Aufrufe sichtbar anzeigen, `title={n.path}` am Button setzen und in `openVaultNote.ts` nach den `await`-Aufrufen `useNotesStore.getState().vaultPath === vault` prüfen.
+
+### F42 — Synthetische Treffer (`overviewHits.ts`) brechen Relokalisierung in `locateSource`, Store-Lücke beim Quellenklick und Pfadlängen-Diskrepanz im Speicherformat (`1000` vs. `1024`)
+Schwere: niedrig
+ADR-Stelle: Stufe 2, Prüfpunkt 5 (`app/src/main/rag/overviewHits.ts:72-86`, `app/src/main/rag/vaultRetrieve.ts:461-476`, `app/src/renderer/components/Agent/PetrolVaultAnswer.tsx:75`, `app/src/shared/petrolChatStored.ts:247,256,523`)
+Status: [OFFEN]
+1. **Relokalisierung nach Änderung praktisch tot:** `overviewHits.ts:74-86` bildet `chunkHash: sha256Hex(text)` über einen beliebigen Dateianfang (`overviewExcerptSpan`: 400–1500 Zeichen über H1–H3-Grenzen hinweg). `locateSource` (`vaultRetrieve.ts:472`) sucht nach jeder Dateiänderung aber ausschließlich nach einem Treffer in `chunkMarkdown(file.canonical)` mit identischem `chunkHash`. Schon ein am Dateiende angehängter Absatz führt deshalb zuverlässig zum Scheitern der Relokalisierung (`status: 'changed'`, Sprung auf Zeile 1 mit Hinweis — sicher, aber unpräzise).
+2. **Store-Abweichung zwischen Quellenklick und Überblicksliste:** Klickt der Nutzer in `PetrolVaultAnswer.tsx:75, 118` auf eine zitierte Quelle `[n]` einer Zusammenfassung, löst `findNoteByVaultPath(useNotesStore.getState().notes, ...)` nur bereits im Store geladene Notizen auf; eine frisch im Hintergrund angelegte Mail-Notiz, die noch nicht im Renderer-Store steht, liefert trotz `locateSource === 'fresh'` „Notiz fehlt“, während derselbe Eintrag direkt darunter in `VaultTimeOverviewList` per `openVaultNote` öffnet.
+3. **Pfadlängen-Diskrepanz beim Speichern (`petrolChatStored.ts:247, 256, 523`):** `storedVaultSource.fileRel` erlaubt bis `1024` Zeichen, `storedOverviewNote.path` aber nur `1000` Zeichen. Enthält `overview` einen Pfad zwischen 1001 und 1024 Zeichen, verwirft `parseStoredChat(out)` in `buildStoredChat` (`:523`) das gesamte Gespräch (`StoredChatError`). (Bestehende Gespräche ohne `overview`/`overviewRead`/`summaryLocalOnly` laden dank `maybe(...)` rückwärtskompatibel — geprüft.)
+
+Vorschlag: In `petrolChatStored.ts:256` die Pfadlänge von `storedOverviewNote.path` auf `1024` angleichen (bzw. überlange Pfade vorab abfangen). Beim Quellenklick in `PetrolVaultAnswer.tsx:75` bzw. `sourceJump.ts` optional nachladen (wie `openVaultNote`), wenn `locateSource` die Datei als vorhanden bestätigt, sie aber im Renderer-Store noch fehlt; und für Überblicks-Quellen in `locateSource` entweder die fehlende Relokalisierung bewusst dokumentieren oder den Textpräfix ab `frontmatterEndOffset` prüfen.
+
+### F43 — `asksForOverview` ruft `lexicalQueryTokens` mit `dropRequestWords: true` auf und macht `alles`, `zusammenfassung` und `summary` in `OVERVIEW_WORDS` zu totem Code
+Schwere: mittel
+Release-Blocker: Nein (kein Cloud-Leck von Notizinhalten — bei Folgefragen gehen nur Nutzerfragen an das Modell, keine Notizanfänge; aber klarer Funktionsfehler bei aktivem `petrolVaultFollowUp` mit Ein-Zeilen-Korrektur, vor dem Release leicht zu beheben).
+ADR-Stelle: Nachprüfung F36 (`app/src/shared/rag/timeScope.ts:287-295`, `app/src/shared/rag/lexical.ts:68,72-87`, `app/src/main/petrolChats/vaultTurn.ts:204,211-223`, `app/src/shared/rag/timeScope.test.ts:282-286`)
+Status: [OFFEN]
+`asksForOverview` (`timeScope.ts:293-295`) prüft `lexicalQueryTokens(text).some((w) => OVERVIEW_WORDS.has(w))`. `lexicalQueryTokens` (`lexical.ts:84-87`) verwendet standardmäßig `DEFAULT_LEXICAL_OPTIONS = { dropRequestWords: true, compoundHeads: true }` (`lexical.ts:68`) und entfernt damit **alle Wörter aus `REQUEST_WORDS`** (`lexical.ts:72-79`) — darunter ausdrücklich `'zusammenfassung'` (`:75`), `'alles'` (`:77`) und `'summary'` (`:78`).
+
+Die drei entsprechenden Einträge in `OVERVIEW_WORDS` (`timeScope.ts:288-289`) sind deshalb **vollständig unerreichbar**. Der neue Test in `timeScope.test.ts:283` hat das übersehen, weil der einzige Positivfall zusätzlich `'vorgefallen'` enthielt. Am echten Code nachgeprüft (`now = 2026-12-10`):
+
+- `"Gib mir eine Zusammenfassung von gestern"` → `needsTopic: true`, **`asksForOverview: false`**
+- `"Was war gestern alles?"` → `needsTopic: true`, **`asksForOverview: false`**
+- `"Give me a summary of yesterday"` → `needsTopic: true`, **`asksForOverview: false`**
+- `"Fasse diese Woche zusammen"` → `needsTopic: true`, **`asksForOverview: false`** (`zusammenfassen`/`fasse`/`zusammen` fehlen ebenfalls)
+
+Folge in `vaultTurn.ts:204, 211-216`: Bei eingeschaltetem `petrolVaultFollowUp` und einer früheren Notiz-Antwort im Gespräch ist `explicitOverview` für alle diese Überblicksfragen `false`. Auf dem Cloud-Weg wird unnötig ein Umschreib-Aufruf abgesetzt (Verlust der F36-Zusicherung), und hängt das Umschreib-Modell das Thema der Vorfrage an, läuft still eine thematische Index-Suche statt der Übersicht/Zusammenfassung.
+
+Vorschlag: In `asksForOverview` (`timeScope.ts:294`) `lexicalQueryTokens(text, { dropRequestWords: false })` (oder `lexicalTokens(text)`) verwenden, `'zusammenfassen'`, `'fasse'`, `'summarize'`, `'summarise'` in `OVERVIEW_WORDS` ergänzen und die genannten vier Sätze als Tests in `timeScope.test.ts` aufnehmen.
+
+### F44 — `topicWordCount` zählt großgeschriebene Füllkürzel (`OK`, `HI`, `PS`) als Thema; `WHOLE_QUESTION` verpasst Ja/Nein-Fragen mit `?` hinter dem Zitat
+Schwere: niedrig
+Release-Blocker: Nein.
+ADR-Stelle: Nachprüfung F39 (`app/src/shared/rag/timeScope.ts:131,139-145,275-283`)
+Status: [OFFEN]
+1. **Großgeschriebene 2-Buchstaben-Füllwörter in `topicWordCount` (`timeScope.ts:280`):** Das neue Kürzelmuster `/(?<![\p{L}\d])\p{Lu}{2}(?![\p{L}\d])/gu` zählt jedes zweibuchstabige Großbuchstabenwort als Thema — auch übliche Gesprächs- und Gliederungskürzel wie `OK`, `HI`, `PS`. Am echten Code nachgeprüft:
+   - `"OK, was ist gestern alles passiert?"` → `needsTopic: false` (`acronyms = 1` durch `OK`) → läuft in die Bedeutungssuche auf `"OK, was ist alles passiert?"` statt in die Übersicht und scheitert an der 0,50-Schwelle.
+   - `"HI, gib mir eine Zusammenfassung von gestern"` → `needsTopic: false`.
+2. **Satzzeichen hinter dem Zitat bei Ja/Nein-Fragen (`timeScope.ts:131, 140, 144`):** `body` streicht ein nachgestelltes `?` vor dem Längenvergleich, aber `WHOLE_QUESTION` testet nur den Text **innerhalb** der Anführungszeichen (`m[0].slice(1, -1)`). Kopierte Fragen, die nicht mit einem W-Wort aus `WHOLE_QUESTION` beginnen und ihr `?` hinter dem schließenden Zeichen tragen (`"Hast du gestern etwas notiert"?`, `"Gibt es gestern neue Notizen"?`, `"Did anything happen yesterday"?`), bleiben daher als Zitat ausgesperrt (`resolveTimeScope` → `null`).
+
+Vorschlag: Eine kurze Ausschlussliste für 2-Zeichen-Füllkürzel (`OK`, `HI`, `PS`, `NO`, `JA`) in `topicWordCount` von `acronyms` ausnehmen; in `inQuotes:144` das nachgestellte `?` am Original (`question.trim()`) als Fragezeichen für `WHOLE_QUESTION` mitzählen (sofern `m[0]` davor den ganzen Rest umfasst).
+
+### F45 — Verbleibendes schmales TOCTOU-Fenster zwischen `resolveOverviewNote` und `readCanonicalFile`, fehlende `\`-Behandlung in `isOverviewPath` unter Windows und fehlendes `vaultPath`-Prop im Petrol-Chat
+Schwere: niedrig
+Release-Blocker: Nein (F35–F38, F40–F42 tragen im Kern; kein Cloud-Abfluss von Notizinhalten oder Zusammenfassungen mehr auffindbar — geprüft über `vaultTurn.ts`, `conversation.ts`, `index.ts`, `petrolChatStored.ts`, `chatHistory.ts`, `chatHandover.ts` und `rag/ipc.ts`).
+ADR-Stelle: Nachprüfung F37, F40, F41 (`app/src/main/rag/overviewPaths.ts:21-40`, `app/src/main/index.ts:6377-6403,6430-6436`, `app/src/main/rag/vaultStore.ts:68-72`, `app/src/shared/rag/timeOverview.ts:48-52`, `app/src/renderer/components/Agent/PetrolChat.tsx:967`, `app/src/renderer/components/Agent/PetrolVaultAnswer.tsx:143`)
+Status: [OFFEN]
+Die Korrekturen zu F35 (`localOnly` in `answerForCards` + harte Cloud-Sperre in `petrol-conv-flashcards`), F37 (`resolveOverviewNote`, `isDerivedAiNote`), F38 (`overviewBudgetFor`, `overviewPlan`, Surrogatpaar-Schnitt), F40 (asynchrone 50er-Pakete, Grenze 2000, `overviewKey`), F41 (Vault-Bindung im Notiz-Chat, Tooltip, Fehlerhinweis, `openVaultNote`-Check nach `await`) und F42 (`1024`) tragen. Drei kleine Restpunkte bleiben:
+
+1. **TOCTOU zwischen Prüfung und Lesen (`index.ts:6432-6434`, `overviewPaths.ts:34-36`, `vaultStore.ts:68-72`):** `resolveOverviewNote` prüft `realpath`, `isOverviewPath` und `st.size <= OVERVIEW_MAX_FILE_BYTES`, gibt aber nur den Pfadstring zurück; `assertSafePath` und `readCanonicalFile` öffnen danach erneut über den Pfadstring statt über ein bereits geöffnetes `FileHandle` (ohne erneute Größen-/Hidden-Prüfung). Bei einem lokalen Einzelplatz-Desktop nur theoretisches Race-Fenster.
+2. **Backslashes in `isOverviewPath` (`timeOverview.ts:48-52`):** `isOverviewPath` teilt nur an `'/'`. Ein Pfad mit Backslash wie `sub\.mindgraph\a.md` passiert `collectOverviewNotes` (`timeOverview.ts:78, 92`) und wird erst im Main beim `realpath`-Abgleich (`overviewPaths.ts:33`) gefangen; ein frühzeitiges Ablehnen von `'\\'` (oder Teilen an `/[\\/]/`) hält die pure Funktion plattformunabhängig dicht.
+3. **Verteidigung in der Tiefe in `PetrolChat.tsx:967` / `PetrolVaultAnswer.tsx:143`:** Nur `NotesChat.tsx:424` reicht `vaultPath` an `<VaultTimeOverviewList />` weiter; die beiden Aufrufer im Petrol-Chat übergeben `vaultPath` nicht (obwohl ein Vault-Wechsel das Petrol-Gespräch regulär schließt, ist `vaultPath={vaultPath}` dort kostenlos und schützt bei verzögerten Klicks). Zudem nennt die LM-Studio-Fehlermeldung in `index.ts:9927-9929` auch bei `src.localOnly === true` noch „oder einem freigegebenen Cloud-Anbieter“, obwohl Cloud für diese Antwort gesperrt ist.
+
+Vorschlag: In `isOverviewPath` Backslashes zurückweisen (oder an `/[\\/]/` trennen), in `PetrolChat.tsx:967` und `PetrolVaultAnswer.tsx:143` `vaultPath` durchreichen und bei `src.localOnly && r.backend === 'lm-studio'` in `index.ts:9918` direkt die `localOnly`-Meldung ausgeben. Optional `readOverviewHits` über ein `FileHandle` mit `handle.stat()` lesen.
+
 ## Claude-Antwort
 
 ### Runde 1 — Antworten auf F01–F12 (04.12.2026)
@@ -1075,6 +1225,55 @@ Nicht am Bildschirm gezeigt: der Hinweis bei veraltetem Index (nur Unit-Tests).
 wird nur aus Quellen der laufenden Woche beantwortet. Die Handbewertung mit dem großen Modell steht
 aus (Regel: keine schweren Läufe, während der Nutzer arbeitet).
 
+### Antwort auf F35–F42 (10.12.2026, Stufe 2)
+
+Alle acht Befunde im Code gegengeprüft; keiner abgelehnt, zwei Teilpunkte bewusst offen.
+
+- **F35 [ADRESSIERT]** — `answerForCards` liefert `localOnly` (Antwort trägt `overviewRead`);
+  `petrol-conv-flashcards` lehnt bei `localOnly` und Cloud-Weg ab, bevor die Freigabe
+  „Notizen im Chat“ überhaupt gefragt wird. Test in `conversation.vault.test.ts`. Der Knopf
+  bleibt sichtbar; die Ablehnung kommt als Meldung aus dem Main (dort sitzt die Grenze).
+- **F36 [ADRESSIERT]** — `questionTime` läuft in `runVaultTurn` jetzt VOR dem Umschreiben. Eine
+  ausdrückliche Überblicksfrage (`asksForOverview`: alles, vorgefallen, Zusammenfassung …) wird
+  nicht umgeschrieben, also geht dafür auch kein Aufruf an ein Modell; ein knappes „Und diese
+  Woche?“ wird weiter umgeschrieben (F30). Die Sätze über der Liste behaupten nicht mehr „kein
+  Modell gefragt“. Test: Folgefrage über die Cloud → kein Aufruf, kein Lesen.
+- **F37 [ADRESSIERT]** — `main/rag/overviewPaths.ts` (`resolveOverviewNote`): nach `realpath`
+  im Vault, Endung `.md`, kein verstecktes Segment (lexisch UND am Ziel), Datei, höchstens 2 MB.
+  Genutzt von `noteExists` und vom Leser. `isOverviewPath` filtert dieselben Pfade schon beim
+  Sammeln. `isDerivedAiNote` wird nie zur Quelle. Tests mit echten Symlinks. Das Tagesprotokoll
+  selbst schreibt unverändert (gefiltert wird beim Lesen); gespeicherte Chat-Antworten stehen
+  weiter in der LISTE, nur nicht in der Zusammenfassung.
+- **F38 [ADRESSIERT]** — `overviewBudgetFor(contextTokens, …)` und `overviewPlan` rechnen
+  Quellenköpfe und den festen Promptteil mit; der Leser bekommt das Modell des lokalen Wegs.
+  8k-Fenster → 15 468 Zeichen, 28 Notizen. Folge: höchstens 44 statt 60 Notizen im vollen
+  Budget. Surrogatpaar-Schnitt behoben. Rest: wechselt das Modell zwischen Lesen und Senden
+  auf ein kleineres, gilt noch das Budget des ersten; `num_ctx` wird weiter gesetzt.
+- **F39 [ADRESSIERT]** — Kürzel aus zwei Großbuchstaben und „Waren“ mitten im Satz zählen als
+  Thema; `from`/`that` sind themenfrei; die Ganzfrage-Ausnahme gilt nur, wenn im Zitat eine
+  Frage oder Aufforderung steht, und verträgt ein Satzzeichen dahinter. Alle Beispiele als
+  Tests. Nicht geändert: „Welche Zusammenfassung habe ich diese Woche geschrieben?“ bleibt
+  themenlos — die Liste der Woche ist dort die brauchbare Antwort.
+- **F40 [ADRESSIERT]** — Existenzprüfung asynchron in Paketen zu 50, Grenze 2000, ungeprüfter
+  Rest fällt weg statt nachzurücken; Zusammenführen ohne Rücksicht auf Groß-/Kleinschreibung.
+- **F41 [ADRESSIERT]** — Liste kennt ihren Vault (Notiz-Chat), meldet „anderer Vault“ und
+  „ließ sich nicht öffnen“, zeigt den Pfad als Tooltip; `openVaultNote` prüft den Vault nach
+  dem Laden erneut.
+- **F42 [TEILWEISE]** — Pfadlänge 1024 angeglichen. Offen und so gewollt: eine Überblicks-Quelle
+  springt nach einer Änderung der Notiz auf Zeile 1 mit Hinweis (sicher, ungenau). Offen: der
+  Quellenklick lädt eine noch nicht geladene Notiz nicht nach — die Liste darunter öffnet sie.
+
+### Antwort auf F43–F45 (10.12.2026, Nachprüfung)
+
+- **F43 [ADRESSIERT]** — `asksForOverview` läuft ohne den Auftragswort-Filter; „zusammenfassen“,
+  „fasse“, „summarize“ ergänzt; die vier Sätze sind Tests.
+- **F44 [ADRESSIERT]** — Gesprächskürzel (`OK`, `HI`, `PS` …) zählen nicht als Thema; ein
+  Fragezeichen hinter dem schließenden Anführungszeichen macht den Inhalt zur Frage.
+- **F45 [TEILWEISE]** — Backslash-Pfade weist `isOverviewPath` ab; LM Studio bekommt bei einer
+  Zeitraum-Zusammenfassung die Nur-lokal-Meldung. Nicht geändert: das Lesen über ein offenes
+  Datei-Handle (auf einem Einzelplatzrechner theoretisch) und `vaultPath` im Petrol-Chat — dort
+  käme der Wert aus demselben Bestand, gegen den geprüft wird, der Vergleich wäre immer wahr.
+
 ## Status
 
 - 04.12.2026 — Plan geschrieben, wartet auf die Prüfung durch agy. Nichts gebaut.
@@ -1125,4 +1324,9 @@ aus (Regel: keine schweren Läufe, während der Nutzer arbeitet).
   statt „1 Notizen“, kein „Ohne Zeitraum suchen“ an einer Zusammenfassung. Nicht am Bildschirm
   geprüft: der Cloud-Weg (im Testprofil ist „Notizen im Chat“ für den Anbieter nicht freigegeben,
   und die Freigabe wurde nicht erteilt) — er ist über Tests belegt.
-
+- 10.12.2026 — Runde 6: agy F35–F42 zur Stufe 2 (vier davon schwer: Lernkarten über die Cloud,
+  Umschreib-Aufruf vor der Zeitprüfung, Pfade in versteckte Ordner, Kontextfenster). Alle
+  gegengeprüft, behoben und getestet; F42 teilweise. Nachprüfung läuft.
+- 10.12.2026 — Runde 7: agy-Nachprüfung F43–F45, kein Release-Blocker, „kein Cloud-Abfluss von
+  Notizinhalten oder Zusammenfassungen mehr auffindbar“. F43/F44 behoben, F45 teilweise.
+  Typprüfung, 5290 Tests, Build grün; Zeit-Prüfset am echten Index 42/42.
