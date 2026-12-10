@@ -227,6 +227,30 @@ describe('Lauf mit Regelwerk-Ordner', () => {
     expect(tools[1].content).toContain('Alte Fassung')
   })
 
+  // note_read passt sein Stück selbst an den Platz an; den Rückweg im Loop (Ergebnis doch zu groß)
+  // deckt der Test zu snapshotRuleReads ab. Hier: Wird das Lesen wegen vollem Kontext abgelehnt,
+  // bleibt die Regel ungelesen — bei jeder Art der Ablehnung.
+  it('Prüfrunde 5: bei vollem Kontext abgelehntes Lesen bucht die Regel nicht als gelesen (F18)', async () => {
+    const agentRun = await setup()
+    await fs.writeFile(path.join(vault, F, 'Vorgabe Cloud.md'), 'Personenbezogene Daten dürfen nicht in Google Tabellen liegen. '.repeat(120), 'utf8')
+    const { loadRunRules } = await import('./agentRules')
+    let refused = 0
+    for (const promptTokens of [24_400, 25_000, 27_000]) {
+      mockChat.mockReset()
+      agentRun.rules = (await loadRunRules(vault)).rules
+      mockChat
+        .mockResolvedValueOnce({ ...call('big', 'note_read', { path: `${F}/Vorgabe Cloud.md` }), promptTokens })
+        .mockResolvedValue(done)
+      await loop(agentRun).catch(() => undefined)
+      const tool = (mockChat.mock.calls[1]?.[0] as Array<{ role: string; content: string }> | undefined)?.filter(m => m.role === 'tool')[0]
+      if (!tool?.content.startsWith('Fehler:')) continue
+      refused++
+      expect(agentRun.rules!.entries.map(e => e.read)).toEqual(['none', 'none'])
+      expect(agentRun.rules!.protectedCallIds.size).toBe(0)
+    }
+    expect(refused).toBeGreaterThan(0)
+  })
+
   it('Prüfrunde 5: die Rückfrage zu „keine Abweichung“ kommt höchstens einmal (F22)', async () => {
     const agentRun = await setup()
     mockChat

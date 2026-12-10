@@ -19,6 +19,8 @@ import { useContextVaultFiles } from '../../utils/useContextVaultFiles'
 import { useIsModuleEnabled } from '../../utils/modules'
 import type { NoteAgentAttachment } from '../../../shared/types'
 import { useComposeMeasurement } from '../../utils/activeTimeTracker'
+import { useNotesStore } from '../../stores/notesStore'
+import { EMPTY_AGENT_RULES_STATUS, type AgentRulesFolderStatus } from '../../../shared/agentRules'
 
 // Notiz-Agent Phase 2 (Modus B): Der Lauf-Zustand liegt im noteAgentStore (ein
 // Zustand für Macher-Leiste UND Agent-Tab), dargestellt wird er vom gemeinsamen
@@ -134,6 +136,23 @@ export function AiActionBar({ scopeId, open, onOpenChange, phase, proposal, onGe
   const busy = phase === 'generating' || agentPhase === 'running' || starting
   useEffect(() => { setShellArmed(false) }, [scopeId, open, targetFolder, shellModule])
   useEffect(() => { setComputerArmed(false) }, [scopeId, open, targetFolder, computerModule])
+
+  // Regelwerk-Ordner des Vaults (Opt-in): dieselbe Zeile wie in der Auftragskarte des Agent-Tabs,
+  // damit vor dem Start sichtbar ist, dass der Lauf abgleicht. Ohne Ordner erscheint nichts.
+  const vaultPath = useNotesStore(s => s.vaultPath)
+  const [rules, setRules] = useState<AgentRulesFolderStatus>(EMPTY_AGENT_RULES_STATUS)
+  useEffect(() => {
+    if (!open || !agentMode || !vaultPath) { setRules(EMPTY_AGENT_RULES_STATUS); return }
+    let stale = false
+    const load = () => {
+      window.electronAPI.noteAgentRulesStatus(vaultPath)
+        .then(status => { if (!stale) setRules(status) })
+        .catch(() => { if (!stale) setRules(EMPTY_AGENT_RULES_STATUS) })
+    }
+    load()
+    window.addEventListener('mindgraph:settingsClosed', load)
+    return () => { stale = true; window.removeEventListener('mindgraph:settingsClosed', load) }
+  }, [open, agentMode, vaultPath, agentRun.phase])
 
   // Config-Spiegel (0d) einmal laden, sobald das Modul aktiv ist — die Leiste braucht Provider
   // + „konfiguriert?" für Tooltip und Warnung (P2-1).
@@ -418,6 +437,16 @@ export function AiActionBar({ scopeId, open, onOpenChange, phase, proposal, onGe
       {/* Mindmap gibt es im Web-Lauf nicht (write_excalidraw fehlt) — vor dem Start sagen. */}
       {agentMode && webResearchArmed && webConfigured && asksForMindmap(instruction) && (
         <div className="ai-bar-cloud-hint">{t('agentCard.mindmapNoWeb')}</div>
+      )}
+
+      {agentMode && rules.state !== 'off' && (
+        <div className="ai-bar-agent-mode-hint ai-bar-mode-hint-plain">
+          <strong>{t('agentCard.rowRules')}:</strong>{' '}
+          {rules.state === 'ok' && (webResearchArmed ? t('agentCard.rulesWeb') : t('agentCard.rulesOk', { folder: rules.folder, n: rules.ruleCount }))}
+          {rules.state === 'ok' && !webResearchArmed && rules.cut > 0 && <> {t('agentCard.rulesCut', { n: rules.cut })}</>}
+          {rules.state === 'folder-missing' && t('agentCard.rulesFolderMissing', { folder: rules.folder })}
+          {rules.state === 'no-rules' && t('agentCard.rulesNoRules', { folder: rules.folder })}
+        </div>
       )}
 
       {/* Agent-Lauf: Protokoll, Ergebnis-Karten, Merken — geteilt mit dem Agent-Tab */}

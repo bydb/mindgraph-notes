@@ -1192,7 +1192,8 @@ function summarizeArgs(skill: string, args: Record<string, unknown>): string {
     case 'report_rule_check': {
       // Nur Mengen: zeigt im Protokoll, was das Modell wirklich gemeldet hat.
       const count = (v: unknown) => (Array.isArray(v) ? v.length : v ? 1 : 0)
-      return `${count(args.checked)} Regeln, ${count(args.deviations)} Abweichungen, ${count(args.unclear)} offen`
+      const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
+      return `${plural(count(args.checked), 'Regel', 'Regeln')}, ${plural(count(args.deviations), 'Abweichung', 'Abweichungen')}, ${count(args.unclear)} offen`
     }
     case 'find_notes': {
       const list = (k: string): string => (Array.isArray(args[k]) ? (args[k] as unknown[]).map(String).join(', ') : pick(k))

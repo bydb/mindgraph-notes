@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { promises as fs } from 'fs'
 import * as os from 'os'
 import * as path from 'path'
-import { loadRunRules, readRulesFolder, writeRulesFolder, scanRulesFolder, rulesFolderStatus, recordRuleRead, rulesRunStatus, findRuleByPath } from './agentRules'
+import { loadRunRules, readRulesFolder, writeRulesFolder, scanRulesFolder, rulesFolderStatus, recordRuleRead, rulesRunStatus, findRuleByPath, snapshotRuleReads } from './agentRules'
 
 let vault: string
 let outside: string
@@ -123,6 +123,17 @@ describe('Prüfrunde 5 (F19, F21)', () => {
     await Promise.all(Array.from({ length: 320 }, (_, i) => put(`${F}/Archiv/Alt ${i}.md`, 'Alte Regel.')))
     const status = await rulesFolderStatus(vault)
     expect(status).toMatchObject({ state: 'ok', ruleCount: 2, skipped: 0 })
+  })
+  it('ein Lesestand lässt sich zurücknehmen, wenn das Ergebnis das Modell nie erreicht (F18)', async () => {
+    await settings({ agentRules: { folder: F } })
+    const rules = (await loadRunRules(vault)).rules!
+    recordRuleRead(rules, rules.entries[0], 0, null)
+    const undo = snapshotRuleReads(rules)
+    recordRuleRead(rules, rules.entries[1], 0, 120)
+    expect(rules.entries.map(e => e.read)).toEqual(['full', 'partial'])
+    undo()
+    expect(rules.entries.map(e => e.read)).toEqual(['full', 'none'])
+    expect(rules.readUpTo.has(rules.entries[1].id)).toBe(false)
   })
   it('Fortsetzung behält den Verdichtungsschutz der Leseaufrufe des Vorgängers', async () => {
     await settings({ agentRules: { folder: F } })

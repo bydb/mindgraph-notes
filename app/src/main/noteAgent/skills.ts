@@ -4,7 +4,7 @@
 // Entscheidung 11: Write-Skills nehmen strukturierte Daten, nie Binärformate vom LLM.
 
 import { findRuleByPath, recordRuleRead } from './agentRules'
-import { evaluateRuleCheck, ruleCheckFeedback, resolveRule } from '../../shared/agentRules'
+import { evaluateRuleCheck, carryWithdrawn, ruleCheckFeedback, resolveRule } from '../../shared/agentRules'
 import { dayKey, localDayBounds } from '../../shared/dayLog'
 import { DAY_OVERVIEW_MAX_CHARS, dayOverviewDateError, formatDayOverview } from '../../shared/dayOverview'
 import { clampResults, formatVaultSearchResult, VAULT_SEARCH_MAX_QUERY } from './vaultSearchFormat'
@@ -1040,7 +1040,7 @@ export function createNoteAgentRegistry(): ToolRegistry<NoteAgentContext> {
     run: async (args, ctx) => {
       const rules = ctx.run.rules
       if (!rules) return { ok: false, content: 'Fehler: In diesem Lauf gibt es kein Regelwerk.' }
-      const report = evaluateRuleCheck(args, rules.entries)
+      const report = carryWithdrawn(rules.report, evaluateRuleCheck(args, rules.entries))
       rules.report = report
       const askNoDeviation = !rules.askedNoDeviation
       if (report.deviations.length === 0 && report.checked.length > 0) rules.askedNoDeviation = true

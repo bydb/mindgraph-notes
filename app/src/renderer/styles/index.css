@@ -22370,6 +22370,8 @@ details.callout[open] > summary.callout-title .callout-fold-indicator::after {
 .agent-rules .ai-bar-agent-web-item { white-space: normal; overflow: visible; overflow-wrap: anywhere; margin-top: 2px; }
 .agent-rules .agent-rules-item.is-deviation strong { color: var(--text-primary); }
 .agent-rules .is-unproven { opacity: 0.75; }
+.agent-rules .agent-rules-link { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; text-decoration: underline; text-decoration-color: var(--border); text-underline-offset: 2px; }
+.agent-rules .agent-rules-link:hover { color: var(--accent-color); text-decoration-color: currentColor; }
 .agent-rules .agent-rules-quote { margin-top: 2px; padding-left: 8px; border-left: 2px solid var(--border); font-style: italic; }
 .agent-rules .agent-rules-foot { margin-top: 4px; opacity: 0.7; }
 .ai-bar-agent-card-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }

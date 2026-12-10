@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   parseRuleNote, buildRulesSnapshot, formatRuleList, rulesPromptBlock, quoteIsInRule, normalizeForQuote,
-  resolveRule, evaluateRuleCheck, ruleCheckFeedback, normalizeRulesFolder, isForbiddenRulesFolder,
+  resolveRule, evaluateRuleCheck, carryWithdrawn, ruleCheckFeedback, normalizeRulesFolder, isForbiddenRulesFolder,
   isInArchiveSubfolder, AGENT_RULES_MAX_RULES, type AgentRuleEntry
 } from './agentRules'
 
@@ -184,6 +184,28 @@ describe('Prüfrunde 5: Regel benennen und Liste (F18, F19, F21)', () => {
   it('die Rückfrage zu „keine Abweichung“ lässt sich abschalten (einmal je Lauf)', () => {
     const report = evaluateRuleCheck({ checked: ['R1'], deviations: [] }, [a])
     expect(ruleCheckFeedback(report, { askNoDeviation: false })).not.toContain('KEINE Abweichung')
+  })
+})
+
+describe('zurückgenommene Abweichung bleibt sichtbar', () => {
+  const rule = entry({ id: 'R1', read: 'full', content: 'Anmeldeschluss ist spätestens 10 Werktage vor dem Termin.' })
+  const quote = 'Anmeldeschluss ist spätestens 10 Werktage vor dem Termin'
+  const first = evaluateRuleCheck({ checked: ['R1'], deviations: [{ rule: 'R1', quote, request: 'Anmeldeschluss 3 Tage vorher' }] }, [rule])
+  it('belegt gemeldet, danach weggelassen: steht unter withdrawn, auch über mehrere Berichte', () => {
+    expect(first.deviations[0].state).toBe('ok')
+    const second = carryWithdrawn(first, evaluateRuleCheck({ checked: ['R1'], deviations: [] }, [rule]))
+    expect(second.deviations).toEqual([])
+    expect(second.withdrawn?.map(f => f.rule?.id)).toEqual(['R1'])
+    const third = carryWithdrawn(second, evaluateRuleCheck({ checked: ['R1'], deviations: [] }, [rule]))
+    expect(third.withdrawn).toHaveLength(1)
+  })
+  it('weiter genannt (als Abweichung oder offener Punkt) oder nie belegt: nichts zurückgenommen', () => {
+    expect(carryWithdrawn(first, first).withdrawn).toBeUndefined()
+    const asOpen = evaluateRuleCheck({ checked: ['R1'], deviations: [], unclear: [{ rule: 'R1', quote, open: 'unklar' }] }, [rule])
+    expect(carryWithdrawn(first, asOpen).withdrawn).toBeUndefined()
+    const unproven = evaluateRuleCheck({ checked: ['R1'], deviations: [{ rule: 'R1', quote: 'steht so nicht in der Regel drin', request: 'x' }] }, [rule])
+    expect(carryWithdrawn(unproven, evaluateRuleCheck({ checked: ['R1'], deviations: [] }, [rule])).withdrawn).toBeUndefined()
+    expect(carryWithdrawn(undefined, first)).toBe(first)
   })
 })
 

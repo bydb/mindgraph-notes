@@ -294,6 +294,25 @@ export interface RuleCheckReport {
   deviations: RuleFinding[]
   unclear: RuleFinding[]
   noRuleFor: string[]
+  /** In einem früheren Bericht desselben Laufs belegt, im letzten nicht mehr genannt. */
+  withdrawn?: RuleFinding[]
+}
+
+/**
+ * Der letzte Bericht gilt — aber eine einmal mit wörtlichem Zitat belegte Abweichung verschwindet
+ * nicht still, wenn ein späterer Bericht sie weglässt (Messung 10.12.2026: das Modell meldete die
+ * Abweichung, schrieb das Ergebnis neu und meldete danach „keine“). Sie bleibt als „zuvor
+ * gemeldet“ sichtbar; der Nutzer entscheidet. Nennt der neue Bericht dieselbe Stelle weiter
+ * (als Abweichung oder als offenen Punkt), ist nichts zurückgenommen.
+ */
+export function carryWithdrawn(previous: RuleCheckReport | undefined, next: RuleCheckReport): RuleCheckReport {
+  if (!previous) return next
+  const key = (f: RuleFinding) => `${f.rule?.id ?? ''}|${normalizeForQuote(f.quote ?? '')}`
+  const still = new Set([...next.deviations, ...next.unclear].map(key))
+  const seen = new Set<string>()
+  const withdrawn = [...(previous.withdrawn ?? []), ...previous.deviations.filter(f => f.state === 'ok')]
+    .filter(f => { const k = key(f); if (still.has(k) || seen.has(k)) return false; seen.add(k); return true })
+  return withdrawn.length > 0 ? { ...next, withdrawn } : next
 }
 
 const refOf = (e: AgentRuleEntry): RuleRef => ({ id: e.id, title: e.title, path: e.path })

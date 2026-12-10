@@ -3,18 +3,32 @@
 // Ergebniskarten darunter lassen sich unabhängig davon übernehmen.
 
 import { useTranslation } from '../../utils/translations'
+import { openVaultNote } from '../../utils/openVaultNote'
 import type { AgentRulesRunStatus, RuleFinding, RuleCheckReport } from '../../../shared/agentRules'
 
-function FindingLine({ kind, finding }: { kind: 'deviation' | 'unclear'; finding: RuleFinding }) {
+/** Regel als Knopf: öffnet die Regel-Notiz, damit sich jede Meldung am Wortlaut nachprüfen lässt. */
+function RuleLink({ rule, suffix }: { rule: { id: string; title: string; path: string }; suffix?: string }) {
   const { t } = useTranslation()
-  const rule = finding.rule ? `${finding.rule.id} ${finding.rule.title}` : finding.ref || '?'
+  return (
+    <button type="button" className="agent-rules-link" title={t('agentRules.openRule', { path: rule.path })} onClick={() => { void openVaultNote(rule.path) }}>
+      {rule.id} {rule.title}{suffix ?? ''}
+    </button>
+  )
+}
+
+function RuleLinks({ rules, partialLabel }: { rules: Array<{ id: string; title: string; path: string; partial?: boolean }>; partialLabel?: string }) {
+  return <>{rules.map((r, i) => <span key={r.id}>{i > 0 && ' · '}<RuleLink rule={r} suffix={r.partial && partialLabel ? ` (${partialLabel})` : ''} /></span>)}</>
+}
+
+function FindingLine({ kind, finding }: { kind: 'deviation' | 'unclear' | 'withdrawn'; finding: RuleFinding }) {
+  const { t } = useTranslation()
   const proven = finding.state === 'ok'
   const label = proven
-    ? t(kind === 'deviation' ? 'agentRules.deviation' : 'agentRules.unclear')
+    ? t(kind === 'deviation' ? 'agentRules.deviation' : kind === 'withdrawn' ? 'agentRules.withdrawn' : 'agentRules.unclear')
     : t(finding.state === 'unknown' ? 'agentRules.unknownRule' : finding.state === 'unread' ? 'agentRules.unreadRule' : 'agentRules.unproven')
   return (
     <div className={`ai-bar-agent-web-item agent-rules-item${proven && kind === 'deviation' ? ' is-deviation' : ''}${proven ? '' : ' is-unproven'}`}>
-      <strong>{label}</strong> · {rule}
+      <strong>{label}</strong> · {finding.rule ? <RuleLink rule={finding.rule} /> : finding.ref || '?'}
       {finding.note && <> — {finding.note}</>}
       {proven && finding.quote && <div className="agent-rules-quote">„{finding.quote}“{finding.partial ? ` (${t('agentRules.partial')})` : ''}</div>}
     </div>
@@ -27,8 +41,9 @@ function Claimed({ report }: { report: RuleCheckReport }) {
   return (
     <>
       {report.unread.length > 0 && (
-        <div className="ai-bar-agent-web-item is-unproven">{t('agentRules.claimedUnread')}: {report.unread.map(r => `${r.id} ${r.title}`).join(' · ')}</div>
+        <div className="ai-bar-agent-web-item is-unproven">{t('agentRules.claimedUnread')}: <RuleLinks rules={report.unread} /></div>
       )}
+      {report.withdrawn?.map((f, i) => <FindingLine key={`w${i}`} kind="withdrawn" finding={f} />)}
       {report.unknown.length > 0 && (
         <div className="ai-bar-agent-web-item is-unproven">{t('agentRules.claimedUnknown')}: {report.unknown.join(' · ')}</div>
       )}
@@ -54,6 +69,9 @@ export function AgentRulesCheck({ status }: { status: AgentRulesRunStatus }) {
         {report?.deviations.map((f, i) => <FindingLine key={`d${i}`} kind="deviation" finding={f} />)}
         {report?.unclear.map((f, i) => <FindingLine key={`u${i}`} kind="unclear" finding={f} />)}
         {report && <Claimed report={report} />}
+        {report && report.noRuleFor.length > 0 && (
+          <div className="ai-bar-agent-web-item">{t('agentRules.noRuleFor')}: {report.noRuleFor.join(' · ')}</div>
+        )}
       </div>
     )
   }
@@ -64,9 +82,10 @@ export function AgentRulesCheck({ status }: { status: AgentRulesRunStatus }) {
       <div className="ai-bar-agent-web-summary">
         {t('agentRules.checked', { n: report.checked.length })}
         {' · '}{proven === 0 ? t('agentRules.noDeviation') : t(proven === 1 ? 'agentRules.deviationCountOne' : 'agentRules.deviationCount', { n: proven })}
+        {(report.withdrawn?.length ?? 0) > 0 && <>{' · '}{t('agentRules.withdrawnCount', { n: report.withdrawn?.length ?? 0 })}</>}
       </div>
       <div className="ai-bar-agent-web-item">
-        {report.checked.map(r => `${r.id} ${r.title}${r.partial ? ` (${t('agentRules.partial')})` : ''}`).join(' · ')}
+        <RuleLinks rules={report.checked} partialLabel={t('agentRules.partial')} />
       </div>
       {report.deviations.map((f, i) => <FindingLine key={`d${i}`} kind="deviation" finding={f} />)}
       {report.unclear.map((f, i) => <FindingLine key={`u${i}`} kind="unclear" finding={f} />)}
