@@ -2,6 +2,18 @@
 
 Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert.
 
+## [1.4.25] - 2026-12-10
+
+**Der Chat im Agent-Tab beantwortet jetzt Fragen wie „Was ist gestern alles vorgefallen?“ mit einer Liste der Notizen des Zeitraums und einer Zusammenfassung.** Die Liste ist nach Tagen geordnet, jede Notiz lässt sich anklicken. Die Zusammenfassung schreibt ausschließlich ein lokales Modell auf Ihrem Rechner. Mit einem Cloud-Modell erhalten Sie nur die Liste; der Inhalt der Notizen wird dann nicht gelesen und nicht gesendet.
+
+### Hintergrund
+
+- **Auslöser:** Fragen nach einem Zeitraum ohne Thema endeten bisher mit „nichts Passendes gefunden“. Die Suche nach Bedeutung hat dafür keinen Ansatzpunkt, und viele an einem Tag bearbeitete Notizen liegen in Ordnern, die der Vault-Index ausschließt.
+- **Liste:** Sie entsteht aus dem Tagesprotokoll der App und dem Datum der Notizen, ohne Modell. Sie erscheint im Chat des Agent-Tabs (Schalter „Notizen“) und im Notiz-Chat (Modus „Vault“). Erkannt werden heute, gestern, vorgestern, diese und letzte Woche sowie die letzten Tage oder Wochen.
+- **Zusammenfassung:** Nur im Chat des Agent-Tabs und nur mit einem lokalen Ollama-Modell. Die App liest dafür die Anfänge der Notizen; unter der Antwort steht, wie viele gelesen wurden, dazu die Quellen. Lernkarten aus einer solchen Zusammenfassung lassen sich ebenfalls nur lokal erzeugen.
+- **Fragen mit Thema:** „Welche Dokumente zu KI gab es gestern?“ läuft weiter als Suche im Zeitraum. Eine Frage, die als Ganzes in Anführungszeichen steht, wird jetzt als Frage verstanden.
+- **Grenzen:** Gezählt wird, was in MindGraph auf diesem Rechner angelegt oder bearbeitet wurde oder ein Datum aus dem Zeitraum trägt; Änderungen auf anderen Geräten fehlen. Lange Notizen gehen nur mit ihrem Anfang ein, bei sehr vielen Notizen nur die jüngsten. Monate und feste Daten erkennt die App nicht als Zeitraum. Die Zusammenfassung stammt von einem Sprachmodell und kann Fehler enthalten.
+
 ## [1.4.24] - 2026-12-10
 
 **Der Abgleich mit Ihrem Regelwerk lässt sich jetzt leichter nachprüfen.** Ein Klick auf eine Regel in der Prüfzeile öffnet die zugehörige Notiz. Eine belegte Abweichung bleibt als „zuvor gemeldet“ sichtbar, auch wenn der Agent sie im selben Lauf später nicht mehr nennt. Außerdem behoben: Aufträge mit Wörtern wie „E-Mail-Adresse“ wurden fälschlich als unvollständig gewertet.
