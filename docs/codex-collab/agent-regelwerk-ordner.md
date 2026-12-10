@@ -678,6 +678,51 @@ den Änderungen liegt oder an der Streuung zwischen einzelnen Läufen, lässt si
 Durchgang nicht sagen; das erste Modell blieb bei 9 von 9. Rohprotokolle:
 `~/MindGraph-Modelltest-Generator/Station-08-Laeufe-2026-12-09/regelordner/nach-runde5`.
 
+### Wiederholungen und Ursache des Rückgangs beim zweiten Modell (10.12.2026)
+
+Belegte Abweichungen in der Prüfzeile, von 9 erwarteten, je Durchgang N1–N11:
+
+| Durchgang | `qwen3.8:27b-mlx` | `qwen3.6:35b-a3b-nvfp4` |
+|---|---|---|
+| vor Runde 5 | 9 | 9 |
+| nach Runde 5, erster | 9 | 5 |
+| Wiederholung 2 | 8 (N7: eine von zwei) | abgebrochen nach N7: bis dahin 4 von 6 |
+| Wiederholung 3 | nicht gefahren | 6, dazu eine als „zuvor gemeldet“ sichtbar |
+
+Ursachen beim zweiten Modell, am Protokoll nachgesehen:
+- **N6 scheiterte dreimal von dreien ohne Ergebnis — Ursache gefunden und behoben, nicht im
+  Regelwerk.** Die Qualitätsprüfung für Markdown-Ergebnisse las aus „mit Name, Schule und
+  E-Mail-Adresse in eine Google-Tabelle ein, den Link verschicken wir per Mail“ einen
+  geforderten Mailentwurf und lehnte die fertige Ankündigung ab, bis die Runden verbraucht
+  waren. Das erste Modell entging dem nur, weil es ein Word-Dokument schrieb. Jetzt zählen
+  Versandweg („per Mail“) und zusammengesetzte Wörter („E-Mail-Adresse“) nicht mehr
+  (`shared/agentResultQuality.ts`, Test ergänzt). Gegenprobe: N6 dreimal hintereinander mit
+  belegter Abweichung, 1 bis 2 Minuten.
+- **N7:** Von den zwei Abweichungen meldet das Modell meist nur eine, mal die eine, mal die
+  andere. Das ist Streuung des Modells und war auch vor Runde 5 so angelegt (dort mit einem
+  falschen Alarm). `carryWithdrawn` hält fest, was einmal belegt war.
+- **N11:** in der Gegenprobe beide Abweichungen belegt, in Wiederholung 3 eine belegt und eine
+  als „zuvor gemeldet“.
+- **Wiederholung 2, N8:** Das Panel war nach 28 Minuten nicht mehr auffindbar, das Ergebnis lag
+  aber im Zwischenordner. Ursache nicht geklärt (Protokoll der Test-App überschrieben); der
+  Durchgang wurde danach abgebrochen. Kein weiterer Lauf zeigte das.
+
+Ein Rückschritt durch die Änderungen aus Runde 5 ist damit nicht belegt: Zwei der vier Ausfälle
+gingen auf den Fehlalarm der Qualitätsprüfung zurück, der Rest auf Streuung bei N7 und N11.
+Falscher Alarm in allen Durchgängen nach Runde 5: einer (Wiederholung 2, N1: eine Formfrage des
+Ergebnisses als Abweichung des Auftrags gemeldet).
+
+### Angehängter Vault-Ordner plus Fach-Skill (10.12.2026, `qwen3.6:35b-a3b-nvfp4`)
+
+Ordner `04 - Dokument-Skills/Quellen` angehängt, Aufträge N3 und N7. Beide Läufe lasen zuerst
+die Regeln mit `note_read`, dann die angehängten Dateien mit `read_context_file`, schrieben das
+Ergebnis und meldeten den Abgleich. N3: Abweichung belegt, eine weitere als „zuvor gemeldet“
+(erste Sichtung dieser Zeile am Bildschirm). N7: eine von zwei belegt. Der Abgleich wird durch
+den Ordner-Anhang nicht verdrängt.
+
+`carryWithdrawn` behandelt dieselbe Stelle mit längerem oder kürzerem Zitat als dieselbe Meldung
+(nach Wiederholung 2, N7, wo sie doppelt stand).
+
 ## Status
 
 Plan Fassung 4 nach vier Prüfrunden (agy, F01 bis F17, alle beantwortet). Stand 09.12.2026:
