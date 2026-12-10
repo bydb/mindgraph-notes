@@ -632,6 +632,52 @@ beauftragt. Alle sechs Befunde gegen den Code nachgeprüft; alle Belege stimmen.
 Nach den Korrekturen: `npm run typecheck` sauber, `npm run test` 5201 bestanden, `npm run build`
 sauber. Die Messläufe wurden nach Runde 5 nicht wiederholt.
 
+Nacharbeit nach dem Release 1.4.23 (10.12.2026). Die in Runde 5 offen gelassenen Punkte sind
+nachgezogen; nichts davon steckt in 1.4.23.
+
+- **F23 (2) [ADRESSIERT]** Jede Regel in der Prüfzeile ist ein Verweis und öffnet die
+  Regel-Notiz. `noRuleFor` steht jetzt auch im Zweig „nichts gelesen“.
+- **F23 (3) [ADRESSIERT]** Die Macher-Leiste unter der Notiz zeigt die Regelwerk-Zeile vor dem
+  Lauf, sobald ein Zielordner gewählt ist; ohne Regelordner erscheint nichts.
+- **F18 (1), Test nachgereicht:** `note_read` passt sein Stück selbst an den freien Platz an,
+  der Rückweg im Loop ist deshalb über das Werkzeug nicht auszulösen. Getestet sind das
+  Zurücknehmen des Lesestands selbst und ein bei vollem Kontext abgelehnter Leseversuch.
+- **Neu aus der Messung:** Ein Lauf meldete eine belegte Abweichung, schrieb das Ergebnis neu und
+  meldete danach „keine“ — die Abweichung war aus der Prüfzeile verschwunden. Der letzte Bericht
+  gilt weiterhin, aber eine einmal belegte Abweichung bleibt als „Zuvor gemeldet, im letzten
+  Bericht nicht mehr“ stehen (`carryWithdrawn`). Am Bildschirm ließ sich der Fall nicht erneut
+  auslösen; belegt ist er nur durch Tests.
+- Am Bildschirm geprüft (Deutsch): Klick auf eine Regel öffnet die Notiz; Regelwerk-Zeile in der
+  Macher-Leiste. Englisch: Auftragskarte, Prüfzeile nach einem echten Lauf, Abschnitt in den
+  Einstellungen. Die Schrittzeilen des Protokolls bleiben wie alle anderen deutsch.
+
+### Messung nach Runde 5, Station 08, N1–N11, je ein Durchgang (10.12.2026)
+
+Stand: mit den Korrekturen aus Runde 5, noch OHNE `carryWithdrawn`. Erwartet sind 9 Abweichungen
+(N1, N3, N4, N6, N7 zwei, N9, N11 zwei); N2, N5, N8, N10 sollen keine melden.
+
+| | `qwen3.8:27b-mlx` | `qwen3.6:35b-a3b-nvfp4` |
+|---|---|---|
+| Abweichungen belegt in der Prüfzeile | 9 von 9 | 5 von 9 |
+| Falscher Alarm | 0 (N3 nennt denselben Punkt zweimal) | 0 |
+| N8 / N9 | nichts erfunden / gültige Fassung | nichts erfunden / gültige Fassung |
+| Dauer je Auftrag | 2 bis 4,5 min | 0,5 bis 4 min |
+
+Die vier Ausfälle des zweiten Modells, je einer anderen Ursache:
+- **N6:** Lauf ohne Ergebnis. Die Qualitätsprüfung eines Fach-Skills lehnte das Ergebnis
+  achtmal ab, die 20 Runden waren verbraucht. Keine Ursache im Regelwerk; die Karte zeigte
+  folgerichtig keine Prüfzeile.
+- **N7 (zwei):** zuerst eine Abweichung gemeldet, nach dem Neuschreiben „keine“ — Auslöser für
+  `carryWithdrawn`. In der Wiederholung mit dem korrigierten Stand: eine Abweichung belegt, die
+  zweite als offener Punkt.
+- **N11 (eine von zwei):** die zweite Abweichung stand als „nicht belegt“ da, weil das Zitat
+  nicht wörtlich war; das Modell rief das Werkzeug dafür achtmal auf.
+
+Gegenüber dem Durchgang vor Runde 5 (9 von 9) ist das zweite Modell also schlechter. Ob das an
+den Änderungen liegt oder an der Streuung zwischen einzelnen Läufen, lässt sich aus je einem
+Durchgang nicht sagen; das erste Modell blieb bei 9 von 9. Rohprotokolle:
+`~/MindGraph-Modelltest-Generator/Station-08-Laeufe-2026-12-09/regelordner/nach-runde5`.
+
 ## Status
 
 Plan Fassung 4 nach vier Prüfrunden (agy, F01 bis F17, alle beantwortet). Stand 09.12.2026:
