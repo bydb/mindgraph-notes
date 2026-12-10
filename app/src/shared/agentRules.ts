@@ -307,11 +307,18 @@ export interface RuleCheckReport {
  */
 export function carryWithdrawn(previous: RuleCheckReport | undefined, next: RuleCheckReport): RuleCheckReport {
   if (!previous) return next
-  const key = (f: RuleFinding) => `${f.rule?.id ?? ''}|${normalizeForQuote(f.quote ?? '')}`
-  const still = new Set([...next.deviations, ...next.unclear].map(key))
+  const quoteOf = (f: RuleFinding) => normalizeForQuote(f.quote ?? '')
+  const key = (f: RuleFinding) => `${f.rule?.id ?? ''}|${quoteOf(f)}`
+  const current = [...next.deviations, ...next.unclear]
+  // Dieselbe Stelle mit längerem oder kürzerem Zitat ist dieselbe Meldung, keine zurückgenommene.
+  const stillNamed = (f: RuleFinding) => current.some(c => {
+    if ((c.rule?.id ?? '') !== (f.rule?.id ?? '')) return false
+    const a = quoteOf(c), b = quoteOf(f)
+    return a.length > 0 && b.length > 0 && (a.includes(b) || b.includes(a))
+  })
   const seen = new Set<string>()
   const withdrawn = [...(previous.withdrawn ?? []), ...previous.deviations.filter(f => f.state === 'ok')]
-    .filter(f => { const k = key(f); if (still.has(k) || seen.has(k)) return false; seen.add(k); return true })
+    .filter(f => { const k = key(f); if (stillNamed(f) || seen.has(k)) return false; seen.add(k); return true })
   return withdrawn.length > 0 ? { ...next, withdrawn } : next
 }
 

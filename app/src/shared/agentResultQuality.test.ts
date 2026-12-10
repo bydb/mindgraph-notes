@@ -61,4 +61,15 @@ Noch auszufüllen.
     const issues = validateAgentMarkdownResult('# Ergebnis\n\n```ts\nconst x = 1\n\n**offen', '')
     expect(issues.map(issue => issue.code)).toEqual(['unclosed-code-fence', 'unbalanced-bold'])
   })
+
+  it('Versandweg und zusammengesetzte Wörter fordern keinen Entwurf', () => {
+    const note = '# Ankündigung\n\nBitte tragen Sie sich bis zum 01.03.2027 ein.'
+    const tasks = [
+      'Schreibe eine kurze Ankündigung: Die Lehrkräfte tragen sich mit Name, Schule und E-Mail-Adresse in eine Google-Tabelle ein, den Link verschicken wir per Mail.',
+      'Schreibe einen Vermerk, den wir per E-Mail an zwei Schulen schicken.',
+      'Erstelle eine Liste der drei Mailadressen.'
+    ]
+    for (const task of tasks) expect(validateAgentMarkdownResult(note, task).map(i => i.code)).toEqual([])
+    expect(validateAgentMarkdownResult(note, 'Schreibe zwei E-Mails an die Schulen.').map(i => i.code)).toEqual(['draft-count'])
+  })
 })

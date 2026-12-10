@@ -206,6 +206,8 @@ describe('zurückgenommene Abweichung bleibt sichtbar', () => {
     const unproven = evaluateRuleCheck({ checked: ['R1'], deviations: [{ rule: 'R1', quote: 'steht so nicht in der Regel drin', request: 'x' }] }, [rule])
     expect(carryWithdrawn(unproven, evaluateRuleCheck({ checked: ['R1'], deviations: [] }, [rule])).withdrawn).toBeUndefined()
     expect(carryWithdrawn(undefined, first)).toBe(first)
+    const shorter = evaluateRuleCheck({ checked: ['R1'], deviations: [{ rule: 'R1', quote: 'spätestens 10 Werktage vor dem Termin', request: 'x' }] }, [rule])
+    expect(carryWithdrawn(first, shorter).withdrawn).toBeUndefined()
   })
 })
 

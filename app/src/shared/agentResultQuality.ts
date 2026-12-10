@@ -44,10 +44,14 @@ const NUMBER_WORDS: Record<string, number> = {
   six: 6
 }
 
+// Gezählt wird nur, was Entwürfe MEINT: nicht der Versandweg („per Mail“) und kein
+// zusammengesetztes Wort („E-Mail-Adresse“). Real (10.12.2026) las die Prüfung aus „mit Name,
+// Schule und E-Mail-Adresse in eine Google-Tabelle“ einen geforderten Mailentwurf und lehnte
+// eine fertige Ankündigung achtmal ab, bis die Runden verbraucht waren.
 function requestedDraftCount(context: string): number | null {
   const patterns = [
-    /\b(\d+|ein(?:e|en)?|zwei|drei|vier|fünf|sechs|sieben|acht|neun|zehn|one|two|three|four|five|six|seven|nine|ten)\b[^.\n]{0,60}\b(?:Rückfragen?|Rückfrageentwürfe?|E-?Mails?|Mailentwürfe?|email drafts?)\b/iu,
-    /\b(?:Rückfragen?|Rückfrageentwürfe?|E-?Mails?|Mailentwürfe?|email drafts?)\b[^.\n]{0,40}\b(\d+|ein(?:e|en)?|zwei|drei|vier|fünf|sechs|sieben|acht|neun|zehn|one|two|three|four|five|six|seven|nine|ten)\b/iu
+    /\b(\d+|ein(?:e|en)?|zwei|drei|vier|fünf|sechs|sieben|acht|neun|zehn|one|two|three|four|five|six|seven|nine|ten)\b[^.\n]{0,60}\b(?<!\bper\s)(?:Rückfragen?|Rückfrageentwürfe?|E-?Mails?|Mailentwürfe?|email drafts?)(?![\p{L}\d-])/iu,
+    /\b(?<!\bper\s)(?:Rückfragen?|Rückfrageentwürfe?|E-?Mails?|Mailentwürfe?|email drafts?)(?![\p{L}\d-])[^.\n]{0,40}\b(\d+|ein(?:e|en)?|zwei|drei|vier|fünf|sechs|sieben|acht|neun|zehn|one|two|three|four|five|six|seven|nine|ten)\b/iu
   ]
   for (const pattern of patterns) {
     const raw = context.match(pattern)?.[1]?.toLowerCase()
