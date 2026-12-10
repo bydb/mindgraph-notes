@@ -1096,3 +1096,33 @@ aus (Regel: keine schweren Läufe, während der Nutzer arbeitet).
   (Testprofil, Mini-Vault). Typprüfung und 5007 Tests grün. Nicht committet. Offen, jeweils Schritt
   des Nutzers: Neuaufbau des echten Index nach dem Start der neuen Fassung, Handbewertung mit dem
   großen Modell, Abnahme und Commit.
+- 10.12.2026 — Nutzerbefund am echten Vault (installierte 1.4.23): „was ist gestern alles vorgefallen
+  durchsuche alle relevanten Dokumente und gebe mir eine Zusammenfassung“ → „nichts Passendes
+  gefunden“; dasselbe für „diese Woche“. Nachgemessen: Zeitraum erkannt, bester Treffer 0,456 bzw.
+  0,486 (Schwelle 0,50); die Frage galt wegen „vorgefallen/durchsuche/alle/relevanten/Dokument“ als
+  Frage mit Thema. Das Tagesprotokoll kannte für den 07.–09.12. 67 Notizen, 64 davon Mail-Notizen
+  (vom Index ausgeschlossen). **Stufe 2 gebaut, nicht committet:** Wortliste erweitert, Liste der
+  Notizen des Zeitraums nach Tagen (ohne Modell, auch nicht indexierte Ordner), in beiden Chats.
+  Gegenprobe mit den echten Daten: gestern 19 Notizen, diese Woche 71, je rund 10 ms. Zeit-Prüfset
+  unverändert 42/42, Trefferwerte unverändert. Offen: Prüfung am Bildschirm (Dev-App des Nutzers
+  lief in einer Videokonferenz und wurde nicht neu gestartet), Prüfer, Entscheidung des Nutzers zu
+  einer Zusammenfassung durch ein Modell. „Diesen Monat“ bewusst weiter nicht erkannt.
+- 10.12.2026 — Nutzerentscheidung: Zusammenfassung ja, Mail-Inhalte „nie in die Cloud“. **Gebaut,
+  nicht committet:** Im Petrol-Chat fasst ein lokales Modell die Notizen des Zeitraums zusammen
+  (`main/rag/overviewHits.ts`: Notizanfänge als Quellen, danach der unveränderte Antwortkern). Auf
+  dem Cloud-Weg werden die Notizen nicht gelesen; es bleibt bei der Liste mit Hinweis. Ein echter
+  Lauf mit den Daten vom 09.12. (qwen3.8:27b-mlx): 19 von 19 Notizen gelesen, 18 509 Zeichen Prompt,
+  6 320 Token, 57 s, gegliederte Antwort, 4 Quellen zitiert, Satzprüfung 4 hoch, 1 niedrig, 1 ohne
+  Nummer (Einleitungssatz). Typprüfung, Tests und Build grün. Offen: Prüfung am Bildschirm, Prüfer,
+  eine Woche mit 71 Notizen (dann 400 Zeichen je Notiz, 60 gelesen) ist nicht gemessen, der
+  Notiz-Chat zeigt weiter nur die Liste.
+- 10.12.2026 — Prüfung am Bildschirm (Dev-App, Testprofil, Computer-Use). Befund: die Frage des
+  Nutzers stand als Ganzes in Anführungszeichen (aus einem Beispiel kopiert) und lief deshalb ohne
+  Zeitraum durch die normale Suche. Behoben: umschließen die Anführungszeichen die ganze Frage,
+  ist das kein Zitat (`inQuotes`, Tests). Danach gesehen: „heute“ mit einer frisch angelegten
+  Notiz → Zusammenfassung in 8 s mit Quelle, Grundlage „1 von 1 gelesen“, Notizliste aufklappbar,
+  Klick öffnet die Notiz; „gestern“ ohne Einträge → fester Satz, kein Modell. Nachgezogen: „1 Notiz“
+  statt „1 Notizen“, kein „Ohne Zeitraum suchen“ an einer Zusammenfassung. Nicht am Bildschirm
+  geprüft: der Cloud-Weg (im Testprofil ist „Notizen im Chat“ für den Anbieter nicht freigegeben,
+  und die Freigabe wurde nicht erteilt) — er ist über Tests belegt.
+
