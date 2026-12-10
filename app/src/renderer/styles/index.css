@@ -23921,6 +23921,17 @@ body.presentation-mode *::after {
 .petrol-web-appnote { color: var(--text-secondary); font-size: 13px; }
 .petrol-web-block { display: flex; flex-direction: column; gap: 8px; padding: 2px 14px 10px; }
 .petrol-web-muted { font-size: 11.5px; line-height: 1.45; color: var(--text-secondary); }
+/* Übersicht der Notizen eines Zeitraums (Frage ohne Thema): Liste der App, nach Tagen. */
+.vault-overview { display: flex; flex-direction: column; gap: 10px; margin: 6px 0 2px; font-size: 13px; }
+.vault-overview-day-head { font-size: 11.5px; font-weight: 600; color: var(--text-secondary); padding-bottom: 3px; border-bottom: 1px solid var(--border); }
+.vault-overview-notes { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.vault-overview-notes li { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; min-width: 0; }
+.vault-overview-link { min-width: 0; padding: 0; border: 0; background: none; color: var(--text-primary); font: inherit; text-align: left; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vault-overview-link:hover { color: var(--accent-color); text-decoration: underline; text-underline-offset: 2px; }
+.vault-overview-reason { flex: none; font-size: 11.5px; color: var(--text-secondary); }
+.vault-overview-more { margin-top: 3px; padding: 0; border: 0; background: none; color: var(--accent-color); font: inherit; font-size: 12px; cursor: pointer; }
+.vault-overview-more:hover { text-decoration: underline; }
+.vault-overview-cut { font-size: 11.5px; color: var(--text-secondary); }
 /* Nur im Browser lesbare Seiten: sichtbar unter der Antwort, ein Klick zur fehlenden Liste. */
 .petrol-web-browser-only { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
 .petrol-web-browser-only .agent-card-link-btn { font-size: 12px; }

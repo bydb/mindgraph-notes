@@ -27,6 +27,8 @@ import { buildVaultFollowUpMessages, parseVaultFollowUpReply, type VaultFollowUp
 import type { VaultQueryFilters } from '../../shared/rag/vaultIndex'
 import { asksForChanges, prepareVaultQuestion, topicWordCount } from '../../shared/rag/timeScope'
 import { scopeReasonFor, type VaultQuestionTime } from '../rag/vaultTimeFilter'
+import type { OverviewHits } from '../rag/overviewHits'
+import type { VaultTimeOverview } from '../../shared/rag/timeOverview'
 
 export interface VaultTurnInput {
   /** Kanonischer Vault des Gesprächs — vom Main, nie aus der Anfrage. */
@@ -64,6 +66,13 @@ export interface VaultTurnDeps {
    * einer Folgefrage erbt keinen Zeitraum (Plan Rev. 3, Punkt 3).
    */
   questionTime?(vault: string, question: string, language: 'de' | 'en', ignoreTimeScope: boolean): Promise<VaultQuestionTime>
+  /**
+   * Zusammenfassung eines Zeitraums (Frage ohne Thema): liest die Anfänge der Notizen der Übersicht.
+   * Wird NUR auf dem lokalen Weg aufgerufen — die Übersicht kennt Mail-Notizen, und deren Inhalt
+   * geht nie an einen Cloud-Anbieter (Nutzerentscheidung 10.12.2026). Fehlt die Funktion, bleibt
+   * es bei der Liste.
+   */
+  readOverviewHits?(vault: string, overview: VaultTimeOverview): Promise<OverviewHits>
   /** Freigabe 'petrol-vault' — bei JEDEM Aufruf frisch aus den gespeicherten Einstellungen. */
   cloudAllowed(cloud: { model: string; provider: 'openrouter' | 'llmbase' }): Promise<boolean>
   /** Nachweislich lokales Ollama-Modell oder Fehler (`resolveLocalModel`, frisch). Liefert den Namen. */
@@ -260,9 +269,32 @@ export async function runVaultTurn(
   }
   const queryInfo = rewritten ? { query: rewritten } : {}
   const finalSearchText = searchTextFor(question)
-  const answerTime = scope && time
+  const answerTime: { info: NonNullable<typeof scope>; searchText: string; needsTopic: boolean; now: number; overview?: boolean } | undefined = scope && time
     ? { info: scope, searchText: finalSearchText, needsTopic: topicWordCount(finalSearchText) < 1, now: time.now }
     : undefined
+
+  // Frage ohne Thema („Was ist gestern alles vorgefallen?“): die App kennt die Notizen des
+  // Zeitraums. Auf dem LOKALEN Weg liest sie deren Anfänge und lässt daraus zusammenfassen; auf dem
+  // Cloud-Weg bleibt es bei der Liste — die Übersicht enthält Mail-Notizen, und die gehen nie an
+  // einen Anbieter. `route.kind` ist hier schon geprüft; `complete` prüft das Modell erneut.
+  const overview = answerTime?.needsTopic && time?.overview && time.overview.total > 0 ? time.overview : null
+  let summary: { read: number; total: number } | null = null
+  if (overview && answerTime && route.kind === 'local' && deps.readOverviewHits) {
+    try {
+      const got = await deps.readOverviewHits(input.vault, overview)
+      if (signal.aborted) return { success: false, error: 'Abgebrochen.' }
+      if (got.hits.length > 0) {
+        prepared = { hits: got.hits, belowFloor: false, noFreshSource: false, bestScore: null, candidatesConsidered: got.hits.length, staleFiles: [], identity: { model: '', digest: '' }, excludeMismatch: false }
+        answerTime.needsTopic = false
+        answerTime.overview = true
+        summary = { read: got.read, total: got.total }
+      }
+    } catch (err) {
+      if (signal.aborted) return { success: false, error: 'Abgebrochen.' }
+      deps.log?.(`[petrol-vault] Notizen des Zeitraums nicht lesbar, es bleibt bei der Liste: ${err instanceof Error ? err.message : String(err)}`)
+    }
+  }
+  const summaryLocalOnly = overview !== null && route.kind === 'cloud'
 
   // 4. Suchen, einfrieren, antworten, prüfen.
   try {
@@ -285,7 +317,7 @@ export async function runVaultTurn(
     }, answerTime)
     if (outcome.kind === 'cancelled') return { success: false, error: 'Abgebrochen.' }
     if (outcome.kind === 'not-found') {
-      return { success: true, result: { kind: 'not-found', sources: [], ...routeInfo, ...queryInfo, ...timeInfo, ...(outcome.reason ? { reason: outcome.reason } : {}), ...(outcome.excludeMismatch ? { excludeMismatch: true } : {}) } }
+      return { success: true, result: { kind: 'not-found', sources: [], ...routeInfo, ...queryInfo, ...timeInfo, ...(outcome.reason ? { reason: outcome.reason } : {}), ...(outcome.reason === 'needs-topic' && time?.overview ? { overview: time.overview } : {}), ...(outcome.reason === 'needs-topic' && summaryLocalOnly ? { summaryLocalOnly: true } : {}), ...(outcome.excludeMismatch ? { excludeMismatch: true } : {}) } }
     }
     if (outcome.kind === 'no-fresh-source') {
       return { success: true, result: { kind: 'no-fresh-source', sources: [], ...routeInfo, ...queryInfo, ...timeInfo, staleFiles: outcome.staleFiles.length, ...(outcome.excludeMismatch ? { excludeMismatch: true } : {}) } }
@@ -302,6 +334,8 @@ export async function runVaultTurn(
         ...routeInfo,
         ...queryInfo,
         ...timeInfo,
+        // Zusammenfassung eines Zeitraums: die Liste und „n von m gelesen“ reisen mit.
+        ...(summary && overview ? { overview, overviewRead: summary } : {}),
         // Die Quellen zeigen den heutigen Stand einer Notiz, nicht, was sich geändert hat — das
         // sagt die App selbst, keine Modellregel.
         ...(scope && asksForChanges(input.question) && sources.some((s) => s.scopeReason === 'edited') ? { changeNote: true } : {}),

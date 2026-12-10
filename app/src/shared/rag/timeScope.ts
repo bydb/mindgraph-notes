@@ -128,9 +128,14 @@ function findAll(question: string): Found[] {
 }
 
 function inQuotes(question: string, start: number, end: number): boolean {
+  // Steht die GANZE Frage in Anführungszeichen (aus einem Beispiel kopiert, real 10.12.2026), ist
+  // das kein Zitat innerhalb der Frage — sonst liefe sie still ohne Zeitraum.
+  const lead = question.length - question.trimStart().length
+  const body = question.trim()
   for (const re of QUOTED) {
     re.lastIndex = 0
     for (let m = re.exec(question); m; m = re.exec(question)) {
+      if (m.index === lead && m[0].length === body.length) continue
       if (start >= m.index && end <= m.index + m[0].length) return true
     }
   }
@@ -235,8 +240,17 @@ const TOPIC_FREE = new Set([
   'womit', 'woran', 'worüber', 'wozu', 'stand', 'anstand', 'los', 'gab', 'lag', 'geschehen', 'erledigt', 'geschafft',
   'notes', 'note', 'files', 'file', 'changed', 'edited', 'created', 'written', 'done', 'happened', 'new', 'worked',
   'change', 'edit', 'create', 'write', 'work', 'happen', 'make', 'made', 'update', 'updated', 'modify', 'modified', 'wrote',
-  'did', 'do', 'does', 'have', 'has', 'had', 'was', 'were', 'been', 'which', 'with', 'about', 'on', 'my', 'me', 'i'
+  'did', 'do', 'does', 'have', 'has', 'had', 'was', 'were', 'been', 'which', 'with', 'about', 'on', 'my', 'me', 'i',
+  // Überblicksfragen (10.12.2026): „Was ist gestern alles vorgefallen, durchsuche alle relevanten
+  // Dokumente und gib mir eine Zusammenfassung“ trug fünf solcher Wörter, galt deshalb als Frage
+  // mit Thema und endete mit „nichts Passendes gefunden“ (bester Treffer 0,456).
+  'vorgefallen', 'vorgefallene', 'vorkommnisse', 'ereignis', 'ereignisse', 'geschah', 'passierte', 'war', 'waren', 'gewesen', 'alle', 'alles',
+  'durchsuche', 'durchsuchen', 'durchsuch', 'dokument', 'dokumente', 'dokumenten', 'unterlagen', 'überblick',
+  'übersicht', 'zusammenfassung', 'wichtig', 'wichtige', 'wichtiges', 'wichtigen', 'wichtigste', 'wichtigsten',
+  'everything', 'all', 'summary', 'overview', 'document', 'documents', 'search', 'important'
 ])
+// „relevant“ in jeder Beugung, auch im häufigen Tippfehler „relavant“.
+const TOPIC_FREE_STEM = /^rel[ae]vant/
 
 export interface PreparedQuestion {
   scope: TimeScope | null
@@ -253,7 +267,7 @@ export function stripTimePhrase(question: string, scope: Pick<TimeScope, 'start'
 
 /** Zahl der Inhaltswörter, die ein Thema tragen können. */
 export function topicWordCount(text: string): number {
-  return lexicalQueryTokens(text).filter((w) => !TOPIC_FREE.has(w)).length
+  return lexicalQueryTokens(text).filter((w) => !TOPIC_FREE.has(w) && !TOPIC_FREE_STEM.test(w)).length
 }
 
 export function prepareVaultQuestion(question: string, now: Date, language: 'de' | 'en'): PreparedQuestion {

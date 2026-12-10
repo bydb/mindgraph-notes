@@ -40,6 +40,11 @@ export interface VaultPromptTime {
   today: string
   /** „30.11.–05.12.2026“ */
   scope: string
+  /**
+   * Die Quellen sind nicht gesucht, sondern die Anfänge ALLER gelesenen Notizen des Zeitraums
+   * (Frage ohne Thema, `rag/overviewHits.ts`): eine Zeile mehr, sonst gleich.
+   */
+  overview?: boolean
 }
 
 /**
@@ -53,10 +58,10 @@ export function buildVaultPrompt(
   time?: VaultPromptTime
 ): string {
   const timeDe = time
-    ? `\nZEIT:\n- Heute ist ${time.today}.\n- Die Frage meint den Zeitraum ${time.scope}. Die App hat die Quellen bereits auf diesen Zeitraum eingegrenzt.\n- Zeitwörter in einer Quelle („heute“, „diese Woche“, „morgen“) gelten für den Tag, an dem die Notiz geschrieben wurde, nicht für heute. Rechne sie nicht um und nenne kein Datum, das nicht in einer Quelle steht.\n- Wiederhole den Zeitraum und das heutige Datum nicht in der Antwort; die App zeigt beides an.\n`
+    ? `\nZEIT:\n- Heute ist ${time.today}.\n- Die Frage meint den Zeitraum ${time.scope}. Die App hat die Quellen bereits auf diesen Zeitraum eingegrenzt.\n${time.overview ? '- Die Quellen sind die Anfänge der Notizen, die in diesem Zeitraum angelegt, bearbeitet oder datiert wurden, nicht das Ergebnis einer Suche. Fasse zusammen, was sie zeigen: ordne nach Themen, nenne zuerst das Wichtigste, und lass Belangloses (Werbung, Rundschreiben, automatische Meldungen) in einem Satz zusammen. Mehrere Quellen zum selben Vorgang sind EIN Punkt.\n' : ''}- Zeitwörter in einer Quelle („heute“, „diese Woche“, „morgen“) gelten für den Tag, an dem die Notiz geschrieben wurde, nicht für heute. Rechne sie nicht um und nenne kein Datum, das nicht in einer Quelle steht.\n- Wiederhole den Zeitraum und das heutige Datum nicht in der Antwort; die App zeigt beides an.\n`
     : ''
   const timeEn = time
-    ? `\nTIME:\n- Today is ${time.today}.\n- The question refers to the period ${time.scope}. The app has already narrowed the sources to this period.\n- Time words inside a source ("today", "this week", "tomorrow") refer to the day the note was written, not to today. Do not convert them and do not state a date that is not in a source.\n- Do not repeat the period or today\u2019s date in the answer; the app shows both.\n`
+    ? `\nTIME:\n- Today is ${time.today}.\n- The question refers to the period ${time.scope}. The app has already narrowed the sources to this period.\n${time.overview ? '- The sources are the beginnings of the notes created, edited or dated in this period, not the result of a search. Summarize what they show: group by topic, put the most important first, and cover trivia (advertising, newsletters, automatic notifications) in one sentence. Several sources about the same matter are ONE point.\n' : ''}- Time words inside a source ("today", "this week", "tomorrow") refer to the day the note was written, not to today. Do not convert them and do not state a date that is not in a source.\n- Do not repeat the period or today\u2019s date in the answer; the app shows both.\n`
     : ''
   const context = hits
     .map((h, i) => `${sourceHeader(i + 1, h, sanitize)}\n${escapeDelimiters(sanitize(h.text))}`)

@@ -15,6 +15,7 @@ import { formatScopeDay } from '../../../shared/rag/timeScope'
 import type { PetrolChatMessage, VaultChatResult, VaultChatSource } from '../../../shared/petrolChat'
 import type { VaultRagHitDto } from '../../../shared/types'
 import { WebAnswerText } from './PetrolWebAnswer'
+import { VaultTimeOverviewList, overviewCount } from '../Shared/VaultTimeOverviewList'
 
 const noteName = (fileRel: string): string => fileRel.split('/').pop()?.replace(/\.md$/i, '') ?? fileRel
 
@@ -97,6 +98,12 @@ function VaultSources({ msg, vault, anchor, vaultPath }: { msg: PetrolChatMessag
   const used = new Set(vault.report ? supportingSources(vault.report) : [])
   const ordered = [...vault.sources.filter(s => used.has(s.n)), ...vault.sources.filter(s => !used.has(s.n))]
   return (
+    <>
+    {vault.overviewRead && (
+      <div className="petrol-web-muted">
+        {t('petrolChat.vaultSummaryBasis', { read: vault.overviewRead.read, total: vault.overviewRead.total })}
+      </div>
+    )}
     <details className="petrol-web-fold">
       <summary>
         <span className="petrol-web-fold-title">{t('petrolChat.vaultFoldTitle')}</span>
@@ -127,6 +134,16 @@ function VaultSources({ msg, vault, anchor, vaultPath }: { msg: PetrolChatMessag
         <VaultRouteLine vault={vault} />
       </div>
     </details>
+    {vault.overviewRead && vault.overview && (
+      <details className="petrol-web-fold">
+        <summary>
+          <span className="petrol-web-fold-title">{t('petrolChat.vaultOverviewFold')}</span>
+          <span className="petrol-web-fold-meta">{overviewCount(t, vault.overview.total)}</span>
+        </summary>
+        <div className="petrol-web-fold-body"><VaultTimeOverviewList overview={vault.overview} /></div>
+      </details>
+    )}
+    </>
   )
 }
 

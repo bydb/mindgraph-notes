@@ -64,6 +64,8 @@ export interface VaultAnswerTime {
   needsTopic: boolean
   /** Zeitpunkt der Auflösung, für „Heute ist …“. */
   now: number
+  /** Die Quellen sind die Notizen des Zeitraums selbst, nicht Suchtreffer (Zusammenfassung). */
+  overview?: boolean
 }
 
 export async function answerFromVault(
@@ -87,7 +89,7 @@ export async function answerFromVault(
 
   const systemPrompt = buildVaultPrompt(
     retrieval.hits, language, deps.sanitize,
-    time ? { today: formatToday(time.now, language), scope: time.info.label } : undefined
+    time ? { today: formatToday(time.now, language), scope: time.info.label, ...(time.overview ? { overview: true } : {}) } : undefined
   )
   let full: string
   try {

@@ -203,3 +203,49 @@ describe('prepareVaultQuestion', () => {
     expect(topicWordCount('Welche Fortbildungen habe ich geändert?')).toBe(1)
   })
 })
+
+describe('prepareVaultQuestion — Überblicksfragen tragen kein Thema', () => {
+  // Real, 10.12.2026: diese Fragen liefen als Suche und endeten mit „nichts Passendes gefunden“.
+  it.each([
+    'was ist gestern alles vorgefallen durchsuche alle relavanten Dokument und gebe mir eine zusammenfassung',
+    'was ist in dieser Woche alles vorgefallen durchsuche alle relevanten Dokumente und gebe mir eine Zusammenfassung',
+    'Gib mir einen Überblick über gestern',
+    'Was waren die wichtigsten Ereignisse diese Woche?',
+    'What happened this week? Give me a summary of everything'
+  ])('%s', (q) => {
+    const p = prepareVaultQuestion(q, new Date(2026, 11, 10, 11), 'de')
+    expect(p.scope).not.toBeNull()
+    expect(p.needsTopic).toBe(true)
+  })
+
+  it.each([
+    'Welche Dokumente zu Reisekosten gab es diese Woche?',
+    'Fasse alle Notizen zu Telli von gestern zusammen'
+  ])('mit Thema bleibt es eine Suche: %s', (q) => {
+    const p = prepareVaultQuestion(q, new Date(2026, 11, 10, 11), 'de')
+    expect(p.scope).not.toBeNull()
+    expect(p.needsTopic).toBe(false)
+  })
+})
+
+describe('resolveTimeScope — die ganze Frage in Anführungszeichen', () => {
+  const now = new Date(2026, 11, 10, 11)
+  it.each([
+    '„Was ist gestern alles vorgefallen? Gib mir eine Zusammenfassung.“',
+    '"Was habe ich gestern zu Telli notiert?"',
+    '  „Was war diese Woche los?“  '
+  ])('ist kein Zitat: %s', (q) => {
+    expect(resolveTimeScope(q, now, 'de')).not.toBeNull()
+  })
+
+  it('ein Zitat innerhalb der Frage bleibt ein Zitat', () => {
+    expect(resolveTimeScope('Wo steht der Satz „gestern war alles gut“?', now, 'de')).toBeNull()
+    expect(resolveTimeScope('„Heute im Fokus“ und „gestern“', now, 'de')).toBeNull()
+  })
+
+  it('die Überblicksfrage in Anführungszeichen braucht kein Thema', () => {
+    const p = prepareVaultQuestion('„Was ist gestern alles vorgefallen? Gib mir eine Zusammenfassung.“', now, 'de')
+    expect(p.scope?.label).toBe('09.12.2026')
+    expect(p.needsTopic).toBe(true)
+  })
+})

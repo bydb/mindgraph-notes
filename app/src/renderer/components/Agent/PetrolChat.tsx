@@ -41,6 +41,7 @@ import { applyPreviousTopic, asksForDeeperSearch, asksForMorePages, offerPreviou
 import { followUpQuery, isAcknowledgement, lastSentWebQuery, looksConversational, offerSearchWords, withWebFootnotes, WEB_CHAT_QUERY_SOFT_MAX, type WebChatProvenance } from '../../../shared/webChat'
 import { carriesNoteContent, webTopicQuestions } from '../../utils/chatHistory'
 import { VaultAnswer, VaultRouteLine, VaultTimeNotes } from './PetrolVaultAnswer'
+import { VaultTimeOverviewList, overviewLeadKey } from '../Shared/VaultTimeOverviewList'
 import { WebAnswerText, WebBrowserOnlyLinks, WebCheck, WebDeepLine, WebMarkLegend, WebProvenanceLine, WebSkippedLine, WebSourceList, WebSourcesFold, WebUnfetchedHits, webFlagLabel } from './PetrolWebAnswer'
 import { chatModelsOnly } from '../../../shared/chatModels'
 import { CHAT_IMAGE_MAX_PER_MESSAGE, type ChatImage } from '../../../shared/chatImages'
@@ -879,7 +880,8 @@ export function PetrolChat({ tabId, onSwitchToTask }: Props) {
                       {turn.answer?.vault?.timeScope && (
                         <span className="petrol-turn-webq petrol-vault-scope">
                           {t('petrolChat.vaultScopeLabel', { range: turn.answer.vault.timeScope.label })}
-                          {canSearchVault && turn.answer.vault.kind === 'answer' && (
+                          {/* Eine Zusammenfassung des Zeitraums hat ohne Zeitraum keinen Sinn — dort kein Ausweg. */}
+                          {canSearchVault && turn.answer.vault.kind === 'answer' && !turn.answer.vault.overviewRead && (
                             <button type="button" className="petrol-vault-scope-off" title={t('petrolChat.vaultScopeOffTitle')} onClick={() => searchWithoutScope(turn.question!.content)} disabled={busy || busyElsewhere || !hasModel}>
                               {t('petrolChat.vaultScopeOff')}
                             </button>
@@ -955,12 +957,15 @@ export function PetrolChat({ tabId, onSwitchToTask }: Props) {
                   <div className="petrol-web-block petrol-vault-notice">
                     <div className="petrol-turn-a petrol-web-appnote">
                       {turn.answer.vault.kind === 'not-found'
-                        ? (turn.answer.vault.reason === 'needs-topic' && turn.answer.vault.timeScope ? t('petrolChat.vaultNeedsTopic', { range: turn.answer.vault.timeScope.label })
+                        ? (turn.answer.vault.reason === 'needs-topic' && turn.answer.vault.timeScope
+                          ? (turn.answer.vault.overview ? t(overviewLeadKey(turn.answer.vault.overview), { range: turn.answer.vault.timeScope.label, n: turn.answer.vault.overview.total }) : t('petrolChat.vaultNeedsTopic', { range: turn.answer.vault.timeScope.label }))
                           : turn.answer.vault.timeScope ? t('petrolChat.vaultNotFoundScope', { range: turn.answer.vault.timeScope.label })
                             : t('petrolChat.vaultNotFound'))
                         : turn.answer.vault.kind === 'no-fresh-source' ? t('petrolChat.vaultNoFresh', { n: turn.answer.vault.staleFiles ?? 0 })
                         : t('petrolChat.vaultUnavailable', { error: turn.answer.vault.error ?? '' })}
                     </div>
+                    {turn.answer.vault.reason === 'needs-topic' && turn.answer.vault.overview && <VaultTimeOverviewList overview={turn.answer.vault.overview} />}
+                    {turn.answer.vault.summaryLocalOnly && <div className="petrol-web-muted">{t('petrolChat.vaultSummaryLocalOnly')}</div>}
                     <div className="petrol-turn-actions">
                       {/* Mit Zeitraum zuerst der naheliegende Ausweg: dieselbe Frage ohne Zeitraum. */}
                       {turn.answer.vault.kind === 'not-found' && turn.answer.vault.timeScope && turn.answer.vault.reason !== 'needs-topic' && turn.question && canSearchVault && (

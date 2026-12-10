@@ -688,6 +688,23 @@ export class VaultRagManager {
     return container ? (container.meta.identity.policyVersion ?? 1) !== INDEX_POLICY_VERSION : false
   }
 
+  /**
+   * Notizen des Index, deren EIGENES Datum im Zeitraum liegt (Frontmatter oder Dateiname, nie die
+   * mtime) — für die Übersicht bei Fragen ohne Thema. Ohne Index eine leere Liste.
+   */
+  async datedFiles(vaultPath: string, range: { from: number; to: number }): Promise<{ path: string; at: number }[]> {
+    const dir = await this.safeRagDir(vaultPath, 'vault-rag-dated')
+    const files = dir ? await listVaultIndexFiles(dir, this.deps.assertSafePath).catch(() => []) : []
+    if (files.length === 0) return []
+    const container = await this.loadContainer(files.sort((a, b) => b.mtime - a.mtime)[0].file)
+    if (!container) return []
+    const out: { path: string; at: number }[] = []
+    for (const [path, f] of Object.entries(container.meta.files)) {
+      if (f.dateSource !== 'mtime' && f.dateValue !== null && f.dateValue >= range.from && f.dateValue <= range.to) out.push({ path, at: f.dateValue })
+    }
+    return out
+  }
+
   async query(
     vaultPath: string,
     query: string,

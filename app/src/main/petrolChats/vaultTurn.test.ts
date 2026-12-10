@@ -408,6 +408,81 @@ describe('Zeitbezug (notizen-chat-zeitbezug.md, Rev. 3)', () => {
     expect(queries).toEqual([Q])
   })
 
+  it('Zeitraum ohne Thema: die Übersicht der App reist mit, ohne Suche und ohne Modell', async () => {
+    const overview = { days: [{ day: 1, notes: [{ path: 'A.md', reason: 'edited' as const, at: 2 }] }], total: 1, cut: 0 }
+    withTime({ searchText: 'Was war?', needsTopic: true, overview })
+    const r = await run({ ...INPUT, question: 'Was war diese Woche?' })
+    expect(r.result).toMatchObject({ kind: 'not-found', reason: 'needs-topic', overview })
+    expect(queries).toEqual([])
+    expect(streamed).toHaveLength(0)
+  })
+
+  describe('Zusammenfassung eines Zeitraums (Frage ohne Thema)', () => {
+    const overview = { days: [{ day: 1, notes: [{ path: 'emails/Mail.md', reason: 'edited' as const, at: 2 }, { path: 'Weg.md', reason: 'edited' as const, at: 1 }] }], total: 2, cut: 0 }
+    const SUMMARY_Q = 'Was ist diese Woche alles vorgefallen? Gib mir eine Zusammenfassung'
+    let reads: number
+    const withOverview = () => {
+      reads = 0
+      withTime({ searchText: 'Was ist alles vorgefallen? Gib mir eine Zusammenfassung', needsTopic: true, overview })
+      deps.readOverviewHits = async () => { reads++; return { hits: [hit({ fileRel: 'emails/Mail.md', heading: '', text: 'Der Termin wurde auf Dienstag verlegt.' })], read: 1, total: 2 } }
+      deps.stream = async (route, messages) => { streamed.push({ route, messages }); return 'Der Termin wurde verlegt [1].' }
+    }
+
+    it('lokal: liest die Notizen des Zeitraums und lässt daraus zusammenfassen, ohne Suche', async () => {
+      withOverview()
+      const r = await run({ ...INPUT, question: SUMMARY_Q })
+      expect(r.result).toMatchObject({ kind: 'answer', answer: 'Der Termin wurde verlegt [1].', route: 'local', overview, overviewRead: { read: 1, total: 2 }, timeScope: scopeInfo })
+      expect(r.result!.sources).toEqual([expect.objectContaining({ n: 1, fileRel: 'emails/Mail.md' })])
+      expect(queries).toEqual([])
+      expect(streamed).toHaveLength(1)
+      expect(streamed[0].route.kind).toBe('local')
+      expect(streamed[0].messages[0].content).toContain('Der Termin wurde auf Dienstag verlegt.')
+      expect(streamed[0].messages[0].content).toContain('nicht das Ergebnis einer Suche')
+      expect(streamed[0].messages[1].content).toBe(SUMMARY_Q)
+    })
+
+    it('Cloud: die Notizen werden NICHT gelesen, nichts geht hinaus — nur die Liste mit Hinweis', async () => {
+      withOverview()
+      const r = await run({ ...INPUT, question: SUMMARY_Q, cloud: CLOUD })
+      expect(reads).toBe(0)
+      expect(streamed).toHaveLength(0)
+      expect(r.result).toMatchObject({ kind: 'not-found', reason: 'needs-topic', route: 'cloud', overview, summaryLocalOnly: true })
+      expect(r.result).not.toHaveProperty('overviewRead')
+    })
+
+    it('wird das Modell vor dem Senden zu einem Cloud-Modell, geht nichts hinaus', async () => {
+      withOverview()
+      let n = 0
+      deps.resolveLocal = async m => { if (++n === 2) throw new Error('„qwen:cloud" ist ein Ollama-Cloud-Modell'); return m }
+      const r = await run({ ...INPUT, question: SUMMARY_Q })
+      expect(r.success).toBe(false)
+      expect(streamed).toHaveLength(0)
+    })
+
+    it('keine Notiz lesbar: es bleibt bei der Liste, kein Modell', async () => {
+      withOverview()
+      deps.readOverviewHits = async () => ({ hits: [], read: 0, total: 2 })
+      const r = await run({ ...INPUT, question: SUMMARY_Q })
+      expect(r.result).toMatchObject({ kind: 'not-found', reason: 'needs-topic', overview })
+      expect(r.result).not.toHaveProperty('summaryLocalOnly')
+      expect(streamed).toHaveLength(0)
+    })
+
+    it('leerer Zeitraum: nichts zu lesen, kein Modell', async () => {
+      withOverview()
+      withTime({ searchText: 'Was war?', needsTopic: true, overview: { days: [], total: 0, cut: 0 } })
+      const r = await run({ ...INPUT, question: 'Was war diese Woche?' })
+      expect(reads).toBe(0)
+      expect(r.result).toMatchObject({ kind: 'not-found', reason: 'needs-topic' })
+    })
+  })
+
+  it('mit Thema hängt nie eine Übersicht an der Antwort', async () => {
+    withTime({ searchText: Q, overview: { days: [], total: 0, cut: 0 } })
+    const r = await run({ ...INPUT, question: Q })
+    expect(r.result).not.toHaveProperty('overview')
+  })
+
   it('Zeitraum ohne Thema: keine Suche, kein Modell, eigener Grund', async () => {
     withTime({ searchText: 'Was war?', needsTopic: true })
     const r = await run({ ...INPUT, question: 'Was war diese Woche?' })

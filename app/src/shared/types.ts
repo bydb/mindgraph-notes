@@ -152,7 +152,7 @@ export type VaultLocateSourceResult =
 /** Abschluss-Ereignis einer Vault-Antwort (jedes Ereignis trägt die requestId). */
 export type VaultRagAnswerDone =
   | { requestId: string; kind: 'answer'; answer: string; hits: VaultRagHitDto[]; report: import('./rag/citations').CitationReport; excludeMismatch: boolean; model: string; changeNote?: boolean } & VaultRagTimeFields
-  | { requestId: string; kind: 'not-found'; bestScore: number | null; excludeMismatch: boolean; model: string; reason?: 'needs-topic' } & VaultRagTimeFields
+  | { requestId: string; kind: 'not-found'; bestScore: number | null; excludeMismatch: boolean; model: string; reason?: 'needs-topic'; overview?: import('./rag/timeOverview').VaultTimeOverview } & VaultRagTimeFields
   | { requestId: string; kind: 'no-fresh-source'; staleFiles: string[]; excludeMismatch: boolean; model: string } & VaultRagTimeFields
   | { requestId: string; kind: 'cancelled' }
   | { requestId: string; kind: 'error'; error: string }

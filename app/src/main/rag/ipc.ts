@@ -227,7 +227,7 @@ export function registerVaultRagIpc(deps: VaultRagIpcDeps): void {
         }, scope && time ? { info: scope, searchText: time.searchText, needsTopic: time.needsTopic, now: time.now } : undefined)
         if (outcome.kind === 'cancelled') return cancelled()
         if (outcome.kind === 'not-found') {
-          sendDone({ kind: 'not-found', bestScore: outcome.bestScore, excludeMismatch: outcome.excludeMismatch, model: chatModel, ...timeInfo, ...(outcome.reason ? { reason: outcome.reason } : {}) })
+          sendDone({ kind: 'not-found', bestScore: outcome.bestScore, excludeMismatch: outcome.excludeMismatch, model: chatModel, ...timeInfo, ...(outcome.reason ? { reason: outcome.reason } : {}), ...(outcome.reason === 'needs-topic' && time?.overview ? { overview: time.overview } : {}) })
           return { success: true, requestId, kind: 'not-found' }
         }
         if (outcome.kind === 'no-fresh-source') {

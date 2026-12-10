@@ -252,10 +252,20 @@ const storedTimeScope = shape({
   from: num, to: num, label: prim(x => typeof x === 'string' && x.length <= 60),
   dayLog: oneOf('ok', 'missing', 'broken'), loggedSince: maybe(num), gaps: maybe(bool)
 })
+const storedOverviewNote = shape({
+  path: prim(x => typeof x === 'string' && x.length <= 1000),
+  reason: oneOf('created', 'edited', 'note-date'),
+  at: num
+})
+const storedOverview = shape({
+  days: list(shape({ day: num, notes: list(storedOverviewNote, 200) }), 400),
+  total: nat,
+  cut: nat
+})
 const storedVault = shape({
   kind: oneOf('answer', 'not-found', 'no-fresh-source', 'unavailable'),
   answer: maybe(str),
-  sources: list(storedVaultSource, 50),
+  sources: list(storedVaultSource, 80),
   report: maybe(report),
   route: oneOf('local', 'cloud'),
   routeLabel: str,
@@ -265,6 +275,9 @@ const storedVault = shape({
   query: maybe(prim(x => typeof x === 'string' && x.length <= 1000)),
   timeScope: maybe(storedTimeScope),
   reason: maybe(oneOf('needs-topic')),
+  overview: maybe(storedOverview),
+  overviewRead: maybe(shape({ read: nat, total: nat })),
+  summaryLocalOnly: maybe(bool),
   policyOutdated: maybe(bool),
   changeNote: maybe(bool)
 })

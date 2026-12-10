@@ -146,6 +146,8 @@ import { WebSnapshotStore, sanitizeScopeId, sanitizeSnapshotId } from './llm/pet
 import { PetrolConversations, parseSendRequest, withoutImageBytes, type RouteRunInput, type RouteRunResult, type TurnTap, type VaultRunInput, type VaultRunResult, type WebProgressEvent } from './petrolChats/conversation'
 import { runVaultTurn, sendVaultToCloud } from './petrolChats/vaultTurn'
 import { resolveQuestionTime, type VaultTimeDeps } from './rag/vaultTimeFilter'
+import { readOverviewHits } from './rag/overviewHits'
+import { readCanonicalFile } from './rag/vaultStore'
 import { followUpHistoryIfEnabled } from '../shared/vaultFollowUp'
 import { chatAnswerCardSource, chatCardSourceLabel } from '../shared/chatFlashcards'
 import { buildRouteMessages, parseRouteReply, resolveRoute } from './llm/petrolRoute'
@@ -6375,7 +6377,16 @@ function vaultTimeDeps(mgr: ReturnType<typeof getVaultRagManager>): VaultTimeDep
     realpath: p => fs.realpath(p),
     readDayLog: (vaultPath, range) => readDayLog(vaultPath, range),
     policyOutdated: vaultPath => mgr.policyOutdated(vaultPath),
-    now: () => Date.now()
+    now: () => Date.now(),
+    datedFiles: (vaultPath, range) => mgr.datedFiles(vaultPath, range),
+    // Pfade aus dem Protokoll: nur innerhalb des Vaults, nur vorhandene Dateien.
+    noteExists: async (vaultPath, relPath) => {
+      try {
+        return (await fs.stat(validatePath(vaultPath, relPath))).isFile()
+      } catch {
+        return false
+      }
+    }
   }
 }
 
@@ -6400,6 +6411,10 @@ async function runPetrolVault(event: IpcMainInvokeEvent, i: VaultRunInput): Prom
         query: (vault, question, signal, filters) => withOllamaActivity('vault-query', () => mgr.query(vault, question, filters, { signal })),
         // Zeitbezug („diese Woche“): Notizdatum und Tagesprotokoll, beides lokal gelesen.
         questionTime: (vault, question, language, ignoreTimeScope) => resolveQuestionTime(vault, question, language, { ignoreTimeScope }, vaultTimeDeps(mgr)),
+        // Zusammenfassung eines Zeitraums: Notizanfänge, nur innerhalb des Vaults gelesen. Der Aufrufer nutzt das nur auf dem lokalen Weg.
+        readOverviewHits: (vault, overview) => readOverviewHits(vault, overview, {
+          readCanonical: async (v, rel) => readCanonicalFile(await assertSafePath(validatePath(v, rel), 'petrol-vault-overview'))
+        }),
         // Jedes Mal frisch von der Platte: die Freigabe kann zwischen Suche und Versand entzogen werden.
         cloudAllowed: petrolVaultCloudAllowedNow,
         resolveLocal: async model => (await resolveLocalModel(model, { fresh: true })).name,

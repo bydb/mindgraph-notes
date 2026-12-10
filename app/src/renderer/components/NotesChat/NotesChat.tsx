@@ -14,6 +14,8 @@ import type { AgentRoute } from '../../../shared/agentRoute'
 import { setAiProvenanceInContent, todayIsoDate } from '../../../shared/aiProvenance'
 import type { NoteAgentAttachment, VaultRagHitDto, VaultRagTimeFields } from '../../../shared/types'
 import { formatScopeDay } from '../../../shared/rag/timeScope'
+import type { VaultTimeOverview } from '../../../shared/rag/timeOverview'
+import { VaultTimeOverviewList, overviewLeadKey } from '../Shared/VaultTimeOverviewList'
 import { replaceCitationRefs, supportingSources, type CitationReport, type SentenceCheck } from '../../../shared/rag/citations'
 import { citationMarkdownPlugin, markCitationRefs, type CitationEnv } from '../../utils/citationMarkdown'
 import { createSourceOpener, findNoteByVaultPath, type SourceJumpDeps } from '../../utils/sourceJump'
@@ -75,7 +77,7 @@ interface ChatMessage {
   vaultPath?: string
   citations?: VaultCitations
   /** Zeitbezug der Frage („diese Woche“): Zeitraum, Grenzen des Tagesprotokolls, Hinweise der App. */
-  vaultTime?: VaultRagTimeFields & { changeNote?: boolean; reason?: 'needs-topic'; notFound?: boolean }
+  vaultTime?: VaultRagTimeFields & { changeNote?: boolean; reason?: 'needs-topic'; notFound?: boolean; overview?: VaultTimeOverview }
 }
 
 interface OllamaModel {
@@ -419,6 +421,7 @@ export const NotesChat: React.FC<NotesChatProps> = ({ onClose, modeRequest }) =>
     const canRetry = !!scope && v.reason !== 'needs-topic' && msg.vaultPath === vaultPath && contextMode === 'vault' && !!msg.question
     return (
       <div className="nc-vault-time">
+        {v.overview && <VaultTimeOverviewList overview={v.overview} />}
         {scope && (
           <div className="nc-vault-scope">
             {t('petrolChat.vaultScopeLabel', { range: scope.label })}
@@ -613,10 +616,11 @@ export const NotesChat: React.FC<NotesChatProps> = ({ onClose, modeRequest }) =>
             break
           case 'not-found':
             finish(
-              payload.reason === 'needs-topic' && payload.timeScope ? t('petrolChat.vaultNeedsTopic', { range: payload.timeScope.label })
+              payload.reason === 'needs-topic' && payload.timeScope
+                ? (payload.overview ? t(overviewLeadKey(payload.overview), { range: payload.timeScope.label, n: payload.overview.total }) : t('petrolChat.vaultNeedsTopic', { range: payload.timeScope.label }))
                 : payload.timeScope ? t('notesChat.vaultNotFoundScope', { range: payload.timeScope.label })
                   : t('notesChat.vaultNotFound'),
-              { model: payload.model, ...(payload.timeScope || payload.policyOutdated ? { vaultTime: { timeScope: payload.timeScope, policyOutdated: payload.policyOutdated, reason: payload.reason, notFound: true } } : {}) }
+              { model: payload.model, ...(payload.timeScope || payload.policyOutdated ? { vaultTime: { timeScope: payload.timeScope, policyOutdated: payload.policyOutdated, reason: payload.reason, notFound: true, ...(payload.overview ? { overview: payload.overview } : {}) } } : {}) }
             )
             break
           case 'no-fresh-source':

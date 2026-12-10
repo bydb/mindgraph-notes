@@ -59,6 +59,15 @@ export interface VaultChatResult {
   timeScope?: VaultTimeScopeInfo
   /** Nur `not-found`: Zeitraum erkannt, aber kein Thema — es wurde nicht gesucht. */
   reason?: 'needs-topic'
+  /** Nur mit `reason: 'needs-topic'`: die Notizen des Zeitraums als Liste — von der App, ohne Modell. */
+  overview?: import('./rag/timeOverview').VaultTimeOverview
+  /**
+   * Nur an einer Antwort: sie ist eine Zusammenfassung des Zeitraums aus den Anfängen von `read`
+   * der `total` Notizen der Übersicht (nur lokales Modell).
+   */
+  overviewRead?: { read: number; total: number }
+  /** Der Weg ging über die Cloud: deshalb nur die Liste, keine Zusammenfassung. */
+  summaryLocalOnly?: boolean
   /** Der Index ist nach älteren Regeln gebaut; ein Zeitraum in der Frage wurde deshalb nicht ausgewertet. */
   policyOutdated?: boolean
   /** Die Frage fragt nach Änderungen, die Quellen zeigen aber nur den heutigen Stand — fester Hinweis der App. */

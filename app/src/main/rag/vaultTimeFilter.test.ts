@@ -115,3 +115,43 @@ describe('scopeReasonFor', () => {
     expect(scopeReasonFor({ fileRel: 'b.md', dateValue: 1200, dateSource: 'filename' }, undefined)).toBeNull()
   })
 })
+
+describe('resolveQuestionTime — Übersicht bei Fragen ohne Thema', () => {
+  const log: DayLogReadLike = { state: 'ok', since: 0, events: [saved('emails/Mail.md', at(4)), saved('Projekte/Telli.md', at(2)), saved('Weg.md', at(3))], gaps: [] }
+  const withOverview = (over: Partial<VaultTimeDeps> = {}) => deps({
+    log,
+    datedFiles: async () => [{ path: 'Termine/Sitzung.md', at: at(1) }, { path: 'Projekte/Telli.md', at: at(1) }],
+    noteExists: async (_v, rel) => rel !== 'Weg.md',
+    ...over
+  })
+
+  it('liefert die Notizen des Zeitraums nach Tagen, ohne gelöschte, auch aus nicht indexierten Ordnern', async () => {
+    const r = await resolveQuestionTime('/v', 'Was ist diese Woche alles vorgefallen? Gib mir eine Zusammenfassung', 'de', {}, withOverview())
+    expect(r.needsTopic).toBe(true)
+    expect(r.overview?.total).toBe(3)
+    expect(r.overview?.days.map((d) => d.notes.map((n) => `${n.path}:${n.reason}`))).toEqual([
+      ['emails/Mail.md:edited'], ['Projekte/Telli.md:edited'], ['Termine/Sitzung.md:note-date']
+    ])
+  })
+
+  it('mit Thema entsteht keine Übersicht und der Index wird dafür nicht gefragt', async () => {
+    let asked = 0
+    const r = await resolveQuestionTime('/v', 'Was habe ich diese Woche zu Telli notiert?', 'de', {}, withOverview({ datedFiles: async () => { asked++; return [] } }))
+    expect(r.needsTopic).toBe(false)
+    expect(r.overview).toBeUndefined()
+    expect(asked).toBe(0)
+  })
+
+  it('ein Ausfall der Übersicht nimmt nur die Liste, nicht den Zeitraum', async () => {
+    const r = await resolveQuestionTime('/v', 'Was war gestern los?', 'de', {}, withOverview({ datedFiles: async () => { throw new Error('Index unlesbar') } }))
+    expect(r.needsTopic).toBe(true)
+    expect(r.info).not.toBeNull()
+    expect(r.overview).toBeUndefined()
+  })
+
+  it('ohne die Abfrage der Notizdaten gibt es keine Übersicht (wie vor dieser Funktion)', async () => {
+    const r = await resolveQuestionTime('/v', 'Was war gestern los?', 'de', {}, deps({ log }))
+    expect(r.needsTopic).toBe(true)
+    expect(r.overview).toBeUndefined()
+  })
+})
