@@ -5,6 +5,7 @@ import { useTranslation } from '../../utils/translations'
 import { rerank, type RerankerProgress } from '../../utils/reranker/reranker'
 import { ModelPicker } from '../Shared/ModelPicker'
 import { PanelHeader } from '../Shared/PanelHeader'
+import { embeddingsOverOllama } from '../../../shared/localServer'
 import {
   EMBEDDINGS_CACHE_VERSION as CACHE_VERSION,
   cosineSimilarity,
@@ -334,6 +335,9 @@ export const SmartConnectionsPanel: React.FC<SmartConnectionsPanelProps> = ({ on
   const { t } = useTranslation()
   const { notes, selectedNoteId, selectNote, vaultPath } = useNotesStore()
   const { ollama: llmSettings, smartConnectionsWeights, smartConnectionsRerankerEnabled } = useUIStore()
+  // Einbettungen kommen nur von einem echten LM Studio selbst. llama.cpp und PolyStrata laufen mit
+  // genau einem Chat-Modell; dort bleibt die Suche nach ähnlichen Notizen bei Ollama (agy F08).
+  const embedViaLmStudio = !embeddingsOverOllama(llmSettings.backend, llmSettings.localServer)
 
   // Gewichtungen aus Settings (als Dezimalwerte 0-1)
   const WEIGHTS = useMemo(() => ({
@@ -382,13 +386,16 @@ export const SmartConnectionsPanel: React.FC<SmartConnectionsPanelProps> = ({ on
 
   // Backend (Ollama oder LM Studio) und Modelle prüfen
   useEffect(() => {
+    // Seit llama.cpp/PolyStrata über Ollama einbetten, kann die Quelle zur Laufzeit wechseln:
+    // eine überholte Antwort der alten Quelle darf die neue nicht überschreiben (agy F23).
+    let cancelled = false
     const checkBackend = async () => {
       setIsLoading(true)
       try {
         let available = false
         let models: EmbeddingModel[] = []
 
-        if (llmSettings.backend === 'lm-studio') {
+        if (embedViaLmStudio) {
           available = await window.electronAPI.lmstudioCheck(llmSettings.lmStudioPort)
           if (available) {
             models = await window.electronAPI.lmstudioEmbeddingModels(llmSettings.lmStudioPort)
@@ -400,23 +407,29 @@ export const SmartConnectionsPanel: React.FC<SmartConnectionsPanelProps> = ({ on
           }
         }
 
+        if (cancelled) return
         setIsBackendAvailable(available)
         setEmbeddingModels(models)
 
         const preferred = pickPreferredEmbeddingModel(models)
         if (preferred) {
           setSelectedModel(preferred)
+        } else if (models.length === 0) {
+          // Kein Modell der neuen Quelle: das der alten nicht weiterverwenden.
+          setSelectedModel('')
         }
       } catch (err) {
+        if (cancelled) return
         console.error('[SmartConnections] Error checking backend:', err)
         setError(t('smartConnections.errorCheckingBackend'))
       } finally {
-        setIsLoading(false)
+        if (!cancelled) setIsLoading(false)
       }
     }
 
     checkBackend()
-  }, [llmSettings.backend, llmSettings.lmStudioPort])
+    return () => { cancelled = true }
+  }, [embedViaLmStudio, llmSettings.lmStudioPort])
 
   // Lade gecachte Embeddings und erkenne neue/geänderte Dateien
   useEffect(() => {
@@ -508,7 +521,7 @@ export const SmartConnectionsPanel: React.FC<SmartConnectionsPanelProps> = ({ on
       const truncatedText = truncateForEmbedding(text)
 
       // Backend-basierte API-Auswahl
-      const result = llmSettings.backend === 'lm-studio'
+      const result = embedViaLmStudio
         ? await window.electronAPI.lmstudioEmbeddings(selectedModel, truncatedText, llmSettings.lmStudioPort)
         : await window.electronAPI.ollamaEmbeddings(selectedModel, truncatedText)
 
@@ -521,7 +534,7 @@ export const SmartConnectionsPanel: React.FC<SmartConnectionsPanelProps> = ({ on
       console.error('[SmartConnections] Embedding error:', err)
       return null
     }
-  }, [selectedModel, llmSettings.backend, llmSettings.lmStudioPort])
+  }, [selectedModel, embedViaLmStudio, llmSettings.lmStudioPort])
 
   // Neue/geänderte Notizen integrieren (Embeddings generieren)
   const integratePendingNotes = useCallback(async () => {
@@ -802,7 +815,7 @@ export const SmartConnectionsPanel: React.FC<SmartConnectionsPanelProps> = ({ on
         {isLoading ? (
           <div className="smart-connections-loading">
             <div className="smart-connections-spinner"></div>
-            <p>{t('smartConnections.checking')} {llmSettings.backend === 'lm-studio' ? 'LM Studio' : 'Ollama'}...</p>
+            <p>{t('smartConnections.checking')} {embedViaLmStudio ? 'LM Studio' : 'Ollama'}...</p>
           </div>
         ) : !isBackendAvailable ? (
           <div className="smart-connections-unavailable">
@@ -811,9 +824,9 @@ export const SmartConnectionsPanel: React.FC<SmartConnectionsPanelProps> = ({ on
               <line x1="12" y1="8" x2="12" y2="12"/>
               <line x1="12" y1="16" x2="12.01" y2="16"/>
             </svg>
-            <p>{llmSettings.backend === 'lm-studio' ? 'LM Studio' : 'Ollama'} {t('smartConnections.notAvailable')}</p>
+            <p>{embedViaLmStudio ? 'LM Studio' : 'Ollama'} {t('smartConnections.notAvailable')}</p>
             <span>
-              {llmSettings.backend === 'lm-studio'
+              {embedViaLmStudio
                 ? t('smartConnections.startLMStudioEmbed')
                 : t('smartConnections.startOllama')}
             </span>
@@ -827,7 +840,7 @@ export const SmartConnectionsPanel: React.FC<SmartConnectionsPanelProps> = ({ on
             </svg>
             <p>{t('smartConnections.noEmbeddingModel')}</p>
             <span>
-              {llmSettings.backend === 'lm-studio'
+              {embedViaLmStudio
                 ? t('smartConnections.loadEmbeddingLMStudio')
                 : t('smartConnections.installEmbeddingOllama')}
             </span>

@@ -19,10 +19,20 @@ export function isLocalSetupPending(since: number | undefined | null, now = Date
   return typeof since === 'number' && now - since >= 0 && now - since < LOCAL_SETUP_PENDING_MAX_MS
 }
 
-/** Stellt auf den laufenden llama.cpp-Server um. false = Server (noch) nicht bereit. */
-export function connectLlamaCpp(result: LlamaCppProbeResult | null): boolean {
+/**
+ * Stellt auf den laufenden llama.cpp-Server um. false = Server (noch) nicht bereit.
+ *
+ * `ownServerOnly` (das Verbinden von selbst): nur, wenn der Server das von der Einrichtung
+ * gestartete Modell unter seinem festen Namen meldet. Auf Port 8080 lauschen auch PolyStrata und
+ * fremde Dienste — mit denen verbindet sich die App nicht ungefragt (agy F03). Beim ausdrücklichen
+ * Klick „Als Standard verwenden“ gilt ersatzweise das erste Chat-Modell, nie blind das erste der
+ * Liste (das kann ein Einbettungsmodell sein).
+ */
+export function connectLlamaCpp(result: LlamaCppProbeResult | null, opts: { ownServerOnly?: boolean } = {}): boolean {
   if (!result?.server.reachable) return false
-  const model = result.server.models.includes(LLAMACPP_MODEL_ALIAS) ? LLAMACPP_MODEL_ALIAS : result.server.models[0]
+  const own = result.server.models.includes(LLAMACPP_MODEL_ALIAS)
+  if (opts.ownServerOnly && !own) return false
+  const model = own ? LLAMACPP_MODEL_ALIAS : firstChatModel(result.server.models.map(name => ({ name })))
   if (!model) return false
   // llama.cpp spricht dasselbe Protokoll wie LM Studio und nutzt deshalb denselben Weg.
   useUIStore.getState().setOllama({
@@ -45,6 +55,16 @@ export function connectPolystrata(result: PolystrataProbeResult | null): string 
   return model
 }
 
+/**
+ * Beendet das Warten auf beide Einrichtungen. Aufgerufen, wenn der Nutzer das Warten abbricht oder
+ * die Laufzeit von Hand wechselt: sonst stellte die App bis zu 24 h später still wieder um (agy F03).
+ */
+export function clearLocalSetupPending(): void {
+  const o = useUIStore.getState().ollama
+  if (o.localSetupPendingSince === undefined && o.polystrataPendingSince === undefined) return
+  useUIStore.getState().setOllama({ localSetupPendingSince: undefined, polystrataPendingSince: undefined })
+}
+
 export type AutoStartTarget = 'llamacpp' | 'polystrata' | null
 
 /** Welcher Server beim App-Start mitgestartet wird. Nur der, den die Einrichtung selbst angelegt hat und der noch gewählt ist. */
@@ -63,7 +83,7 @@ export function useLocalSetupAutoConnect(): void {
     const tick = async (): Promise<void> => {
       if (!isLocalSetupPending(since)) { useUIStore.getState().setOllama({ localSetupPendingSince: undefined }); return }
       const result = await window.electronAPI.llamacppProbe().catch(() => null)
-      if (!stop) connectLlamaCpp(result)
+      if (!stop) connectLlamaCpp(result, { ownServerOnly: true })
     }
     void tick()
     const timer = setInterval(() => { void tick() }, POLL_MS)
@@ -93,7 +113,9 @@ export function useLocalSetupAutoConnect(): void {
     if (!target || autoStartDone) return
     autoStartDone = true
     if (target === 'llamacpp') {
-      void window.electronAPI.llamacppProbe().then(r => { if (r && !r.server.reachable) return window.electronAPI.llamacppSetup() }).catch(() => undefined)
+      // Nur starten, was eingerichtet ist: fehlt das Programm (kopiertes Profil, deinstalliert),
+      // stieße ein bloßer App-Start sonst den vollen Download neu an (agy F04).
+      void window.electronAPI.llamacppProbe().then(r => { if (r && r.installed && !r.server.reachable) return window.electronAPI.llamacppSetup() }).catch(() => undefined)
     } else {
       void window.electronAPI.polystrataProbe().then(r => { if (r && r.installed && !r.server.reachable) return window.electronAPI.polystrataStart() }).catch(() => undefined)
     }

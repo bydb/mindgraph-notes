@@ -576,6 +576,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // LM Studio Local AI API (OpenAI-kompatibel)
   lmstudioCheck: (port?: number) => ipcRenderer.invoke('lmstudio-check', port),
   lmstudioModels: (port?: number) => ipcRenderer.invoke('lmstudio-models', port),
+  lmstudioModelsState: (port?: number) => ipcRenderer.invoke('lmstudio-models-state', port),
   lmstudioGenerate: (request: {
     model: string
     prompt: string

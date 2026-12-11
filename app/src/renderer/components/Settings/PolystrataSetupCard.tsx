@@ -8,7 +8,7 @@ import { firstChatModel } from '../../../shared/chatModels'
 import { connectPolystrata, isLocalSetupPending } from '../../utils/useLocalSetupAutoConnect'
 import { NVIDIA_DRIVER_URL, type PolystrataProbeResult, type PolystrataProgress } from '../../../shared/polystrataSetup'
 import { ExternalLink } from '../Shared/ExternalLink'
-import { Button, Card, Code, Note, Row, SectionTitle } from './SettingsUI'
+import { Button, Card, Code, Note, Row, SectionTitle, Toggle } from './SettingsUI'
 
 const TONE = { ok: 'ok', warn: 'warn', fail: 'danger' } as const
 
@@ -45,7 +45,8 @@ export function PolystrataSetupCard({ onConnected }: { onConnected?: () => void 
     }
   }
 
-  const runAction = async (action: 'install' | 'start') => {
+  /** true = das Fenster wurde geöffnet. */
+  const runAction = async (action: 'install' | 'start'): Promise<boolean> => {
     setBusy(true)
     setError(null)
     setWindowOpen(false)
@@ -56,6 +57,7 @@ export function PolystrataSetupCard({ onConnected }: { onConnected?: () => void 
       if (result.ok) setWindowOpen(true)
       else setError(result.error)
       await runProbe()
+      return result.ok
     } finally {
       setBusy(false)
       setProgress(null)
@@ -80,11 +82,15 @@ export function PolystrataSetupCard({ onConnected }: { onConnected?: () => void 
   // (utils/useLocalSetupAutoConnect.ts): es überlebt geschlossene Einstellungen und einen Neustart.
   const auto = useUIStore(s => isLocalSetupPending(s.ollama.polystrataPendingSince))
   const connectedModel = useUIStore(s => s.ollama.backend === 'lm-studio' && s.ollama.localServer === 'polystrata' ? s.ollama.selectedModel : '')
+  const usingServer = useUIStore(s => s.ollama.backend === 'lm-studio' && s.ollama.localServer === 'polystrata')
+  const autoStart = useUIStore(s => s.ollama.localServerAutoStart === true)
   const runAll = async () => {
     setConnect({ kind: 'idle' })
     const result = await runProbe()
     if (!result?.assessment.plan) return
-    if (!result.server.reachable) await runAction(result.installed ? 'start' : 'install')
+    // Schlug Laden oder Starten fehl, gibt es nichts, worauf zu warten wäre: sonst stünden Fehler
+    // und „Einrichtung läuft“ nebeneinander und der Knopf bliebe 24 h gesperrt (agy F05).
+    if (!result.server.reachable && !(await runAction(result.installed ? 'start' : 'install'))) return
     const model = connectPolystrata(await runProbe())
     if (model) { setConnect({ kind: 'done', model }); onConnected?.() }
     else setOllama({ polystrataPendingSince: Date.now() })
@@ -124,7 +130,16 @@ export function PolystrataSetupCard({ onConnected }: { onConnected?: () => void 
             {t('polystrata.oneClick.action')}
           </Button>
         </Row>
-        {auto && <Note tone="warn">{t('polystrata.oneClick.waiting')}</Note>}
+        {auto && (
+          <Note tone="warn" action={t('localSetup.cancelWait')} onAction={() => setOllama({ polystrataPendingSince: undefined })}>
+            {t('polystrata.oneClick.waiting')}
+          </Note>
+        )}
+        {usingServer && (
+          <Row label={t('localSetup.autoStart.label')} hint={t('localSetup.autoStart.hint')}>
+            <Toggle checked={autoStart} onChange={next => setOllama({ localServerAutoStart: next })} ariaLabel={t('localSetup.autoStart.label')} />
+          </Row>
+        )}
         <Note>{t('polystrata.oneClick.steps')}</Note>
 
         <Row label={t('polystrata.step1.title')} hint={t('polystrata.step1.hint')}>

@@ -1231,6 +1231,7 @@ export interface ElectronAPI {
   // LM Studio Local AI API (OpenAI-kompatibel)
   lmstudioCheck: (port?: number) => Promise<boolean>;
   lmstudioModels: (port?: number) => Promise<Array<{ name: string; size: number }>>;
+  lmstudioModelsState: (port?: number) => Promise<import('./localServer').LocalModelsResult>;
   lmstudioGenerate: (request: {
     model: string;
     prompt: string;

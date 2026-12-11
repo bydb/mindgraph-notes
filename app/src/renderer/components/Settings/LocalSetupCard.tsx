@@ -16,6 +16,9 @@ export function LocalSetupCard({ onConnected }: { onConnected?: () => void }) {
   const { t, language } = useTranslation()
   const setOllama = useUIStore(s => s.setOllama)
   const usingIt = useUIStore(s => s.ollama.backend === 'lm-studio' && s.ollama.localServer === 'llamacpp' && s.ollama.selectedModel === LLAMACPP_MODEL_ALIAS)
+  // Der Schalter fürs Mitstarten hängt an der Laufzeit, nicht am Modell: sonst verschwand er,
+  // während das Mitstarten weiterlief (agy F04).
+  const usingServer = useUIStore(s => s.ollama.backend === 'lm-studio' && s.ollama.localServer === 'llamacpp')
   const autoStart = useUIStore(s => s.ollama.localServerAutoStart === true)
   const [probe, setProbe] = useState<LlamaCppProbeResult | null>(null)
   const [busy, setBusy] = useState(false)
@@ -101,11 +104,20 @@ export function LocalSetupCard({ onConnected }: { onConnected?: () => void }) {
               <Note tone="muted">{t(rec.plan.measured ? 'localSetup.llamacpp.measured' : 'localSetup.llamacpp.unmeasured')}</Note>
               {!probe.server.reachable && <Note tone="muted">{t('localSetup.llamacpp.needs', { gb })}</Note>}
               {diskLow && <Note tone="warn">{t('localSetup.llamacpp.diskLow', { free: fmt(freeGb ?? 0), gb })}</Note>}
-              {waiting && <Note tone="warn">{t('localSetup.llamacpp.waiting')}</Note>}
+              {waiting && (
+                <Note tone="warn" action={t('localSetup.cancelWait')} onAction={() => setOllama({ localSetupPendingSince: undefined })}>
+                  {t('localSetup.llamacpp.waiting')}
+                </Note>
+              )}
               {(justConnected || usingIt) && <Note tone="ok">{t('localSetup.llamacpp.done', { model: rec.model })}</Note>}
-              {!usingIt && !justConnected && probe.server.reachable && <Note tone="muted">{t('localSetup.llamacpp.running')}</Note>}
+              {!usingIt && !justConnected && probe.server.reachable && (
+                probe.server.models.includes(LLAMACPP_MODEL_ALIAS)
+                  ? <Note tone="muted">{t('localSetup.llamacpp.running')}</Note>
+                  : <Note tone="warn">{t('localSetup.llamacpp.foreign', { port: probe.port })}</Note>
+              )}
+              {!probe.server.reachable && probe.server.foreign && <Note tone="warn">{t('localSetup.llamacpp.portBusy', { port: probe.port })}</Note>}
               {error && <Note tone="danger">{error}</Note>}
-              {usingIt && (
+              {usingServer && (
                 <Row label={t('localSetup.autoStart.label')} hint={t('localSetup.autoStart.hint')}>
                   <Toggle checked={autoStart} onChange={next => setOllama({ localServerAutoStart: next })} ariaLabel={t('localSetup.autoStart.label')} />
                 </Row>

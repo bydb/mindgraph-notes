@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { localServerName, localRuntimeName, parseLlamaCppProps } from './localServer'
+import { localServerName, localRuntimeName, parseLlamaCppProps, classifyModelsResponse, embeddingsOverOllama, resolveAgentModel } from './localServer'
 import { resolveContextWindow, ASSUMED_CONTEXT_WINDOW } from './contextBudget'
 
 describe('localServerName', () => {
@@ -51,5 +51,49 @@ describe('resolveContextWindow mit Serverangabe', () => {
   it('wendet die Serverangabe nur auf den OpenAI-kompatiblen lokalen Weg an', () => {
     expect(resolveContextWindow('ollama', 65536, null, 8192)).toEqual({ tokens: 65536, source: 'num_ctx' })
     expect(resolveContextWindow('openrouter', undefined, null, 8192).source).toBe('assumed')
+  })
+})
+
+describe('classifyModelsResponse', () => {
+  it('trennt „nicht erreichbar / lädt noch“ von „läuft ohne Modell“', () => {
+    expect(classifyModelsResponse(false, null).state).toBe('unreachable') // HTTP 503 „Loading model“
+    // HTTP 200 ohne Modellliste = anderes Programm auf dem Port: nicht endlos nachfragen.
+    expect(classifyModelsResponse(true, null).state).toBe('empty')
+    expect(classifyModelsResponse(true, { error: 'x' }).state).toBe('empty')
+    expect(classifyModelsResponse(true, { data: [] })).toEqual({ state: 'empty', models: [] })
+  })
+  it('liest die Modellnamen und überspringt Unbrauchbares', () => {
+    expect(classifyModelsResponse(true, { data: [{ id: 'qwen4-35b-a3b' }, { id: 7 }, null, { id: '' }] }))
+      .toEqual({ state: 'ready', models: [{ name: 'qwen4-35b-a3b', size: 0 }] })
+  })
+})
+
+describe('embeddingsOverOllama', () => {
+  it('lässt nur ein echtes LM Studio selbst einbetten', () => {
+    expect(embeddingsOverOllama('ollama', undefined)).toBe(true)
+    expect(embeddingsOverOllama('lm-studio', 'llamacpp')).toBe(true)
+    expect(embeddingsOverOllama('lm-studio', 'polystrata')).toBe(true)
+    expect(embeddingsOverOllama('lm-studio', 'lmstudio')).toBe(false)
+    expect(embeddingsOverOllama('lm-studio', undefined)).toBe(false)
+  })
+})
+
+describe('resolveAgentModel', () => {
+  const base = { override: 'qwen3.8:27b-mlx', selected: 'qwen4-35b-a3b' }
+  it('überspringt eine Modul-Vorgabe, die der lokale Server nicht anbietet', () => {
+    expect(resolveAgentModel({ ...base, backend: 'lm-studio', available: ['qwen4-35b-a3b'] }))
+      .toEqual({ model: 'qwen4-35b-a3b', skippedOverride: 'qwen3.8:27b-mlx' })
+  })
+  it('lässt die Vorgabe gelten bei Ollama, bei unbekannter Liste und wenn der Server sie anbietet', () => {
+    expect(resolveAgentModel({ ...base, backend: 'ollama', available: ['qwen4-35b-a3b'] }).model).toBe('qwen3.8:27b-mlx')
+    expect(resolveAgentModel({ ...base, backend: 'lm-studio', available: [] }).model).toBe('qwen3.8:27b-mlx')
+    expect(resolveAgentModel({ ...base, backend: 'lm-studio', available: null }).model).toBe('qwen3.8:27b-mlx')
+    expect(resolveAgentModel({ ...base, backend: 'lm-studio', available: ['qwen3.8:27b-mlx'] }))
+      .toEqual({ model: 'qwen3.8:27b-mlx', skippedOverride: null })
+  })
+  it('gibt der Auswahl im Tab immer Vorrang und kommt ohne Vorgabe aus', () => {
+    expect(resolveAgentModel({ ...base, tabModel: 'x', backend: 'lm-studio', available: ['y'] })).toEqual({ model: 'x', skippedOverride: null })
+    expect(resolveAgentModel({ selected: 'a', backend: 'lm-studio', available: ['a'] })).toEqual({ model: 'a', skippedOverride: null })
+    expect(resolveAgentModel({})).toEqual({ model: '', skippedOverride: null })
   })
 })

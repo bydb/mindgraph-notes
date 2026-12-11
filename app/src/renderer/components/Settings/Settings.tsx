@@ -64,6 +64,7 @@ import {
   generateRandomId
 } from '../../utils/templateEngine'
 import { chatModelsOnly, firstChatModel, isKnownNonChatModel } from '../../../shared/chatModels'
+import { clearLocalSetupPending } from '../../utils/useLocalSetupAutoConnect'
 import { loadOllamaModels } from '../../utils/ollamaModels'
 
 interface SettingsProps {
@@ -1202,6 +1203,7 @@ export const Settings: React.FC<SettingsProps> = ({ isOpen, onClose, initialTab,
         const models = await loadOllamaModels()
         setOllamaModels(models)
         setOllamaStatus('connected')
+        clearLocalSetupPending()
         setOllama({ selectedModel: modelToPull, enabled: true, backend: 'ollama' })
       } else {
         setPullError(result.error || 'Unknown error')
@@ -1234,22 +1236,32 @@ export const Settings: React.FC<SettingsProps> = ({ isOpen, onClose, initialTab,
     }
   }
 
+  // Port und Auswahl frisch aus dem Store: die Einrichtungskarten rufen die Prüfung direkt nach dem
+  // Umstellen auf, da trägt dieser Render noch den alten Port. Die Zählung verwirft überholte
+  // Antworten, sonst setzte die langsamere Prüfung des alten Ports den Zustand zurück (agy F12).
+  const lmCheckSeq = React.useRef(0)
   const checkLmstudioConnection = async () => {
+    const seq = ++lmCheckSeq.current
+    const port = useUIStore.getState().ollama.lmStudioPort
     setLmstudioStatus('checking')
     try {
-      const connected = await window.electronAPI.lmstudioCheck(ollama.lmStudioPort)
+      const connected = await window.electronAPI.lmstudioCheck(port)
+      if (seq !== lmCheckSeq.current) return
       setLmstudioStatus(connected ? 'connected' : 'disconnected')
 
       if (connected) {
-        const models = await window.electronAPI.lmstudioModels(ollama.lmStudioPort)
+        const models = await window.electronAPI.lmstudioModels(port)
+        if (seq !== lmCheckSeq.current) return
         setLmstudioModels(models)
         // Wenn LM Studio als Backend und noch kein Modell ausgewählt
-        if (ollama.backend === 'lm-studio' && !ollama.selectedModel && models.length > 0) {
-          setOllama({ selectedModel: models[0].name })
+        const now = useUIStore.getState().ollama
+        const first = firstChatModel(models)
+        if (now.backend === 'lm-studio' && !now.selectedModel && first) {
+          setOllama({ selectedModel: first })
         }
       }
     } catch {
-      setLmstudioStatus('disconnected')
+      if (seq === lmCheckSeq.current) setLmstudioStatus('disconnected')
     }
   }
 
@@ -1650,6 +1662,8 @@ export const Settings: React.FC<SettingsProps> = ({ isOpen, onClose, initialTab,
                             options={[{ value: 'ollama' as const, label: 'Ollama' }, { value: 'lm-studio' as const, label: 'LM Studio' }, { value: 'polystrata' as const, label: 'PolyStrata' }, { value: 'llamacpp' as const, label: 'llama.cpp' }]}
                             value={backendChoice}
                             onChange={b => {
+                              // Bewusster Wechsel der Laufzeit beendet das Warten auf eine laufende Einrichtung (agy F03).
+                              clearLocalSetupPending()
                               if (b === 'ollama') setOllama({ backend: 'ollama', selectedModel: '' })
                               else if (b === 'polystrata') setOllama({ backend: 'lm-studio', localServer: 'polystrata', lmStudioPort: POLYSTRATA_DEFAULT_PORT, selectedModel: '' })
                               // llama.cpp: Port-Vorgabe nur beim Wechsel setzen — wer schon llama.cpp mit eigenem Port hat, behält ihn.
@@ -1663,7 +1677,7 @@ export const Settings: React.FC<SettingsProps> = ({ isOpen, onClose, initialTab,
                           <Button onClick={isLm ? checkLmstudioConnection : checkOllamaConnection} disabled={backendState === 'checking'}>
                             {t('settings.refresh')}
                           </Button>
-                          <Toggle checked={ollama.enabled} onChange={v => setOllama({ enabled: v })} ariaLabel={t('settings.integrations.aiEnabled')} />
+                          <Toggle checked={ollama.enabled} onChange={v => { if (!v) clearLocalSetupPending(); setOllama({ enabled: v }) }} ariaLabel={t('settings.integrations.aiEnabled')} />
                         </>
                       }
                     />
@@ -1699,7 +1713,7 @@ export const Settings: React.FC<SettingsProps> = ({ isOpen, onClose, initialTab,
                   <Card>
                     {isLm && (
                       <Row label={t(isPoly ? 'settings.aiTab.polystrataPort' : isLlamaCpp ? 'settings.aiTab.llamacppPort' : 'settings.aiTab.lmPort')}>
-                        <NumberInput value={ollama.lmStudioPort} min={1} max={65535} onCommit={p => setOllama({ lmStudioPort: p })} />
+                        <NumberInput value={ollama.lmStudioPort} min={1} max={65535} onCommit={p => { clearLocalSetupPending(); setOllama({ lmStudioPort: p }) }} />
                         <Button onClick={checkLmstudioConnection}>{t('settings.connect')}</Button>
                       </Row>
                     )}
@@ -1708,7 +1722,7 @@ export const Settings: React.FC<SettingsProps> = ({ isOpen, onClose, initialTab,
                         <ModelPicker
                           value={ollama.selectedModel}
                           models={chatModels}
-                          onChange={value => setOllama({ selectedModel: value })}
+                          onChange={value => { clearLocalSetupPending(); setOllama({ selectedModel: value }) }}
                           disabled={!ollama.enabled || !connected}
                           placeholder={{ value: '', label: t('settings.selectModel') }}
                           ariaLabel={t('settings.aiTab.defaultModel')}

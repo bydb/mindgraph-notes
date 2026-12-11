@@ -259,21 +259,34 @@ export function PetrolChat({ tabId, onSwitchToTask }: Props) {
 
   // Modelle des aktiven Backends (Ollama bzw. LM Studio), wie im Notiz-Chat.
   const [models, setModels] = useState<Array<{ name: string }>>([])
+  // Lokaler Server noch nicht bereit (läuft nicht oder lädt sein Modell): alle 10 s neu fragen,
+  // sonst bleibt die Auswahl bis zum Neuöffnen leer (agy F07).
+  const [modelsRetry, setModelsRetry] = useState(0)
+  const modelsSourceRef = useRef<string | null>(null)
   useEffect(() => {
+    // Liste des vorherigen Programms nicht stehen lassen (agy F22).
+    const source = ollama.enabled ? `${ollama.backend}:${ollama.lmStudioPort}` : null
+    if (modelsSourceRef.current !== source) { if (modelsSourceRef.current !== null) setModels([]); modelsSourceRef.current = source }
     if (!ollama.enabled) return
     let cancelled = false
+    let timer: ReturnType<typeof setTimeout> | undefined
     ;(async () => {
       try {
-        const list = ollama.backend === 'lm-studio'
-          ? await window.electronAPI.lmstudioModels(ollama.lmStudioPort)
-          : await loadOllamaModels()
+        if (ollama.backend === 'lm-studio') {
+          const result = await window.electronAPI.lmstudioModelsState(ollama.lmStudioPort)
+          if (cancelled) return
+          setModels(chatModelsOnly(result.models))
+          if (result.state === 'unreachable') timer = setTimeout(() => setModelsRetry(n => n + 1), 10_000)
+          return
+        }
+        const list = await loadOllamaModels()
         if (!cancelled && Array.isArray(list)) setModels(chatModelsOnly(list))
       } catch (e) {
         console.warn('[PetrolChat] Modell-Liste laden fehlgeschlagen:', e)
       }
     })()
-    return () => { cancelled = true }
-  }, [ollama.enabled, ollama.backend, ollama.lmStudioPort])
+    return () => { cancelled = true; if (timer) clearTimeout(timer) }
+  }, [ollama.enabled, ollama.backend, ollama.lmStudioPort, modelsRetry])
 
   const cloudRoutes = useMemo(() => cloudRoutesForFeature('notes-chat', ollama), [ollama])
   const model = localModel || ollama.selectedModel || ''

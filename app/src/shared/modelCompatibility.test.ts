@@ -429,3 +429,26 @@ describe('Übertragung der Mac-Messung auf GGUF-Fassungen', () => {
     expect(getModelVerdict('qwen3.8:27b-abliterated', 'brain').verdict).toBe('untested')
   })
 })
+
+describe('Qwen 4 über llama.cpp (Messung 11.12.2026)', () => {
+  it('findet den Eintrag unter dem Namen des eingerichteten Servers und unter den üblichen Schreibweisen', () => {
+    for (const name of ['qwen4-35b-a3b', 'qwen4:35b-a3b', 'unsloth/Qwen4-35B-A3B-GGUF']) {
+      expect(getModelVerdict(name, 'note-agent').verdict, name).toBe('yellow')
+      expect(getModelVerdict(name, 'task-extraction').verdict, name).toBe('green')
+    }
+  })
+  it('hat für jedes gemessene Modul einen Eintrag und sperrt nichts', () => {
+    const expected = { brain: 'yellow', 'task-extraction': 'green', 'mail-summary': 'green', 'dashboard-snapshot': 'green', 'note-agent': 'yellow', 'project-status': 'green' } as const
+    for (const [moduleId, verdict] of Object.entries(expected)) {
+      expect(getModelVerdict('qwen4-35b-a3b', moduleId as keyof typeof expected).verdict, moduleId).toBe(verdict)
+      expect(isHardLocked('qwen4-35b-a3b', moduleId as keyof typeof expected)).toBe(false)
+    }
+  })
+  it('vererbt nichts an andere Größen oder Fine-Tunes', () => {
+    expect(getModelVerdict('qwen4:14b', 'note-agent').verdict).toBe('untested')
+    expect(getModelVerdict('qwen4-35b-a3b-abliterated', 'note-agent').verdict).toBe('untested')
+  })
+  it('gilt als werkzeugfähig', () => {
+    expect(supportsNativeToolCalls('qwen4-35b-a3b')).toBe(true)
+  })
+})

@@ -131,6 +131,7 @@ import { registerVaultImportIpc } from './vaultImport/ipc'
 import { registerVaultRagIpc } from './rag/ipc'
 import { registerPolystrataIpc } from './polystrata/ipc'
 import { registerLlamaCppIpc } from './llamacpp/ipc'
+import { classifyModelsResponse, type LocalModelsResult } from '../shared/localServer'
 import { registerUpdateIpc } from './update/ipc'
 import { registerNoteAgentIpc, classifyAgentRoute } from './noteAgent/ipc'
 import { recordLlmRun, getLlmRuns, setTelemetryVault, collectRunTotals } from './llm/telemetry'
@@ -6980,6 +6981,18 @@ ipcMain.handle('lmstudio-models', async (_event, port: number = LM_STUDIO_DEFAUL
   } catch (error) {
     console.error('[LM Studio] Error fetching models:', error)
     return []
+  }
+})
+
+// Wie `lmstudio-models`, aber mit Zustand: „nicht erreichbar / lädt noch“ ist nicht „keine Modelle“
+// (agy F06). Der alte Handler bleibt für Aufrufer, denen die leere Liste genügt.
+ipcMain.handle('lmstudio-models-state', async (_event, port: number = LM_STUDIO_DEFAULT_PORT): Promise<LocalModelsResult> => {
+  try {
+    const response = await fetch(`${getLMStudioUrl(port)}/v1/models`, { method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(5000) })
+    if (!response.ok) return classifyModelsResponse(false, null)
+    return classifyModelsResponse(true, await response.json().catch(() => null))
+  } catch {
+    return { state: 'unreachable', models: [] }
   }
 })
 

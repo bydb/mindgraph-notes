@@ -42,3 +42,66 @@ export function parseLlamaCppProps(data: unknown): number | null {
   if (typeof n !== 'number' || !Number.isInteger(n) || n < 512 || n > 16_777_216) return null
   return n
 }
+
+/**
+ * Zustand der Modellliste eines lokalen OpenAI-kompatiblen Servers.
+ *
+ * `unreachable` (Server läuft nicht, antwortet mit Fehler oder lädt sein Modell noch — llama.cpp
+ * meldet dann HTTP 503) ist etwas anderes als `empty` (Server läuft, hat aber kein Modell geladen,
+ * typisch LM Studio — oder auf dem Port antwortet ein ganz anderes Programm). Nur das erste lohnt einen neuen Versuch. Bis 12/2026 kam beides als leere
+ * Liste an: der Agent-Tab merkte sich „keine Modelle“ und fragte nie wieder (agy F06/F07).
+ */
+export type LocalModelsState = 'ready' | 'empty' | 'unreachable'
+export interface LocalModelsResult {
+  state: LocalModelsState
+  models: Array<{ name: string; size: number }>
+}
+
+/** `ok` = HTTP-Status 2xx; `body` = die geparste Antwort von `/v1/models` oder null bei Fehler. */
+export function classifyModelsResponse(ok: boolean, body: unknown): LocalModelsResult {
+  if (!ok) return { state: 'unreachable', models: [] }
+  // HTTP 200 ohne Modellliste: dort antwortet ein anderes Programm. Das wird durch Warten nicht
+  // besser — `empty`, damit niemand endlos nachfragt (agy F22).
+  const data = body && typeof body === 'object' ? (body as { data?: unknown }).data : null
+  if (!Array.isArray(data)) return { state: 'empty', models: [] }
+  const models = data
+    .map(m => (m && typeof m === 'object' ? (m as { id?: unknown }).id : null))
+    .filter((id): id is string => typeof id === 'string' && id.length > 0)
+    .map(name => ({ name, size: 0 }))
+  return { state: models.length > 0 ? 'ready' : 'empty', models }
+}
+
+/**
+ * Laufen Einbettungen (Smart Connections) über Ollama? llama.cpp und PolyStrata werden von der App
+ * mit genau einem Chat-Modell eingerichtet und haben kein Einbettungsmodell; die Suche nach
+ * ähnlichen Notizen bleibt dort bei Ollama. Nur ein echtes LM Studio liefert selbst Einbettungen.
+ */
+export function embeddingsOverOllama(backend: string | undefined, kind: string | undefined): boolean {
+  if (backend !== 'lm-studio' && backend !== 'lmstudio') return true
+  return kind === 'llamacpp' || kind === 'polystrata'
+}
+
+/**
+ * Modell für den Notiz-Agenten: Auswahl im Tab → Modul-Vorgabe aus den Einstellungen → allgemeines
+ * Modell. Die Modul-Vorgabe ist fast immer ein Ollama-Modell. Läuft ein lokaler Server
+ * (LM Studio, PolyStrata, llama.cpp), der dieses Modell nicht anbietet, wird sie übersprungen statt
+ * gelöscht: sie gilt wieder, sobald der Nutzer zu Ollama zurückwechselt. Vorher zeigte der Chat das
+ * Modell des Servers, der Auftrag aber die alte Vorgabe (real, 11.12.2026, agy F07).
+ * `available` = Modelle, die der Server meldet; null oder leer = unbekannt, dann gilt die Vorgabe.
+ */
+export function resolveAgentModel(o: {
+  tabModel?: string | null
+  override?: string | null
+  selected?: string | null
+  backend?: string
+  available?: string[] | null
+}): { model: string; skippedOverride: string | null } {
+  if (o.tabModel) return { model: o.tabModel, skippedOverride: null }
+  const override = o.override?.trim() || ''
+  const selected = o.selected || ''
+  const viaServer = o.backend === 'lm-studio' || o.backend === 'lmstudio'
+  if (override && viaServer && o.available && o.available.length > 0 && !o.available.includes(override)) {
+    return { model: selected, skippedOverride: override }
+  }
+  return { model: override || selected, skippedOverride: null }
+}

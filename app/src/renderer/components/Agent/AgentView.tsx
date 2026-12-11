@@ -43,7 +43,7 @@ import { DEFAULT_COMPUTER_CONTROL, activeComputerVerbs, computerVerbLabel } from
 import { NOTE_AGENT_CLOUD_CONSENT_VERSION, type AgentRoute } from '../../../shared/agentRoute'
 import { asksForMindmap } from '../../../shared/mindmapIntent'
 import { chatModelsOnly } from '../../../shared/chatModels'
-import { localRuntimeName, localServerName } from '../../../shared/localServer'
+import { localRuntimeName, localServerName, resolveAgentModel } from '../../../shared/localServer'
 import { loadOllamaModels } from '../../utils/ollamaModels'
 
 interface Props {
@@ -218,7 +218,23 @@ export function AgentView({ tabId }: Props) {
   const setCloudProvider = (v: CloudProviderId | null) => setPrefs({ cloudProvider: v })
   // Modell-Präzedenz wie in der Macher-Leiste (CLAUDE.md): Auswahl im Tab →
   // Modul-Override → globales Modell.
-  const effectiveModel = localModel || ollama.moduleModelOverrides?.['note-agent'] || ollama.selectedModel
+  // Die Liste gehört zu genau einem Backend (Ollama bzw. LM Studio + Port). Wechselt es,
+  // wird neu geladen und die Tab-Auswahl verworfen — sonst setzt „Lokales Modell wählen“
+  // ein Modell, das es im aktiven Programm nicht gibt (Codex F15).
+  const modelsSource = `${ollama.backend}:${ollama.lmStudioPort}`
+  const [loadedSource, setLoadedSource] = useState('')
+  // Ladefehler ist nicht „keine Modelle“: gemerkt, angezeigt, bei Fensterfokus neu versucht.
+  const [modelsFailed, setModelsFailed] = useState(false)
+  const [modelsRetry, setModelsRetry] = useState(0)
+  const modelsLoaded = loadedSource === modelsSource
+  // Eine Modul-Vorgabe, die der laufende lokale Server nicht anbietet, wird übersprungen (agy F07).
+  const modelNames = useMemo(() => models.map(m => m.name), [models])
+  const agentModel = resolveAgentModel({
+    tabModel: localModel, override: ollama.moduleModelOverrides?.['note-agent'], selected: ollama.selectedModel,
+    // Erst urteilen, wenn die Liste zum aktiven Backend gehört — nicht mit der des vorherigen (agy F21).
+    backend: ollama.backend, available: modelsLoaded ? modelNames : null
+  })
+  const effectiveModel = agentModel.model
   // Im Tab gewählter Anbieter gewinnt; sonst der Standardweg. `cloudProvider === null` heißt
   // „im Tab ausdrücklich lokal gewählt“ (Picker, „Lokales Modell wählen“), `undefined` heißt
   // „noch nichts gewählt“ — nur dann greift der Standardweg (Codex F04 bleibt gewahrt).
@@ -277,32 +293,40 @@ export function AgentView({ tabId }: Props) {
   const cloudSelected = preRoute ? preRoute.kind === 'cloud' : (!!activeCloudRoute || ollamaCloudModel)
   const cloudProviderLabel = preRoute?.providerLabel ?? (activeCloudRoute ? CLOUD_PROVIDER_META[activeCloudRoute.provider].label : 'ollama.com')
 
-  // Die Liste gehört zu genau einem Backend (Ollama bzw. LM Studio + Port). Wechselt es,
-  // wird neu geladen und die Tab-Auswahl verworfen — sonst setzt „Lokales Modell wählen“
-  // ein Modell, das es im aktiven Programm nicht gibt (Codex F15).
-  const modelsSource = `${ollama.backend}:${ollama.lmStudioPort}`
-  const [loadedSource, setLoadedSource] = useState('')
-  // Ladefehler ist nicht „keine Modelle“: gemerkt, angezeigt, bei Fensterfokus neu versucht.
-  const [modelsFailed, setModelsFailed] = useState(false)
-  const [modelsRetry, setModelsRetry] = useState(0)
-  const modelsLoaded = loadedSource === modelsSource
   // Die Auswahl nur verwerfen, wenn das Backend WIRKLICH gewechselt hat — nicht beim
   // Neu-Einhängen der Ansicht (dann ist die Liste nur leer, die Wahl gilt weiter).
   const prevSource = useRef<string | null>(null)
   useEffect(() => {
-    if (!ollama.enabled || modelsLoaded) return
+    // KI ausgeschaltet: auch der Neuversuch endet, sonst liefe der Zeitgeber weiter (agy F06).
+    if (!ollama.enabled) { setModelsFailed(false); return }
+    if (modelsLoaded) return
     let cancelled = false
-    setModels([])
-    if (prevSource.current && prevSource.current !== modelsSource) setLocalModel('')
+    // Nur beim echten Wechsel zurücksetzen, nicht bei jedem Neuversuch: sonst blinkte der Hinweis
+    // alle 10 s und der Zeitgeber wurde jedes Mal neu aufgebaut (agy F22).
+    if (prevSource.current !== modelsSource) {
+      setModels([])
+      setModelsFailed(false)
+      if (prevSource.current) setLocalModel('')
+    }
     prevSource.current = modelsSource
-    setModelsFailed(false)
     ;(async () => {
       try {
-        const list = ollama.backend === 'lm-studio'
-          ? await window.electronAPI.lmstudioModels(ollama.lmStudioPort)
-          : await loadOllamaModels()
+        // Ein lokaler Server (LM Studio, PolyStrata, llama.cpp), der nicht läuft oder sein Modell
+        // noch lädt (HTTP 503), ist „noch nicht bereit“, nicht „keine Modelle“: sonst blieb der
+        // Agent-Tab bis zum Neustart ohne lokales Modell, wenn der Server erst nach der App fertig
+        // wurde (1.4.26 mit Mitstarten). Ein laufender Server ohne geladenes Modell (`empty`) gilt
+        // dagegen als geladen — dort wird nicht alle 10 s nachgefragt (agy F06).
+        let list: Array<{ name: string }> | undefined
+        let notReady = false
+        if (ollama.backend === 'lm-studio') {
+          const result = await window.electronAPI.lmstudioModelsState(ollama.lmStudioPort)
+          notReady = result.state === 'unreachable'
+          list = result.models
+        } else {
+          list = await loadOllamaModels()
+        }
         if (cancelled) return
-        if (Array.isArray(list)) { setModels(chatModelsOnly(list)); setLoadedSource(modelsSource); setModelsFailed(false); setNoLocalModel(n => (n === 'notLoaded' ? false : n)) }
+        if (Array.isArray(list) && !notReady) { setModels(chatModelsOnly(list)); setLoadedSource(modelsSource); setModelsFailed(false); setNoLocalModel(n => (n === 'notLoaded' ? false : n)) }
         else setModelsFailed(true)
       } catch (e) {
         console.error('[Agent-Tab] Modell-Liste laden fehlgeschlagen:', e)
@@ -315,7 +339,9 @@ export function AgentView({ tabId }: Props) {
     if (!modelsFailed) return
     const retry = () => setModelsRetry(n => n + 1)
     window.addEventListener('focus', retry)
-    return () => window.removeEventListener('focus', retry)
+    // Nicht nur bei Fensterfokus: ein großes Modell lädt eine Minute, der Nutzer bleibt im Fenster.
+    const timer = setInterval(retry, 10_000)
+    return () => { window.removeEventListener('focus', retry); clearInterval(timer) }
   }, [modelsFailed])
 
   useEffect(() => {
@@ -616,7 +642,7 @@ export function AgentView({ tabId }: Props) {
     // nicht gibt, ist kein Ziel.
     const available = new Set(models.map(m => m.name))
     const firstLocal = models.find(m => !isCloudModel(m.name))
-    const current = localModel || ollama.moduleModelOverrides?.['note-agent'] || ollama.selectedModel
+    const current = effectiveModel
     const currentUsable = !!current && !isCloudModel(current) && available.has(current)
     if (!modelsLoaded) { setNoLocalModel('notLoaded'); setModelsRetry(n => n + 1); return }
     if (!currentUsable && !firstLocal) { setNoLocalModel('none'); return }
@@ -1084,7 +1110,10 @@ export function AgentView({ tabId }: Props) {
                     maxWidth={360}
                   />
                 )}
-              {!running && modelsFailed && <span className="agent-card-help">{t('agentCard.modelsNotLoaded')}</span>}
+              {!running && modelsFailed && <span className="agent-card-help">{t('agentCard.modelsNotLoaded', { runtime: runtimeLabel })}</span>}
+              {!running && agentModel.skippedOverride && !!effectiveModel && !activeCloudRoute && (
+                <span className="agent-card-help">{t('agentCard.overrideSkipped', { override: agentModel.skippedOverride, runtime: runtimeLabel, model: effectiveModel })}</span>
+              )}
               {!running && modelMissing && (
                 <span className="agent-card-missing-line">
                   <span className="agent-card-missing-title">{t('agentCard.modelMissing')}</span>
@@ -1122,7 +1151,7 @@ export function AgentView({ tabId }: Props) {
                             {t('agentCard.pickLocal')}
                           </button>
                         )}
-                        {!running && noLocalModel && <span className="agent-card-no-local">{t(noLocalModel === 'notLoaded' ? 'agentCard.modelsNotLoaded' : 'agentCard.noLocalModel')}</span>}
+                        {!running && noLocalModel && <span className="agent-card-no-local">{t(noLocalModel === 'notLoaded' ? 'agentCard.modelsNotLoaded' : 'agentCard.noLocalModel', { runtime: runtimeLabel })}</span>}
                       </div>
                     )}
                     {route?.kind === 'unverified' && <span className="agent-card-help">{t('agentCard.unverifiedShort')}</span>}
@@ -1173,7 +1202,7 @@ export function AgentView({ tabId }: Props) {
                         <dt>{t(
                           !route || route.kind === 'unverified' ? 'agentCard.flowModelUnverified'
                           : route.kind === 'cloud' ? 'agentCard.flowModelCloud' : 'agentCard.flowModelLocal',
-                          { provider: route?.providerLabel ?? runtimeLabel }
+                          { provider: route?.provider === 'lmstudio' ? localServerName(ollama.localServer) : route?.providerLabel ?? runtimeLabel }
                         )}</dt>
                         <dd>{t('agentCard.flowModelBody')}</dd>
                         {webShown && (<>

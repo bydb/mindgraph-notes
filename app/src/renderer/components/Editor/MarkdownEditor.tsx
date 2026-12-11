@@ -82,6 +82,7 @@ import { readClipboardText, writeClipboardText } from '../../utils/clipboard'
 import { cloudRoutesForFeature, cloudProviderForSentinel, type CloudProviderId } from '../../../shared/llmBackend'
 import { useNoteAgentStore, EMPTY_AGENT_SCOPE, type AcceptOpenTarget } from '../../stores/noteAgentStore'
 import { chatModelsOnly } from '../../../shared/chatModels'
+import { resolveAgentModel } from '../../../shared/localServer'
 import { loadOllamaModels } from '../../utils/ollamaModels'
 
 
@@ -1114,6 +1115,8 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ noteId, isSecond
   // Modellwahl für die Macher-Leiste (lokales Override; '' = globales Standardmodell).
   const [aiModel, setAiModel] = useState('')
   const [aiModels, setAiModels] = useState<Array<{ name: string }>>([])
+  const [aiModelsRetry, setAiModelsRetry] = useState(0)
+  const aiModelsSource = useRef<string | null>(null)
   // Cloud (OpenRouter/LLMBase) für Inline-Notiz-KI: pro Provider ein Eintrag im
   // Modell-Dropdown. Der Notiz-Agent (Modus B) hat ein EIGENES Cloud-Opt-in — der
   // Provider-Eintrag im Picker erscheint, sobald dort eines der beiden Features
@@ -2139,7 +2142,11 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ noteId, isSecond
     // Dokumentierte Modell-Präzedenz (CLAUDE.md): explizite Auswahl in der Leiste →
     // Modul-Override aus den Einstellungen → globales Modell. Ohne das mittlere Glied
     // zeigte die Kompatibilitäts-UI einen Agenten-Override an, der nie wirkte.
-    const model = aiModel || ollama.moduleModelOverrides?.['note-agent'] || ollama.selectedModel
+    // Eine Vorgabe, die der laufende lokale Server nicht anbietet, wird übersprungen (agy F07).
+    const model = resolveAgentModel({
+      tabModel: aiModel, override: ollama.moduleModelOverrides?.['note-agent'], selected: ollama.selectedModel,
+      backend: ollama.backend, available: aiModels.map(m => m.name)
+    }).model
     await useNoteAgentStore.getState().startRun(effectiveNoteId, {
       vaultPath,
       noteId: effectiveNoteId,
@@ -2157,7 +2164,7 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ noteId, isSecond
       computerAccess: opts?.computerAccess === true,
       instructionMs: opts?.instructionMs
     })
-  }, [effectiveNoteId, vaultPath, agentTargetFolder, activeAiCloudRoute, agentRoutes, ollama, aiModel, selectedNote, t])
+  }, [effectiveNoteId, vaultPath, agentTargetFolder, activeAiCloudRoute, agentRoutes, ollama, aiModel, aiModels, selectedNote, t])
 
   const agentRunCancel = useCallback(() => {
     if (effectiveNoteId) useNoteAgentStore.getState().cancelRun(effectiveNoteId)
@@ -2387,20 +2394,31 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ noteId, isSecond
 
   // Modell-Liste laden, sobald die Leiste geöffnet wird (für den Modell-Picker).
   useEffect(() => {
-    if (!aiBarOpen || aiModels.length > 0 || !ollama.enabled) return
+    // Die Liste gehört zu genau einem Backend samt Port. Nach einem Wechsel neu laden — sonst
+    // zeigte die Leiste weiter die Modelle des vorherigen Programms (agy F17).
+    const source = `${ollama.backend}:${ollama.lmStudioPort}`
+    if (!aiBarOpen || !ollama.enabled || aiModelsSource.current === source) return
+    if (aiModelsSource.current !== null) { setAiModels([]); aiModelsSource.current = null }
     let cancelled = false
+    let timer: ReturnType<typeof setTimeout> | undefined
     ;(async () => {
       try {
-        const list = ollama.backend === 'lm-studio'
-          ? await window.electronAPI.lmstudioModels(ollama.lmStudioPort)
-          : await loadOllamaModels()
-        if (!cancelled && Array.isArray(list)) setAiModels(chatModelsOnly(list))
+        if (ollama.backend === 'lm-studio') {
+          // Server noch nicht bereit: bei offener Leiste alle 10 s neu fragen (agy F07).
+          const result = await window.electronAPI.lmstudioModelsState(ollama.lmStudioPort)
+          if (cancelled) return
+          if (result.state === 'unreachable') timer = setTimeout(() => setAiModelsRetry(n => n + 1), 10_000)
+          else { setAiModels(chatModelsOnly(result.models)); aiModelsSource.current = source }
+          return
+        }
+        const list = await loadOllamaModels()
+        if (!cancelled && Array.isArray(list)) { setAiModels(chatModelsOnly(list)); aiModelsSource.current = source }
       } catch (e) {
         console.error('[AI-Bar] Modell-Liste laden fehlgeschlagen:', e)
       }
     })()
-    return () => { cancelled = true }
-  }, [aiBarOpen, aiModels.length, ollama.enabled, ollama.backend, ollama.lmStudioPort])
+    return () => { cancelled = true; if (timer) clearTimeout(timer) }
+  }, [aiBarOpen, ollama.enabled, ollama.backend, ollama.lmStudioPort, aiModelsRetry])
 
   // AI-generiertes Bild einfügen
   const handleAIImageInsert = useCallback((markdownImage: string) => {

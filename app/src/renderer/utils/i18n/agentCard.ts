@@ -159,7 +159,8 @@ export const de = {
   'agentCard.rulesFolderMissing': 'Ordner „{folder}“ nicht gefunden – es wird nicht abgeglichen.',
   'agentCard.rulesNoRules': 'Im Ordner „{folder}“ liegt keine gültige Regel – es wird nicht abgeglichen.',
   'agentCard.imagesChecking': 'Bilder über Google: wird geprüft …',
-  'agentCard.modelsNotLoaded': 'Die Modellliste konnte nicht geladen werden – läuft Ollama bzw. LM Studio? Die App versucht es erneut, wenn du ins Fenster zurückkehrst.',
+  'agentCard.modelsNotLoaded': '{runtime} antwortet noch nicht – läuft das Programm, oder lädt es gerade sein Modell? Die App fragt alle paar Sekunden von selbst nach.',
+  'agentCard.overrideSkipped': 'In den Einstellungen ist für den Agenten „{override}“ festgelegt. {runtime} bietet dieses Modell nicht an, deshalb läuft der Auftrag mit „{model}“.',
   'agentCard.imagesUnknown': 'Ob Bilder über Google möglich sind, ist gerade unbekannt – beim Start entscheidet die App anhand des hinterlegten Schlüssels.',
 
   'agentCard.footer': 'Ergebnisdateien kommen erst in deinen Vault, wenn du sie übernimmst.',
@@ -338,7 +339,8 @@ export const en: Record<keyof typeof de, string> = {
   'agentCard.rulesFolderMissing': 'Folder "{folder}" not found – no check takes place.',
   'agentCard.rulesNoRules': 'The folder "{folder}" contains no valid rule – no check takes place.',
   'agentCard.imagesChecking': 'Images via Google: checking …',
-  'agentCard.modelsNotLoaded': 'The model list could not be loaded – is Ollama or LM Studio running? The app tries again when you return to the window.',
+  'agentCard.modelsNotLoaded': '{runtime} is not answering yet – is the program running, or still loading its model? The app keeps checking every few seconds.',
+  'agentCard.overrideSkipped': 'Settings specify “{override}” for the agent. {runtime} does not offer this model, so the task runs with “{model}”.',
   'agentCard.imagesUnknown': 'Whether images via Google are possible is unknown right now – at start the app decides based on the stored key.',
 
   'agentCard.footer': 'Result files only reach your vault when you accept them.',
