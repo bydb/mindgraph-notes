@@ -2,6 +2,20 @@
 
 Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert.
 
+## [1.4.28] - 2026-12-11
+
+**Der Agent erstellt jetzt Cheat-Sheets: ein bis zwei druckfertige A4-Seiten zu einem Thema, Werkzeug oder Kurs.** Aus einer Notiz, einem Skript oder Folien entsteht ein Blatt mit nummerierten Karten, Abläufen in Schritten, Befehlen zum Abtippen, Checkliste und Ampel. Ist ein Hausdesign eingerichtet, erscheinen Logo und Farbe von selbst. Den Skill „Cheat-Sheet“ fügen Sie unter Einstellungen → Skills hinzu.
+
+### Hintergrund
+
+- **Auslöser:** Für Fortbildungen entstehen Handouts bisher von Hand. Das Blatt folgt dem Aufbau eines erprobten zweiseitigen Teilnehmer-Handouts: oben ein Merksatz, darunter Karten in der Reihenfolge, in der man sie braucht.
+- **Was die App übernimmt:** Layout, Nummerierung der Karten und Schritte, Logo und Akzentfarbe kommen von der App, das Modell schreibt nur den Inhalt.
+- **Zu volle Seiten:** Passt der Inhalt nicht auf die Seite, verkleinert sich die Schrift um bis zu 20 Prozent. Reicht das nicht, meldet eine Leiste am unteren Bildschirmrand die betroffene Seite; im Ausdruck erscheint die Leiste nicht.
+- **Nur aus der Quelle:** Befehle, Versionsnummern, Adressen und Namen stehen nur im Blatt, wenn sie in Ihren Unterlagen stehen. Fehlendes bleibt als Platzhalter in eckigen Klammern stehen und wird am Ende des Laufs genannt.
+- **Seiten ohne Layout behoben:** Skills mit festem Layout (Cheat-Sheet, Veranstaltungsjournal) verlangen vom Modell eine Verweiszeile, an deren Stelle die App das Layout einsetzt. Ließ ein Modell die Zeile weg, kam die Seite ungestaltet heraus, ohne Hinweis. Jetzt ergänzt die App das Layout selbst und vermerkt das im Protokoll des Laufs.
+- **Drucken:** Datei im Browser öffnen und drucken: A4, Ränder „Keine“, Hintergrundgrafiken an, bei zwei Seiten beidseitig.
+- **Grenzen:** Was nach dem Verkleinern nicht auf die Seite passt, wird abgeschnitten; die Leiste weist darauf hin. Bilder und Diagramme kommen im Cheat-Sheet nicht vor. Erprobt ist der Skill bisher an einem Lauf mit einem Cloud-Modell; wie gut kleine lokale Modelle die Seiten füllen, ist offen. Ob die Angaben fachlich stimmen, prüfen Sie bitte selbst.
+
 ## [1.4.27] - 2026-12-11
 
 **Der Agent-Auftrag nutzt jetzt zuverlässig das Modell des lokalen Modellservers, auch wenn in den Einstellungen noch ein anderes Modell für den Agenten festgelegt ist.** Bietet der laufende Server das festgelegte Modell nicht an, nimmt der Auftrag das Modell des Servers und sagt das dazu. Startet der Modellserver erst nach der App, erscheint sein Modell ohne Neustart in Chat, Auftrag und Schreibleiste. Die Einrichtung von llama.cpp und PolyStrata lässt sich jetzt abbrechen.
