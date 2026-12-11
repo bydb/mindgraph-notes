@@ -2,6 +2,22 @@
 
 Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert.
 
+## [1.4.27] - 2026-12-11
+
+**Der Agent-Auftrag nutzt jetzt zuverlässig das Modell des lokalen Modellservers, auch wenn in den Einstellungen noch ein anderes Modell für den Agenten festgelegt ist.** Bietet der laufende Server das festgelegte Modell nicht an, nimmt der Auftrag das Modell des Servers und sagt das dazu. Startet der Modellserver erst nach der App, erscheint sein Modell ohne Neustart in Chat, Auftrag und Schreibleiste. Die Einrichtung von llama.cpp und PolyStrata lässt sich jetzt abbrechen.
+
+### Hintergrund
+
+- **Auslöser:** Nach der Ein-Klick-Einrichtung aus 1.4.26 zeigte der Chat das neue Modell, der Auftrag aber weiter ein früher für den Agenten festgelegtes Ollama-Modell. Die Einrichtung wurde danach von einem zweiten Prüfer durchgesehen; dieses Update behebt, was dabei auffiel.
+- **Festgelegtes Modell:** Die Festlegung wird nicht gelöscht. Sie gilt wieder, sobald Sie zu Ollama zurückwechseln.
+- **Warten auf den Server:** Antwortet der Modellserver noch nicht, fragt die App alle paar Sekunden nach. Läuft ein Server ohne geladenes Modell, fragt sie nicht dauernd weiter.
+- **Einrichtung abbrechen:** Beide Einrichtungskarten haben „Warten beenden“. Vorher blieb der Knopf bis zu einem Tag gesperrt, wenn das Fenster geschlossen wurde oder der Download scheiterte. Wechseln Sie währenddessen bewusst die Laufzeit oder schalten die KI aus, stellt die App später nicht mehr von selbst um.
+- **Fremde Programme:** Die App verbindet sich von selbst nur mit dem Server, den sie eingerichtet hat. Antwortet auf dem Port ein anderes Programm, sagt die Karte das.
+- **Mitstarten:** Der Schalter „Modellserver mit MindGraph starten“ bleibt sichtbar, solange die Laufzeit gewählt ist, und steht jetzt auch in der PolyStrata-Karte. Mitgestartet wird nur, was eingerichtet ist.
+- **Ähnliche Notizen:** Mit llama.cpp oder PolyStrata als Laufzeit sucht die App ähnliche Notizen weiter über Ollama. In 1.4.26 stand das so in der Karte, funktionierte aber nicht.
+- **Modellbewertung:** Qwen4-35B-A3B hat jetzt Einträge in der Eignungsübersicht. Mail-Auswertung, Zusammenfassung und Projektstatus schneiden gut ab; beim Agenten und beim Tagesgedächtnis gibt es Vorbehalte, die dort beschrieben sind.
+- **Grenzen:** Die Änderungen an der PolyStrata-Karte sind unter Windows noch nicht erprobt. Der Schalter „Notizen“ im Chat und der Vault-Index brauchen lokal weiterhin Ollama als gewählte Laufzeit. Über llama.cpp laufen Chat und Agent; Tagesgedächtnis und Mail-Auswertung bleiben bei Ollama.
+
 ## [1.4.26] - 2026-12-11
 
 **Die Einstellungen nennen jetzt, welches lokale Modell zu Ihrem Rechner passt, und richten es mit einem Klick ein.** Unter „KI & Modelle“ steht oben eine Empfehlung mit Begründung. Auf Macs mit Apple-Chip ab 32 GB Arbeitsspeicher lädt ein Klick llama.cpp samt Modell, startet den Modellserver und verbindet die App von selbst. llama.cpp lässt sich außerdem als eigene Laufzeit neben Ollama, LM Studio und PolyStrata auswählen.
