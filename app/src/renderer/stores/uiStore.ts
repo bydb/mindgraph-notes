@@ -10,6 +10,7 @@ import type { NoteKindId } from '../utils/noteKind'
 import { DEFAULT_OPENROUTER_SETTINGS, DEFAULT_LLMBASE_SETTINGS, type CloudProviderSettings } from '../../shared/llmBackend'
 import { toggleTaskFolder } from '../../shared/taskFolderFilter'
 import { buildProfilePatch, type ProfileId } from '../../shared/profilePresets'
+import type { LocalServerKind } from '../../shared/localServer'
 
 type ViewMode = 'editor' | 'split' | 'canvas'
 type Theme = 'light' | 'dark' | 'system'
@@ -259,7 +260,13 @@ interface LLMSettings {
   lmStudioPort: number  // Default: 1234
   // Welches Programm hinter dem OpenAI-kompatiblen lokalen Weg (`backend: 'lm-studio'`) steht.
   // Nur Anzeige und Port-Vorgabe — der Datenweg ist derselbe. Fehlt = LM Studio.
-  localServer?: 'lmstudio' | 'polystrata'
+  localServer?: LocalServerKind
+  /** Zeitpunkt des Klicks auf „llama.cpp einrichten“; solange gesetzt, verbindet sich die App von selbst (utils/useLocalSetupAutoConnect.ts). */
+  localSetupPendingSince?: number
+  /** Dasselbe für die PolyStrata-Einrichtung unter Windows. */
+  polystrataPendingSince?: number
+  /** Den eingerichteten Modellserver (llama.cpp, PolyStrata) beim Start der App mitstarten. Die Ein-Klick-Einrichtung schaltet das ein. */
+  localServerAutoStart?: boolean
   // Pro-Modul-Override: leer = nutze selectedModel.
   // Quelle: shared/modelCompatibility.ts (Stand 2026-05-14).
   moduleModelOverrides: {

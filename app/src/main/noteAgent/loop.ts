@@ -12,6 +12,7 @@ import { asksForMindmap } from '../../shared/mindmapIntent'
 import { describeShellGuardrails } from '../../shared/shellGuardrails'
 import { computerVerbLabel, COMPUTER_TOOL_BY_VERB } from '../../shared/computerControl'
 import { chatWithTools, type ChatMessage, type ChatOptions } from '../llm/chatClient'
+import { fetchLocalServerContext } from '../llm/localServerProps'
 import { catalogContextLength, catalogMaxOutputTokens, catalogReasoningParam, costOfCalls, warmPricingCache, isCloudChatBackend } from '../llm/chatClient'
 import type { CallUsage, RunCost } from '../../shared/llmCost'
 import { endsWithQuestion } from '../../shared/agentClosingQuestion'
@@ -521,7 +522,13 @@ export async function runNoteAgentLoop(params: NoteAgentLoopParams): Promise<Not
   // Höchstens CATALOG_WAIT_MS warten und abbrechbar (Codex F04) — sonst gilt die Annahme.
   const catalogTokens = await catalogContextLength(chatOptions, { timeoutMs: CATALOG_WAIT_MS, signal: run.abort.signal })
   if (run.abort.signal.aborted) throw new Error('Abgebrochen')
-  let contextWindow = resolveContextWindow(chatOptions.backend, chatOptions.numCtx, catalogTokens)
+  // Lokaler OpenAI-kompatibler Weg: llama.cpp meldet sein Fenster selbst (`/props`). LM Studio und
+  // PolyStrata antworten dort nicht — dann null und weiter mit der Annahme.
+  const serverTokens = chatOptions.backend === 'lmstudio'
+    ? await fetchLocalServerContext(chatOptions.lmstudioUrl, run.abort.signal)
+    : null
+  if (run.abort.signal.aborted) throw new Error('Abgebrochen')
+  let contextWindow = resolveContextWindow(chatOptions.backend, chatOptions.numCtx, catalogTokens, serverTokens)
   // Katalog nicht rechtzeitig: der Abruf läuft weiter. Kommt der Wert während des Laufs, wird
   // das Fenster zu Beginn der nächsten Runde vergrößert (applyLateCatalog), statt den ganzen
   // Lauf bei der Annahme zu bleiben (real, 18.11.2026, LLMBase am Morgen).
@@ -580,6 +587,11 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
     : ''
   if (contextWindow.source === 'catalog') {
     onStep(nextSeq(run), 'kontext', `Kontextgröße laut Anbieterkatalog — gerechnet mit ${contextWindow.tokens.toLocaleString('de-DE')} Token${cloudCapNote()}`)
+  } else if (contextWindow.source === 'server' && serverTokens) {
+    const reported = serverTokens.toLocaleString('de-DE')
+    onStep(nextSeq(run), 'kontext', serverTokens > contextWindow.tokens
+      ? `Der Server meldet ${reported} Token Kontext — gerechnet wird vorsichtig mit ${contextWindow.tokens.toLocaleString('de-DE')} Token`
+      : `Kontextgröße laut Server — gerechnet mit ${reported} Token`)
   } else if (contextWindow.source === 'assumed') {
     onStep(nextSeq(run), 'kontext', `Kontextgröße dieses Modellwegs unbekannt — vorsichtig mit ${contextWindow.tokens.toLocaleString('de-DE')} Token gerechnet${cloudCapNote()}`)
   }

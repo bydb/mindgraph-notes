@@ -46,6 +46,7 @@ import { WebAnswerText, WebBrowserOnlyLinks, WebCheck, WebDeepLine, WebMarkLegen
 import { chatModelsOnly } from '../../../shared/chatModels'
 import { CHAT_IMAGE_MAX_PER_MESSAGE, type ChatImage } from '../../../shared/chatImages'
 import { CHAT_IMAGE_CLOUD_CONSENT_VERSION } from '../../../shared/chatImageGate'
+import { localRuntimeName, localServerName } from '../../../shared/localServer'
 import { prepareChatImage } from '../../utils/chatImagePrep'
 import { PETROL_HISTORY_HEAD_ID } from './PetrolChatHistory'
 import { loadOllamaModels } from '../../utils/ollamaModels'
@@ -372,12 +373,12 @@ export function PetrolChat({ tabId, onSwitchToTask }: Props) {
   }, [routeKey, hasModel])
   const routeSettled = route?.key === routeKey
   const currentRoute = routeSettled ? route.route : null
-  const runtime = ollama.backend === 'lm-studio' ? 'LM Studio' : 'Ollama'
+  const runtime = localRuntimeName(ollama.backend, ollama.localServer)
   const selectedRouteText = !routeSettled ? t('agentCard.routeChecking')
     : !currentRoute ? t('petrolChat.routeFailed')
     : currentRoute.kind === 'cloud' ? t('agentCard.routeCloud', { provider: currentRoute.providerLabel })
     : currentRoute.kind === 'local' ? t('agentCard.routeVerified', { runtime })
-    : currentRoute.provider === 'lmstudio' ? t('agentCard.routeLmStudio')
+    : currentRoute.provider === 'lmstudio' ? t('agentCard.routeLmStudio', { runtime: localServerName(ollama.localServer) })
     : t('agentCard.routeLocal', { runtime })
   const selectedRouteKind = !routeSettled ? 'checking' : currentRoute?.kind ?? 'unverified'
   // Während einer Antwort zeigt die Zeile den Weg DIESER Anfrage, eingefroren beim Senden —

@@ -6,6 +6,7 @@ import * as petrolChatI18n from './i18n/petrolChat'
 import * as workFocusI18n from './i18n/workFocus'
 import * as cloudSetupI18n from './i18n/cloudSetup'
 import * as polystrataI18n from './i18n/polystrata'
+import * as localSetupI18n from './i18n/localSetup'
 
 type TranslationKey = keyof typeof translations.de
 
@@ -18,6 +19,7 @@ const translations = {
     ...workFocusI18n.de,
     ...cloudSetupI18n.de,
     ...polystrataI18n.de,
+    ...localSetupI18n.de,
     // ── Einstellungen · Redesign 09/2026: geteilte Bausteine, Integrationen, KI-Tab, Modul-Tab ──
     'settings.ui.saved': 'Gespeichert',
     'settings.ui.remove': 'Entfernen',
@@ -121,6 +123,8 @@ const translations = {
     'settings.aiTab.privacyMore': 'Mehr zu Datenschutz',
     'settings.aiTab.models': 'Modelle',
     'settings.aiTab.lmPort': 'LM Studio Port',
+    'settings.aiTab.llamacppPort': 'llama.cpp-Port',
+    'settings.integrations.llamacppOffline': 'antwortet nicht. Der Server muss laufen: im Terminal „llama-server -m <Modelldatei> --port {port}“ starten und das Fenster offen lassen.',
     'settings.aiTab.defaultModel': 'Standardmodell',
     'settings.aiTab.defaultModelHint': 'Für Zusammenfassen, Übersetzen, Weiterschreiben – und Voreinstellung für alle Module ohne eigenes Modell',
     'settings.aiTab.nonChatModel': '„{model}“ kann keine Texte schreiben (Embedding- oder Bildmodell). Chat, Zusammenfassen und Mail-Entwürfe brechen damit mit einem Fehler ab. Bitte oben ein Chat-Modell wählen.',
@@ -1302,6 +1306,7 @@ const translations = {
     'aiBar.agent.context.estimated': 'geschätzt',
     'aiBar.agent.context.windowAssumed': 'Fenstergröße angenommen',
     'aiBar.agent.context.windowCatalog': 'Fenstergröße laut Anbieter',
+    'aiBar.agent.context.windowServer': 'Fenstergröße laut Server',
     'aiBar.agent.context.reserveTitle': 'Schraffiert: Platz, der für die Antwort frei bleibt.',
     'aiBar.agent.context.running.ok': 'Genug Platz — der Agent kann weiterlesen.',
     'aiBar.agent.context.running.tight': 'Es wird eng — größere Notizen und Dateien passen nicht mehr als Ganzes hinein.',
@@ -3631,6 +3636,7 @@ const translations = {
     ...workFocusI18n.en,
     ...cloudSetupI18n.en,
     ...polystrataI18n.en,
+    ...localSetupI18n.en,
     // ── Settings · Redesign 09/2026: shared building blocks, integrations, AI tab, modules tab ──
     'settings.ui.saved': 'Saved',
     'settings.ui.remove': 'Remove',
@@ -3734,6 +3740,8 @@ const translations = {
     'settings.aiTab.privacyMore': 'More about privacy',
     'settings.aiTab.models': 'Models',
     'settings.aiTab.lmPort': 'LM Studio port',
+    'settings.aiTab.llamacppPort': 'llama.cpp port',
+    'settings.integrations.llamacppOffline': 'does not answer. The server must be running: start “llama-server -m <model file> --port {port}” in a terminal and keep the window open.',
     'settings.aiTab.defaultModel': 'Default model',
     'settings.aiTab.defaultModelHint': 'For summarising, translating, continuing – and the default for every module without its own model',
     'settings.aiTab.nonChatModel': '“{model}” cannot write text (embedding or image model). Chat, summaries and email drafts fail with it. Please pick a chat model above.',
@@ -4916,6 +4924,7 @@ const translations = {
     'aiBar.agent.context.estimated': 'estimated',
     'aiBar.agent.context.windowAssumed': 'window size assumed',
     'aiBar.agent.context.windowCatalog': 'window size per provider',
+    'aiBar.agent.context.windowServer': 'window size per server',
     'aiBar.agent.context.reserveTitle': 'Hatched: space kept free for the answer.',
     'aiBar.agent.context.running.ok': 'Enough room — the agent can keep reading.',
     'aiBar.agent.context.running.tight': 'Getting tight — larger notes and files no longer fit in one piece.',

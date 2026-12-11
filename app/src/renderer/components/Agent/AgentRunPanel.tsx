@@ -121,7 +121,8 @@ function ContextMeter({ context, running, turns, hitTurnLimit }: { context: Cont
   const caveats = [
     !context.measured ? t('aiBar.agent.context.estimated') : '',
     context.source === 'assumed' ? t('aiBar.agent.context.windowAssumed') : '',
-    context.source === 'catalog' ? t('aiBar.agent.context.windowCatalog') : ''
+    context.source === 'catalog' ? t('aiBar.agent.context.windowCatalog') : '',
+    context.source === 'server' ? t('aiBar.agent.context.windowServer') : ''
   ].filter(Boolean).join(' · ')
   const label = `${t('aiBar.agent.context.label')}: ${fmt(context.used)} / ${fmt(context.window)} Token (${percent} %)`
   return (

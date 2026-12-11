@@ -50,8 +50,10 @@ import { ModelPicker } from '../Shared/ModelPicker'
 import { VaultIndexSection } from './VaultIndexSection'
 import { ExternalLink } from '../Shared/ExternalLink'
 import { PolystrataSetupCard } from './PolystrataSetupCard'
+import { LocalSetupCard } from './LocalSetupCard'
 import { PolystrataMemoryCard } from './PolystrataMemoryCard'
 import { POLYSTRATA_DEFAULT_PORT, POLYSTRATA_REPO_URL } from '../../../shared/polystrataSetup'
+import { LLAMACPP_DEFAULT_PORT, LLAMACPP_REPO_URL, localRuntimeName } from '../../../shared/localServer'
 
 import {
   TemplateConfig,
@@ -1606,8 +1608,9 @@ export const Settings: React.FC<SettingsProps> = ({ isOpen, onClose, initialTab,
               const selectedIsNonChat = isKnownNonChatModel(ollama.selectedModel, backendModels)
               // PolyStrata nutzt denselben OpenAI-kompatiblen Weg wie LM Studio; `localServer` unterscheidet nur Name und Port.
               const isPoly = isLm && ollama.localServer === 'polystrata'
-              const backendChoice: 'ollama' | 'lm-studio' | 'polystrata' = isPoly ? 'polystrata' : ollama.backend
-              const backendName = isPoly ? 'PolyStrata' : isLm ? 'LM Studio' : 'Ollama'
+              const isLlamaCpp = isLm && ollama.localServer === 'llamacpp'
+              const backendChoice: 'ollama' | 'lm-studio' | 'polystrata' | 'llamacpp' = isPoly ? 'polystrata' : isLlamaCpp ? 'llamacpp' : ollama.backend
+              const backendName = localRuntimeName(ollama.backend, ollama.localServer)
               const backendTone = backendState === 'connected' ? 'ok' : backendState === 'checking' ? 'checking' : 'off'
               const connected = backendState === 'connected'
               const cloudActiveCount = (searchImageGenEnabled ? 1 : 0) + (ollama.openrouter.enabled ? 1 : 0) + (ollama.llmbase.enabled ? 1 : 0)
@@ -1644,13 +1647,15 @@ export const Settings: React.FC<SettingsProps> = ({ isOpen, onClose, initialTab,
                       actions={
                         <>
                           <Segmented
-                            options={[{ value: 'ollama' as const, label: 'Ollama' }, { value: 'lm-studio' as const, label: 'LM Studio' }, { value: 'polystrata' as const, label: 'PolyStrata' }]}
+                            options={[{ value: 'ollama' as const, label: 'Ollama' }, { value: 'lm-studio' as const, label: 'LM Studio' }, { value: 'polystrata' as const, label: 'PolyStrata' }, { value: 'llamacpp' as const, label: 'llama.cpp' }]}
                             value={backendChoice}
                             onChange={b => {
                               if (b === 'ollama') setOllama({ backend: 'ollama', selectedModel: '' })
                               else if (b === 'polystrata') setOllama({ backend: 'lm-studio', localServer: 'polystrata', lmStudioPort: POLYSTRATA_DEFAULT_PORT, selectedModel: '' })
-                              // Zurück zu LM Studio: den PolyStrata-Port nicht mitnehmen, einen eigenen LM-Studio-Port behalten.
-                              else setOllama({ backend: 'lm-studio', localServer: 'lmstudio', selectedModel: '', ...(isPoly ? { lmStudioPort: 1234 } : {}) })
+                              // llama.cpp: Port-Vorgabe nur beim Wechsel setzen — wer schon llama.cpp mit eigenem Port hat, behält ihn.
+                              else if (b === 'llamacpp') setOllama({ backend: 'lm-studio', localServer: 'llamacpp', selectedModel: '', ...(isLlamaCpp ? {} : { lmStudioPort: LLAMACPP_DEFAULT_PORT }) })
+                              // Zurück zu LM Studio: den Port des anderen Servers nicht mitnehmen, einen eigenen LM-Studio-Port behalten.
+                              else setOllama({ backend: 'lm-studio', localServer: 'lmstudio', selectedModel: '', ...(isPoly || isLlamaCpp ? { lmStudioPort: 1234 } : {}) })
                             }}
                             disabled={!ollama.enabled}
                             ariaLabel={t('settings.integrations.backend')}
@@ -1673,6 +1678,8 @@ export const Settings: React.FC<SettingsProps> = ({ isOpen, onClose, initialTab,
                       <Note tone="warn" action={t('settings.integ.recheck')} onAction={isLm ? checkLmstudioConnection : checkOllamaConnection}>
                         {isPoly ? (
                           <><b>PolyStrata</b> {t('settings.integrations.polystrataOffline')} · <ExternalLink href={POLYSTRATA_REPO_URL}>PolyStrata</ExternalLink></>
+                        ) : isLlamaCpp ? (
+                          <><b>llama.cpp</b> {t('settings.integrations.llamacppOffline', { port: ollama.lmStudioPort })} · <ExternalLink href={LLAMACPP_REPO_URL}>llama.cpp</ExternalLink></>
                         ) : isLm ? (
                           <><b>LM Studio</b> {t('settings.integrations.lmstudioDesc')} {t('settings.integrations.lmstudioSetup')} · <ExternalLink href="https://lmstudio.ai">lmstudio.ai</ExternalLink></>
                         ) : (
@@ -1682,11 +1689,16 @@ export const Settings: React.FC<SettingsProps> = ({ isOpen, onClose, initialTab,
                     </Card>
                   )}
 
+                  {/* Einsteiger zuerst: was passt auf diesen Rechner, mit einem Klick eingerichtet. */}
+                  <LocalSetupCard onConnected={checkLmstudioConnection} />
+                  {/* Geführte Einrichtung einer zweiten lokalen Laufzeit — nur dort, wo sie läuft. */}
+                  {window.electronAPI.platform === 'win32' && <PolystrataSetupCard onConnected={checkLmstudioConnection} />}
+
                   {/* ── Modelle ── */}
                   <SectionTitle title={t('settings.aiTab.models')} />
                   <Card>
                     {isLm && (
-                      <Row label={t(isPoly ? 'settings.aiTab.polystrataPort' : 'settings.aiTab.lmPort')}>
+                      <Row label={t(isPoly ? 'settings.aiTab.polystrataPort' : isLlamaCpp ? 'settings.aiTab.llamacppPort' : 'settings.aiTab.lmPort')}>
                         <NumberInput value={ollama.lmStudioPort} min={1} max={65535} onCommit={p => setOllama({ lmStudioPort: p })} />
                         <Button onClick={checkLmstudioConnection}>{t('settings.connect')}</Button>
                       </Row>
@@ -1817,8 +1829,6 @@ export const Settings: React.FC<SettingsProps> = ({ isOpen, onClose, initialTab,
                     )}
                   </Card>
 
-                  {/* Geführte Einrichtung einer zweiten lokalen Laufzeit — nur dort, wo sie läuft. */}
-                  {window.electronAPI.platform === 'win32' && <PolystrataSetupCard />}
 
                   {/* ── Cloud-Anbieter (Opt-in) ── */}
                   {!isLm && projectRagOn && (

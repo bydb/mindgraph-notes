@@ -130,6 +130,7 @@ import { registerTerminalIpc, killTerminal } from './terminal/ipc'
 import { registerVaultImportIpc } from './vaultImport/ipc'
 import { registerVaultRagIpc } from './rag/ipc'
 import { registerPolystrataIpc } from './polystrata/ipc'
+import { registerLlamaCppIpc } from './llamacpp/ipc'
 import { registerUpdateIpc } from './update/ipc'
 import { registerNoteAgentIpc, classifyAgentRoute } from './noteAgent/ipc'
 import { recordLlmRun, getLlmRuns, setTelemetryVault, collectRunTotals } from './llm/telemetry'
@@ -9352,6 +9353,8 @@ registerUpdateIpc({ getMainWindow: () => mainWindow })
 
 // PolyStrata: geführte Einrichtung unter Windows (main/polystrata/ipc.ts).
 registerPolystrataIpc({ isTrustedSender, getMainWindow: () => mainWindow })
+// llama.cpp: Empfehlung für diesen Rechner und Ein-Klick-Einrichtung unter macOS (main/llamacpp/ipc.ts).
+registerLlamaCppIpc({ isTrustedSender })
 
 ipcMain.handle('open-external', async (event, url: unknown) => {
   // Nur eigene App-Fenster, nur deren Hauptrahmen (wie die übrigen Webrecherche-Handler, Codex F21) —

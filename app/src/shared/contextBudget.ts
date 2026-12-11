@@ -162,13 +162,14 @@ export function estimateTokens(text: string): number {
   return Math.ceil(letters / 2.9 + digits * 1.4 + punct * 0.65 + newlines)
 }
 
-export type ContextWindowSource = 'num_ctx' | 'catalog' | 'assumed'
+export type ContextWindowSource = 'num_ctx' | 'catalog' | 'server' | 'assumed'
 
 export interface ContextWindow {
   tokens: number
   /**
    * 'num_ctx' = von der App selbst gesetzt (Ollama), 'catalog' = aus dem Modellkatalog des
-   * Cloud-Anbieters mit Abschlag, 'assumed' = unbekannt, vorsichtig angenommen.
+   * Cloud-Anbieters mit Abschlag, 'server' = vom lokalen OpenAI-kompatiblen Server gemeldet
+   * (llama.cpp `/props`), 'assumed' = unbekannt, vorsichtig angenommen.
    */
   source: ContextWindowSource
 }
@@ -203,13 +204,23 @@ const CATALOG_BACKENDS = new Set(['openrouter', 'llmbase'])
  * cloudPricing.ts), ebenso bei LLMBase (siehe CATALOG_BACKENDS). LM Studio ignoriert `num_ctx`
  * und hat keinen Katalog — dort und ohne Katalogwert bleibt es bei 32 768. Das Ergebnis ist nie kleiner als diese
  * Annahme: ein Katalog mit 8k-Modell verkleinert das Budget nicht unter den alten Stand.
+ *
+ * `serverTokens` ist das Fenster, das ein lokaler OpenAI-kompatibler Server selbst meldet
+ * (llama.cpp `/props`, siehe shared/localServer.ts). Es gilt nur NACH UNTEN: ein Server mit 8k
+ * verkleinert das Budget, damit der Lauf nicht still überläuft; ein größeres Fenster bleibt bei
+ * 32 768 gedeckelt, bis ein größeres Budget auf diesem Weg im Kontext-Harness gemessen ist
+ * (Projektregel: erst messen, dann anheben — wie beim angehobenen Ollama-Fenster, Codex F18).
  */
 export function resolveContextWindow(
   backend: string | undefined,
   numCtx: number | undefined,
-  catalogTokens?: number | null
+  catalogTokens?: number | null,
+  serverTokens?: number | null
 ): ContextWindow {
   if ((backend ?? 'ollama') === 'ollama' && numCtx && numCtx > 0) return { tokens: numCtx, source: 'num_ctx' }
+  if (backend === 'lmstudio' && typeof serverTokens === 'number' && Number.isFinite(serverTokens) && serverTokens > 0) {
+    return { tokens: Math.min(Math.floor(serverTokens), ASSUMED_CONTEXT_WINDOW), source: 'server' }
+  }
   if (backend && CATALOG_BACKENDS.has(backend) && typeof catalogTokens === 'number' && Number.isFinite(catalogTokens)) {
     const tokens = Math.min(CATALOG_WINDOW_MAX, Math.floor(catalogTokens * CATALOG_WINDOW_SHARE))
     if (tokens > ASSUMED_CONTEXT_WINDOW) return { tokens, source: 'catalog' }

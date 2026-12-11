@@ -1,4 +1,5 @@
 import React, { useState, useCallback, useRef, useEffect, useMemo } from 'react'
+import { useLocalSetupAutoConnect } from './utils/useLocalSetupAutoConnect'
 import { ReactFlowProvider } from 'reactflow'
 import { Sidebar } from './components/Sidebar/Sidebar'
 import { QuickEventModal } from './components/Sidebar/QuickEventModal'
@@ -287,6 +288,8 @@ const App: React.FC = () => {
   // meldet preload hier mit removeListener ab, mehrere Abonnenten wären also
   // unkritisch — die Aufräumfunktion wird trotzdem zurückgegeben.
   useEffect(() => initLlmTelemetry(), [])
+  // llama.cpp-Einrichtung: nach dem stundenlangen ersten Download von selbst verbinden.
+  useLocalSetupAutoConnect()
 
   // Werkzeuge-Überlaufmenü: bei Klick außerhalb schließen.
   useEffect(() => {

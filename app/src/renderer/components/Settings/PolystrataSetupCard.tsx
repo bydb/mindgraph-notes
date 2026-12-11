@@ -5,6 +5,7 @@ import { useEffect, useState } from 'react'
 import { useUIStore } from '../../stores/uiStore'
 import { useTranslation, type TranslationKey } from '../../utils/translations'
 import { firstChatModel } from '../../../shared/chatModels'
+import { connectPolystrata, isLocalSetupPending } from '../../utils/useLocalSetupAutoConnect'
 import { NVIDIA_DRIVER_URL, type PolystrataProbeResult, type PolystrataProgress } from '../../../shared/polystrataSetup'
 import { ExternalLink } from '../Shared/ExternalLink'
 import { Button, Card, Code, Note, Row, SectionTitle } from './SettingsUI'
@@ -29,6 +30,9 @@ export function PolystrataSetupCard({ onConnected }: { onConnected?: () => void 
   const [connect, setConnect] = useState<ConnectState>({ kind: 'idle' })
 
   useEffect(() => window.electronAPI.onPolystrataProgress(setProgress), [])
+  // Gleich beim Öffnen prüfen: ein Einsteiger soll die Empfehlung sehen, ohne etwas anzuklicken.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => { void runProbe() }, [])
 
   const runProbe = async (): Promise<PolystrataProbeResult | null> => {
     setChecking(true)
@@ -69,6 +73,33 @@ export function PolystrataSetupCard({ onConnected }: { onConnected?: () => void 
     onConnected?.()
   }
 
+  // Ein Klick: prüfen, laden und einrichten, verbinden — dieselben drei Schritte wie unten, nur
+  // ohne Zwischenhalt. Der Download und das Laden des Modells dauern; deshalb fragt die Karte
+  // danach von selbst nach, bis der Server antwortet.
+  // Das Warten steht gespeichert im Store und das Verbinden läuft auf App-Ebene
+  // (utils/useLocalSetupAutoConnect.ts): es überlebt geschlossene Einstellungen und einen Neustart.
+  const auto = useUIStore(s => isLocalSetupPending(s.ollama.polystrataPendingSince))
+  const connectedModel = useUIStore(s => s.ollama.backend === 'lm-studio' && s.ollama.localServer === 'polystrata' ? s.ollama.selectedModel : '')
+  const runAll = async () => {
+    setConnect({ kind: 'idle' })
+    const result = await runProbe()
+    if (!result?.assessment.plan) return
+    if (!result.server.reachable) await runAction(result.installed ? 'start' : 'install')
+    const model = connectPolystrata(await runProbe())
+    if (model) { setConnect({ kind: 'done', model }); onConnected?.() }
+    else setOllama({ polystrataPendingSince: Date.now() })
+  }
+  // Hat die App inzwischen verbunden, zeigt die Karte das an.
+  useEffect(() => {
+    if (!auto && connectedModel && connect.kind === 'idle' && probe?.server.reachable) { setConnect({ kind: 'done', model: connectedModel }); onConnected?.() }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [auto, connectedModel])
+  useEffect(() => {
+    if (!auto) return
+    const timer = setInterval(() => { void window.electronAPI.polystrataProbe().then(setProbe).catch(() => undefined) }, 10_000)
+    return () => clearInterval(timer)
+  }, [auto])
+
   const plan = probe?.assessment.plan ?? null
   const progressText = progress
     ? progress.phase === 'download'
@@ -81,6 +112,20 @@ export function PolystrataSetupCard({ onConnected }: { onConnected?: () => void 
       <SectionTitle title={t('polystrata.section')} meta={t('polystrata.sectionMeta')} />
       <Card anchor="ai-polystrata">
         <Note>{t('polystrata.why')} {t('polystrata.experimental')}</Note>
+
+        <Row
+          label={plan ? t('polystrata.oneClick.title', { model: plan.label }) : t('polystrata.oneClick.titleNoPlan')}
+          hint={plan
+            ? t('polystrata.oneClick.hint', { gpu: probe?.assessment.gpu?.name ?? '', gb: plan.downloadGb })
+            : probe ? t('polystrata.oneClick.hintNoPlan') : t('polystrata.checking')}
+          stacked
+        >
+          <Button variant="primary" onClick={() => { void runAll() }} disabled={!plan || busy || checking || auto || connect.kind === 'done'}>
+            {t('polystrata.oneClick.action')}
+          </Button>
+        </Row>
+        {auto && <Note tone="warn">{t('polystrata.oneClick.waiting')}</Note>}
+        <Note>{t('polystrata.oneClick.steps')}</Note>
 
         <Row label={t('polystrata.step1.title')} hint={t('polystrata.step1.hint')}>
           <Button onClick={() => { void runProbe() }} disabled={checking || busy}>

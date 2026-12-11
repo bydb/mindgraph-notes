@@ -356,7 +356,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.removeAllListeners('note-agent-progress')
     ipcRenderer.on('note-agent-progress', (_event, p) => callback(p))
   },
-  onNoteAgentContext: (callback: (p: { runId: string; context: { window: number; used: number; outputReserve: number; source: 'num_ctx' | 'catalog' | 'assumed'; measured: boolean }; turns?: { used: number; max: number }; imageView?: { ok: true; model: string; budget: number } | { ok: false; reason: string } | null }) => void) => {
+  onNoteAgentContext: (callback: (p: { runId: string; context: { window: number; used: number; outputReserve: number; source: 'num_ctx' | 'catalog' | 'server' | 'assumed'; measured: boolean }; turns?: { used: number; max: number }; imageView?: { ok: true; model: string; budget: number } | { ok: false; reason: string } | null }) => void) => {
     ipcRenderer.removeAllListeners('note-agent-context')
     ipcRenderer.on('note-agent-context', (_event, p) => callback(p))
   },
@@ -561,6 +561,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
 
   // PolyStrata: geführte Einrichtung unter Windows
+  llamacppProbe: () => ipcRenderer.invoke('llamacpp-probe'),
+  llamacppSetup: () => ipcRenderer.invoke('llamacpp-setup'),
   polystrataProbe: () => ipcRenderer.invoke('polystrata-probe'),
   polystrataInstall: () => ipcRenderer.invoke('polystrata-install'),
   polystrataStart: () => ipcRenderer.invoke('polystrata-start'),

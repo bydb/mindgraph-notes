@@ -43,6 +43,7 @@ import { DEFAULT_COMPUTER_CONTROL, activeComputerVerbs, computerVerbLabel } from
 import { NOTE_AGENT_CLOUD_CONSENT_VERSION, type AgentRoute } from '../../../shared/agentRoute'
 import { asksForMindmap } from '../../../shared/mindmapIntent'
 import { chatModelsOnly } from '../../../shared/chatModels'
+import { localRuntimeName, localServerName } from '../../../shared/localServer'
 import { loadOllamaModels } from '../../utils/ollamaModels'
 
 interface Props {
@@ -232,7 +233,7 @@ export function AgentView({ tabId }: Props) {
   // bekommen das Cloud-Etikett, nicht das Rechner-Etikett.
   // LM Studio kennt keine Ollama-Cloud — dort sagt ein Suffix nichts über den Weg.
   const ollamaCloudModel = !activeCloudRoute && ollama.backend !== 'lm-studio' && isCloudModel(effectiveModel)
-  const runtimeLabel = ollama.backend === 'lm-studio' ? 'LM Studio' : 'Ollama'
+  const runtimeLabel = localRuntimeName(ollama.backend, ollama.localServer)
 
   // Modellweg aus dem Main (Codex F15/F26): lokal nur nach Prüfung der Ollama-Metadaten,
   // Cloud auch bei neutral benannten Modellen mit remote_host, LM Studio „nicht geprüft“.
@@ -1108,7 +1109,7 @@ export function AgentView({ tabId }: Props) {
                           ? <span className="agent-card-route">{t('agentCard.routeVerified', { runtime: route.providerLabel })}</span>
                           : route.kind === 'cloud'
                             ? <span className="agent-card-route is-out">{t('agentCard.routeCloud', { provider: route.providerLabel })}</span>
-                            : <span className="agent-card-route is-muted">{route.provider === 'lmstudio' ? t('agentCard.routeLmStudio') : t('agentCard.routeLocal', { runtime: route.providerLabel })}</span>}
+                            : <span className="agent-card-route is-muted">{route.provider === 'lmstudio' ? t('agentCard.routeLmStudio', { runtime: localServerName(ollama.localServer) }) : t('agentCard.routeLocal', { runtime: route.providerLabel })}</span>}
                       {webShown && webProviderLabel && (
                         <span className="agent-card-route is-out">{t('agentCard.routeWeb', { provider: webProviderLabel })}</span>
                       )}
