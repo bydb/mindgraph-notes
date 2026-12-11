@@ -2,6 +2,19 @@
 
 Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert.
 
+## [1.4.26] - 2026-12-11
+
+**Die Einstellungen nennen jetzt, welches lokale Modell zu Ihrem Rechner passt, und richten es mit einem Klick ein.** Unter „KI & Modelle“ steht oben eine Empfehlung mit Begründung. Auf Macs mit Apple-Chip ab 32 GB Arbeitsspeicher lädt ein Klick llama.cpp samt Modell, startet den Modellserver und verbindet die App von selbst. llama.cpp lässt sich außerdem als eigene Laufzeit neben Ollama, LM Studio und PolyStrata auswählen.
+
+### Hintergrund
+
+- **Auslöser:** Welche Laufzeit und welches Modell auf einem Rechner sinnvoll laufen, mussten Sie bisher selbst herausfinden. Große Modelle wie Qwen4-35B-A3B lädt Ollama auf einem Mac mit 32 GB nicht; über llama.cpp laufen sie dort flüssig.
+- **Empfehlung:** Die Karte nennt Rechner und Arbeitsspeicher und empfiehlt danach eine Laufzeit und ein Modell. Sie sagt dazu, ob die Empfehlung auf eigener Messung beruht oder auf der Angabe des Herstellers. Für kleinere Rechner bleibt Ollama mit einem kleineren Modell der empfohlene Weg, unter Windows verweist die Karte auf PolyStrata.
+- **Ein Klick auf dem Mac:** Es öffnet sich ein Terminal-Fenster, das llama.cpp bereitstellt, das Modell einmalig lädt (etwa 32 GB) und danach als Modellserver offen bleibt. Homebrew und Administratorrechte sind nicht nötig. Die App verbindet sich, sobald der Server antwortet, auch wenn Sie die Einstellungen inzwischen geschlossen haben. Beim nächsten Start der App startet der Server mit; das lässt sich in der Karte abschalten.
+- **PolyStrata unter Windows:** Die Einrichtungskarte prüft den Rechner jetzt beim Öffnen von selbst und hat einen Knopf, der Prüfen, Laden und Verbinden nacheinander ausführt. Die drei einzelnen Schritte bleiben darunter stehen.
+- **Kontextgröße:** Bei llama.cpp fragt der Agent den Server nach der tatsächlichen Kontextgröße und rechnet damit, wenn sie kleiner ist als angenommen.
+- **Grenzen:** Die Ein-Klick-Einrichtung von llama.cpp gibt es nur für Macs mit Apple-Chip. Während das große Modell läuft, ist der Arbeitsspeicher eines 32-GB-Rechners fast voll. Der Ein-Klick-Knopf für PolyStrata ist neu; erprobt sind bisher die drei Einzelschritte, die er verkettet. Bei Problemen führen die drei Einzelschritte zum selben Ergebnis. Tagesgedächtnis, Mail-Auswertung und Suche nach Bedeutung laufen weiter über Ollama. Den Server beenden Sie, indem Sie sein Fenster schließen.
+
 ## [1.4.25] - 2026-12-10
 
 **Der Chat im Agent-Tab beantwortet jetzt Fragen wie „Was ist gestern alles vorgefallen?“ mit einer Liste der Notizen des Zeitraums und einer Zusammenfassung.** Die Liste ist nach Tagen geordnet, jede Notiz lässt sich anklicken. Die Zusammenfassung schreibt ausschließlich ein lokales Modell auf Ihrem Rechner. Mit einem Cloud-Modell erhalten Sie nur die Liste; der Inhalt der Notizen wird dann nicht gelesen und nicht gesendet.
