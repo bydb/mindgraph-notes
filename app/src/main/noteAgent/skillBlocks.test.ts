@@ -5,7 +5,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { promises as fs } from 'fs'
 import * as os from 'os'
 import * as path from 'path'
-import { parseSkillBlocks, applySkillBlocks } from './skillBlocks'
+import { parseSkillBlocks, applySkillBlocks, addMissingSkillBlocks } from './skillBlocks'
 import { createNoteAgentRegistry, type NoteAgentContext } from './skills'
 import { finishRun, peekContinuation, inheritContinuation, type AgentRun } from './runRegistry'
 
@@ -134,5 +134,63 @@ describe('Starter-Skill Veranstaltungsjournal', () => {
     expect(blocks.get('journal-broschuere')).toMatch(/<script>[\s\S]*mgBroschuere[\s\S]*<\/script>$/)
     expect(md).toContain('`[[skill-block:journal-stil]]`')
     expect(md).toContain('`[[skill-block:journal-broschuere]]`')
+  })
+})
+
+describe('Starter-Skill Cheat-Sheet', () => {
+  it('trägt Stil, Leiste und Skript als EINEN festen Block und verweist per Platzhalter darauf', async () => {
+    const md = await fs.readFile(path.resolve(__dirname, '../../../resources/starter-skills/cheat-sheet/SKILL.md'), 'utf8')
+    const blocks = parseSkillBlocks(md)
+    expect([...blocks.keys()]).toEqual(['cheatsheet'])
+    const block = blocks.get('cheatsheet')!
+    expect(block).toMatch(/^<style>[\s\S]*@page\{size:A4;margin:0\}[\s\S]*<\/script>$/)
+    // Das Skript holt Akzentfarbe und Logo aus dem Hausdesign der Seite — die Namen müssen zum Seitengerüst passen.
+    expect(block).toContain("getElementById('mg-hausdesign')")
+    expect(block).toContain('header.paper .brand-logo')
+    expect(md).toContain('`[[skill-block:cheatsheet]]`')
+    // Jede im Skill gezeigte Klasse eines Bausteins hat eine Regel im Block.
+    const after = md.slice(md.indexOf('### Bausteine'))
+    const used = new Set([...after.matchAll(/class="([^"]+)"/g)].flatMap(m => m[1].split(/\s+/)))
+    const missing = [...used].filter(c => !new RegExp(`\\.${c}[^a-z0-9-]`).test(block))
+    expect(missing).toEqual([])
+  })
+})
+
+describe('addMissingSkillBlocks', () => {
+  const block = '<style>.blatt{width:210mm}.karte{padding:1em}.kopf{display:flex}.fuss{position:absolute}</style>\n<script>var a=1</script>'
+  const blocks = new Map([['cheatsheet', block]])
+  const page = '<section class="blatt"><header class="kopf"></header><div class="karte dunkel">x</div></section>'
+
+  it('setzt den Block an den Anfang, wenn das Modell den Platzhalter weggelassen hat', () => {
+    const r = addMissingSkillBlocks(page, applySkillBlocks(page, blocks), blocks)
+    expect(r.added).toEqual(['cheatsheet'])
+    expect(r.html.startsWith(block)).toBe(true)
+    expect(r.html.endsWith(page)).toBe(true)
+  })
+
+  it('lässt die Seite in Ruhe, wenn der Platzhalter da war', () => {
+    const withToken = `[[skill-block:cheatsheet]]\n${page}`
+    const applied = applySkillBlocks(withToken, blocks)
+    const r = addMissingSkillBlocks(withToken, applied, blocks)
+    expect(r.added).toEqual([])
+    expect(r.html).toBe(applied.html)
+  })
+
+  it('ergänzt nichts, wenn die Seite einen eigenen Stil mitbringt (abgeschriebener Block)', () => {
+    const own = `<style>.blatt{color:red}</style>${page}`
+    expect(addMissingSkillBlocks(own, applySkillBlocks(own, blocks), blocks).added).toEqual([])
+  })
+
+  it('ergänzt nichts bei einer Seite, die die Klassen des Blocks nicht benutzt', () => {
+    const other = '<section><h2>Einleitung</h2><div class="abstract karte">x</div></section>'
+    const r = addMissingSkillBlocks(other, applySkillBlocks(other, blocks), blocks)
+    expect(r).toEqual({ html: other, added: [] })
+  })
+
+  it('hängt einen Block ohne führenden Stil ans Ende', () => {
+    const tail = new Map([['werkzeug', '<div class="leiste"></div><style>.blatt{}.karte{}.kopf{}</style>']])
+    const r = addMissingSkillBlocks(page, applySkillBlocks(page, tail), tail)
+    expect(r.html.startsWith(page)).toBe(true)
+    expect(r.added).toEqual(['werkzeug'])
   })
 })

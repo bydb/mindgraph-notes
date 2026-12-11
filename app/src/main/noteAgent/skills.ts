@@ -36,7 +36,7 @@ import { queryDataset, markdownTable, fillDatasetPlaceholders, DatasetQueryError
 import { wrapForeignResult } from '../../shared/mcp'
 import { estimateTokens } from '../../shared/contextBudget'
 import { sanitizeOutputFileName, writeStagingFile } from './staging'
-import { parseSkillBlocks, applySkillBlocks } from './skillBlocks'
+import { parseSkillBlocks, applySkillBlocks, addMissingSkillBlocks } from './skillBlocks'
 import { readSkillBodyDetailed, listSkillFiles, resolveSkillFile, fmtChars, MAX_SKILL_BODY_CHARS } from './skillsLoader'
 import { markdownToDocx, markdownToDocxBuffer } from '../office/officeService'
 import { fillDocxTemplate, MAX_TEMPLATE_FIELDS, MAX_TEMPLATE_FIELD_CHARS } from '../../shared/docxTemplateFill'
@@ -1711,7 +1711,12 @@ export function createNoteAgentRegistry(): ToolRegistry<NoteAgentContext> {
       const lang = typeof args.lang === 'string' ? args.lang : 'de'
       // Wortzahl VOR dem Einsetzen der Blöcke: gezählt wird, was das Modell geschrieben hat.
       const wordCount = articleHtml.split(/\s+/).length
-      articleHtml = blockResult.html
+      // Platzhalter vergessen: Block ergänzen statt eine ungestaltete Seite abzuliefern (skillBlocks.ts).
+      const missing = addMissingSkillBlocks(articleHtml, blockResult, ctx.run.skillBlocks)
+      if (missing.added.length) {
+        ctx.onStep?.('write_html', `Platzhalter fehlte, fester Block ergänzt: ${missing.added.join(', ')}`)
+      }
+      articleHtml = missing.html
       // Web-Lauf (0e): genau EIN Ergebnis-Write, egal ob Notiz oder Seite; den
       // Quellenblock hängt die App deterministisch an — hier als HTML-Sektion.
       if (ctx.run.web) {
@@ -1759,7 +1764,7 @@ export function createNoteAgentRegistry(): ToolRegistry<NoteAgentContext> {
         fileName,
         'html',
         html,
-        `${wordCount} Wörter, wissenschaftliche HTML-Seite${styleRestored ? ', Stil-Block der Vorlage wiederhergestellt' : ''}${blockResult.used.length ? `, feste Blöcke des Skills eingesetzt: ${blockResult.used.join(', ')}` : ''}`
+        `${wordCount} Wörter, wissenschaftliche HTML-Seite${styleRestored ? ', Stil-Block der Vorlage wiederhergestellt' : ''}${blockResult.used.length ? `, feste Blöcke des Skills eingesetzt: ${blockResult.used.join(', ')}` : ''}${missing.added.length ? `, ohne Platzhalter ergänzt: ${missing.added.join(', ')}` : ''}`
       )
       if (res.ok && ctx.run.web) {
         ctx.run.web.wrote = true
