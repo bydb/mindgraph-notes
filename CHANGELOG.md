@@ -2,6 +2,20 @@
 
 Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert.
 
+## [1.4.30] - 2026-12-12
+
+**Ein lokaler Modellserver übernimmt jetzt alle KI-Funktionen: Mit llama.cpp, PolyStrata oder LM Studio als Laufzeit laufen auch das Gehirn, die Mail-Analyse und der Projekt-Status über das dort geladene Modell.** Bisher brauchten diese Funktionen zusätzlich ein Modell in Ollama, also zwei große Modelle gleichzeitig im Speicher. Jetzt genügt eines. Wer Ollama als Laufzeit gewählt hat, merkt keinen Unterschied.
+
+### Hintergrund
+
+- **Auslöser:** Auf Rechnern mit wenig Arbeitsspeicher passen ein großes Modell im lokalen Server und ein zweites in Ollama nicht nebeneinander. Auf Windows-Rechnern mit PolyStrata ist oft gar kein Chat-Modell in Ollama eingerichtet.
+- **Was jetzt über den gewählten Server läuft:** Gehirn, Mail-Analyse, Termin aus einer Mail, E-Mail-Assistent, Projekt-Status, Aufgaben-Tags, Zettel-Vorschlag, Lernkarten, Quiz, Bewertung ähnlicher Notizen, KI-Schritte in Workflows und KI-Anfragen von Plugins. Chat, Notiz-Agent und KI-Aktionen im Editor liefen dort schon vorher.
+- **Nur auf diesem Rechner:** Die Anfragen gehen an die feste Adresse 127.0.0.1; einer Weiterleitung folgt die App nicht. Das gilt auch für das Gehirn und bei eingeschaltetem „KI nur auf diesem Rechner“. Cloud-Anbieter bleiben für das Gehirn ausgeschlossen.
+- **Kein stilles Ausweichen:** Ist ein Server gewählt, aber nicht erreichbar oder ohne Modell, erscheint eine Meldung. Die App weicht nicht unbemerkt auf Ollama aus.
+- **Einstellungen:** Die Vorgaben „Modell je Funktion“ ruhen, solange ein lokaler Server die Laufzeit ist, und gelten wieder, sobald Ollama gewählt wird. Die Übersicht bewertet das Modell, das wirklich läuft.
+- **Weiterhin über Ollama:** Einbettungen (ähnliche Notizen, Notizen-Index), Bild- und Texterkennung, Bilderzeugung und der Telegram-Assistent. Fragen an die eigenen Notizen und an ein Projekt brauchen weiter Ollama als Laufzeit.
+- **Grenzen:** Erprobt ist der neue Weg mit llama.cpp und mit Ollama auf dem Mac. Mit PolyStrata unter Windows und mit LM Studio ist er noch nicht am Bildschirm gelaufen. Die App prüft die Adresse, nicht, ob ein Programm auf dem Rechner Anfragen weiterreicht.
+
 ## [1.4.29] - 2026-12-12
 
 **Die App ist an vielen Stellen leichter zu bedienen: Die Suche in den Einstellungen findet Alltagswörter, und das Protokoll eines Auftrags nennt jeden Schritt in Klartext.** Wer nach „Internet“, „Datenschutz“ oder „Update“ sucht, landet an der richtigen Stelle. Ein Auftrag ohne Zielordner öffnet die Ordnerauswahl, statt nur auf die Lücke hinzuweisen. Ein selbst eingerichtetes Modell über llama.cpp zeigt die App als „lokal“ an, sobald sie das nachgeprüft hat.
