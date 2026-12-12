@@ -1762,7 +1762,7 @@ export const Settings: React.FC<SettingsProps> = ({ isOpen, onClose, initialTab,
                           maxWidth="none"
                         />
                       </div>
-                      <ActiveModelStatusBadge model={ollama.selectedModel} />
+                      <ActiveModelStatusBadge model={ollama.selectedModel} backend={ollama.backend} localServer={ollama.localServer} ollamaModelNames={ollamaModels.map(m => m.name)} />
                       <ModelRamWarning model={ollama.selectedModel} />
                       {selectedIsNonChat && (
                         <Note tone="danger">{t('settings.aiTab.nonChatModel', { model: ollama.selectedModel })}</Note>
@@ -1808,7 +1808,7 @@ export const Settings: React.FC<SettingsProps> = ({ isOpen, onClose, initialTab,
                     </Row>
                     <div data-settings-anchor="ai-matrix">
                       <Details title={t('settings.aiTab.compatToggle')} wide defaultOpen={initialAnchor === 'ai-matrix'}>
-                        <ModelCompatibilitySection availableModels={chatModels} />
+                        <ModelCompatibilitySection availableModels={chatModels} ollamaModels={chatModelsOnly(ollamaModels)} />
                       </Details>
                     </div>
                     {!isLm && connected && (

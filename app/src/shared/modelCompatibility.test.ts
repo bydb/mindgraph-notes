@@ -16,6 +16,7 @@ import {
   getModelRamGb,
   checkModelRamFit,
   checkModelMixRamFit,
+  checkSplitRuntimeRamFit,
   canonicalModelKey,
   supportsNativeToolCalls,
   MODULES,
@@ -450,5 +451,37 @@ describe('Qwen 4 über llama.cpp (Messung 11.12.2026)', () => {
   })
   it('gilt als werkzeugfähig', () => {
     expect(supportsNativeToolCalls('qwen4-35b-a3b')).toBe(true)
+  })
+})
+
+describe('checkSplitRuntimeRamFit', () => {
+  it('zählt das Servermodell zusätzlich zu den Ollama-Modellen', () => {
+    const fit = checkSplitRuntimeRamFit('qwen4-35b-a3b', ['qwen3.8:27b-mlx'], 32)
+    expect(fit.server?.model).toBe('qwen4-35b-a3b')
+    expect(fit.ollama.map(m => m.model)).toEqual(['qwen3.8:27b-mlx'])
+    expect(fit.sumGb).toBeCloseTo(fit.server!.ramGb + fit.ollama[0].ramGb, 1)
+    expect(fit.fits).toBe(false)
+    expect(fit.ollamaAloneTooBig).toBe(false)
+  })
+  it('verdrängt das Servermodell nicht hinter drei größere Ollama-Modelle (F03)', () => {
+    const fit = checkSplitRuntimeRamFit('qwen3.5:4b', ['qwen3.8:27b-mlx', 'qwen3.6:27b-mlx', 'gemma4:12b-mlx', 'ministral-3:8b'], 128)
+    expect(fit.ollama).toHaveLength(3)
+    expect(fit.server?.model).toBe('qwen3.5:4b')
+    expect(fit.sumGb).toBeGreaterThan(fit.ollamaSumGb)
+  })
+  it('zählt denselben Namen auf beiden Laufzeiten zweimal (F06)', () => {
+    const fit = checkSplitRuntimeRamFit('qwen3.8:27b-mlx', ['qwen3.8:27b-mlx'], 32)
+    expect(fit.sumGb).toBeCloseTo(fit.ollamaSumGb * 2, 1)
+    expect(fit.fits).toBe(false)
+  })
+  it('meldet, wenn schon die Ollama-Modelle allein nicht passen (F04)', () => {
+    const fit = checkSplitRuntimeRamFit('qwen4-35b-a3b', ['qwen3.8:27b-mlx', 'qwen3.6:27b-mlx'], 32)
+    expect(fit.ollamaAloneTooBig).toBe(true)
+    expect(fit.fits).toBe(false)
+  })
+  it('passt mit nur dem Servermodell, ohne RAM-Angabe und lässt Cloud-Platzhalter als Server weg', () => {
+    expect(checkSplitRuntimeRamFit('qwen4-35b-a3b', [], 32).fits).toBe(true)
+    expect(checkSplitRuntimeRamFit('qwen4-35b-a3b', ['qwen3.8:27b-mlx'], null).fits).toBe(true)
+    expect(checkSplitRuntimeRamFit('__openrouter__', ['qwen3.8:27b-mlx'], 32).server).toBeNull()
   })
 })

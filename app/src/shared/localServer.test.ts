@@ -118,7 +118,7 @@ describe('parseLlamaCppIdentity', () => {
   })
 })
 
-import { llamaCppServesModel } from './localServer'
+import { llamaCppServesModel, compatModulesForBackend, ollamaModulesWithoutOwnModel, agentOverrideCountsForRam } from './localServer'
 
 describe('llamaCppServesModel (agy F01)', () => {
   const identity = { modelPath: '/Users/x/models/Qwen4-35B-A3B-UD-IQ4_XS.gguf', modelAlias: 'qwen4-35b-a3b' }
@@ -136,5 +136,55 @@ describe('llamaCppServesModel (agy F01)', () => {
   it('liest den Alias aus /props', () => {
     const props = { default_generation_settings: { n_ctx: 32768 }, model_path: '/m/a.gguf', build_info: 'b1', model_alias: ' alias ' }
     expect(parseLlamaCppIdentity(props)?.modelAlias).toBe('alias')
+  })
+})
+
+describe('compatModulesForBackend', () => {
+  const all = ['brain', 'task-extraction', 'mail-summary', 'dashboard-snapshot', 'note-agent', 'project-status'] as const
+  it('zeigt für Ollama alle Module', () => {
+    expect(compatModulesForBackend('ollama', all)).toEqual([...all])
+    expect(compatModulesForBackend(undefined, all)).toEqual([...all])
+  })
+  it('begrenzt lokale OpenAI-Server (llama.cpp, LM Studio, PolyStrata) auf den Notiz-Agenten', () => {
+    expect(compatModulesForBackend('lm-studio', all)).toEqual(['note-agent'])
+    expect(compatModulesForBackend('lmstudio', all)).toEqual(['note-agent'])
+  })
+})
+
+describe('ollamaModulesWithoutOwnModel', () => {
+  const base = { backend: 'lm-studio', serverModel: 'qwen4-35b-a3b', overrides: {} }
+  it('ist bei Ollama als Laufzeit und ohne Servermodell leer', () => {
+    expect(ollamaModulesWithoutOwnModel({ ...base, backend: 'ollama' })).toEqual([])
+    expect(ollamaModulesWithoutOwnModel({ ...base, backend: undefined })).toEqual([])
+    expect(ollamaModulesWithoutOwnModel({ ...base, serverModel: '' })).toEqual([])
+  })
+  it('nennt bei einem lokalen Server jede Ollama-Funktion ohne eigene Vorgabe', () => {
+    expect(ollamaModulesWithoutOwnModel(base)).toEqual(['brain', 'task-extraction', 'project-status'])
+    expect(ollamaModulesWithoutOwnModel({ ...base, overrides: { brain: 'qwen3.8:27b-mlx', 'project-status': '  ' } }))
+      .toEqual(['task-extraction', 'project-status'])
+  })
+  it('wertet eine Vorgabe mit dem Servermodell nicht als Lösung (agy R01)', () => {
+    expect(ollamaModulesWithoutOwnModel({ ...base, overrides: { brain: 'qwen4-35b-a3b', 'task-extraction': 'a', 'project-status': 'b' } }))
+      .toEqual(['brain'])
+  })
+  it('schweigt, wenn Ollama das Servermodell selbst führt (agy R02)', () => {
+    expect(ollamaModulesWithoutOwnModel({ ...base, ollamaModels: ['bge-m3', 'qwen4-35b-a3b'] })).toEqual([])
+    expect(ollamaModulesWithoutOwnModel({ ...base, ollamaModels: ['bge-m3'] })).toHaveLength(3)
+    expect(ollamaModulesWithoutOwnModel({ ...base, ollamaModels: ['qwen4-35b-a3b:latest'] })).toEqual([])
+  })
+  it('prüft die Mail-Analyse nur bei eingeschalteter Mail; lokales Mail-Modell zählt, Cloud-Platzhalter nicht', () => {
+    const o = { brain: 'a', 'project-status': 'b' }
+    expect(ollamaModulesWithoutOwnModel({ ...base, overrides: o, emailEnabled: false })).toEqual([])
+    expect(ollamaModulesWithoutOwnModel({ ...base, overrides: o, emailEnabled: true, emailAnalysisModel: 'qwen3.5:4b' })).toEqual([])
+    expect(ollamaModulesWithoutOwnModel({ ...base, overrides: o, emailEnabled: true, emailAnalysisModel: '__openrouter__' })).toEqual(['task-extraction'])
+  })
+})
+
+describe('agentOverrideCountsForRam', () => {
+  it('zählt die Agent-Vorgabe nur bei Ollama als Laufzeit (agy R04)', () => {
+    expect(agentOverrideCountsForRam('ollama')).toBe(true)
+    expect(agentOverrideCountsForRam(undefined)).toBe(true)
+    expect(agentOverrideCountsForRam('lm-studio')).toBe(false)
+    expect(agentOverrideCountsForRam('lmstudio')).toBe(false)
   })
 })
