@@ -297,7 +297,7 @@ export function appendFindingsSection(
       }
       lines.push('')
     }
-    lines.push(`*Geprüft gegen ${index.indexSize} Markdown-Dateien · ${index.brainCount} Brain-Tage.*`)
+    lines.push(`*Geprüft gegen ${index.indexSize} Markdown-Dateien · ${index.brainCount} Gehirn-Tage.*`)
   } else {
     lines.push('## Data quality notes')
     lines.push('')

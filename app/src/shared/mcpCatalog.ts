@@ -48,7 +48,7 @@ export const MCP_CATALOG: readonly McpCatalogEntry[] = [
   {
     id: 'plaud',
     name: 'Plaud',
-    summary: { de: 'Aufnahmen, Abschriften und Zusammenfassungen Ihres Plaud-Diktiergeräts.', en: 'Recordings, transcripts and summaries from your Plaud recorder.' },
+    summary: { de: 'Aufnahmen, Abschriften und Zusammenfassungen deines Plaud-Diktiergeräts.', en: 'Recordings, transcripts and summaries from your Plaud recorder.' },
     color: '#2b2b2b',
     kind: 'oauth',
     url: 'https://mcp.plaud.ai/mcp',
@@ -64,7 +64,7 @@ export const MCP_CATALOG: readonly McpCatalogEntry[] = [
   {
     id: 'notion',
     name: 'Notion',
-    summary: { de: 'Seiten und Datenbanken aus Ihrem Notion-Arbeitsbereich suchen und lesen.', en: 'Search and read pages and databases in your Notion workspace.' },
+    summary: { de: 'Seiten und Datenbanken aus deinem Notion-Arbeitsbereich suchen und lesen.', en: 'Search and read pages and databases in your Notion workspace.' },
     color: '#37352f',
     kind: 'oauth',
     url: 'https://mcp.notion.com/mcp',
@@ -75,7 +75,7 @@ export const MCP_CATALOG: readonly McpCatalogEntry[] = [
     // Gemessen 15.11.2026: 77 Werkzeuge; diese drei lesen laut Notion nur und brauchen zusammen ~4 100 Token.
     suggestedTools: ['notion-search', 'notion-fetch', 'notion-list-recent-pages'],
     personalData: true,
-    dataNote: { de: 'Der Agent sieht, was Ihr Notion-Konto sehen darf — oft auch Personendaten.', en: 'The agent sees what your Notion account can see.' },
+    dataNote: { de: 'Der Agent sieht, was dein Notion-Konto sehen darf — oft auch Personendaten.', en: 'The agent sees what your Notion account can see.' },
     match: { hosts: ['mcp.notion.com'], packages: ['@notionhq/notion-mcp-server'] }
   },
   {
@@ -91,7 +91,7 @@ export const MCP_CATALOG: readonly McpCatalogEntry[] = [
     },
     suggestedTools: [],
     personalData: true,
-    dataNote: { de: 'Der Agent sieht, was Ihr Linear-Konto sehen darf — oft auch Personendaten.', en: 'The agent sees what your Linear account can see.' },
+    dataNote: { de: 'Der Agent sieht, was dein Linear-Konto sehen darf — oft auch Personendaten.', en: 'The agent sees what your Linear account can see.' },
     match: { hosts: ['mcp.linear.app'], packages: [] }
   },
   {
@@ -107,7 +107,7 @@ export const MCP_CATALOG: readonly McpCatalogEntry[] = [
     },
     suggestedTools: [],
     personalData: true,
-    dataNote: { de: 'Der Agent sieht, was Ihr Atlassian-Konto sehen darf — oft auch Personendaten.', en: 'The agent sees what your Atlassian account can see.' },
+    dataNote: { de: 'Der Agent sieht, was dein Atlassian-Konto sehen darf — oft auch Personendaten.', en: 'The agent sees what your Atlassian account can see.' },
     match: { hosts: ['mcp.atlassian.com'], packages: [] }
   },
   {
@@ -116,7 +116,7 @@ export const MCP_CATALOG: readonly McpCatalogEntry[] = [
     // Gemessen am 28.11.2026 gegen n8n 2.49.8 (Docker): Streamable HTTP unter /mcp-server/http,
     // Zugriffsschlüssel als Bearer. Mit diesen vier Werkzeugen riet das Modell nicht mehr
     // (get_workflow_details vor execute_workflow verlangt n8ns eigene Beschreibung).
-    summary: { de: 'Abläufe in Ihrem eigenen n8n suchen, starten und das Ergebnis abholen — vor jedem Start fragt MindGraph nach.', en: 'Search and start workflows in your own n8n and fetch the result — MindGraph asks before every start.' },
+    summary: { de: 'Abläufe in deinem eigenen n8n suchen, starten und das Ergebnis abholen — vor jedem Start fragt MindGraph nach.', en: 'Search and start workflows in your own n8n and fetch the result — MindGraph asks before every start.' },
     color: '#b8455e',
     kind: 'template',
     pathSuffix: '/mcp-server/http',
@@ -127,7 +127,7 @@ export const MCP_CATALOG: readonly McpCatalogEntry[] = [
     },
     suggestedTools: ['search_workflows', 'get_workflow_details', 'execute_workflow', 'get_workflow_execution'],
     personalData: true,
-    dataNote: { de: 'Abläufe und ihre Ergebnisse können Personendaten enthalten. Die Daten liegen dort, wo Ihr n8n läuft.', en: 'Workflows and their results can contain personal data. The data stays where your n8n runs.' },
+    dataNote: { de: 'Abläufe und ihre Ergebnisse können Personendaten enthalten. Die Daten liegen dort, wo dein n8n läuft.', en: 'Workflows and their results can contain personal data. The data stays where your n8n runs.' },
     match: { hosts: [], packages: [] }
   },
   {

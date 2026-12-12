@@ -402,7 +402,7 @@ const Inner: React.FC = () => {
         </div>
       </div>
       {isEmpty || !digest ? (
-        <div className="bc-empty"><BrainIcon size={28} /><p>Keine Brain-Tage in {monthName}.</p><span>Wechsle den Monat oder erzeuge eine Tageszusammenfassung.</span></div>
+        <div className="bc-empty"><BrainIcon size={28} /><p>Keine Gehirn-Tage in {monthName}.</p><span>Wechsle den Monat oder erzeuge eine Tageszusammenfassung.</span></div>
       ) : view === 'timeline' ? (
         <ReactFlow
           nodes={rfNodes} edges={rfEdges} onNodesChange={onNodesChange} onEdgesChange={onEdgesChange}
@@ -446,7 +446,7 @@ const Inner: React.FC = () => {
         <div className="bc-digest-wrap">
           <div className="bc-digest">
             <p className="bc-lead">
-              An <b>{digest.dayCount} {digest.dayCount === 1 ? 'Tag' : 'Tagen'}</b> hat dein Brain mitgedacht — über die Tage zusammen rund <b>{digest.totalTouched} Notizen</b> berührt{digest.totalCreated > 0 ? <>, <b>{digest.totalCreated} neue</b> angelegt</> : null}.
+              An <b>{digest.dayCount} {digest.dayCount === 1 ? 'Tag' : 'Tagen'}</b> hat dein Gehirn mitgedacht — über die Tage zusammen rund <b>{digest.totalTouched} Notizen</b> berührt{digest.totalCreated > 0 ? <>, <b>{digest.totalCreated} neue</b> angelegt</> : null}.
             </p>
             {digest.densest && (
               <p>Am <button className="bc-link" onClick={() => openNote(digest.densest.noteId)}>{digest.densest.label}</button> war am meisten los: <b>{digest.densest.links} Notizen</b>{digest.densest.themes.filter(t => !GENERIC_THEMES.has(t.toLowerCase())).length > 0 ? <> — vor allem rund um <b>{themeList(digest.densest.themes.filter(t => !GENERIC_THEMES.has(t.toLowerCase())).slice(0, 2))}</b></> : null}. Dein dichtester Tag.</p>

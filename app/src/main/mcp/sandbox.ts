@@ -123,7 +123,7 @@ export function buildMcpSandboxProfile(spec: McpSandboxSpec): string {
 }
 
 export function programInVaultMessage(vault: string): string {
-  return `Das Programm liegt im Vault ${vault}. Legen Sie es außerhalb jedes Vaults ab — sonst wäre der Vault für das Programm lesbar, bzw. das Programm selbst gesperrt.`
+  return `Das Programm liegt im Vault ${vault}. Leg es außerhalb jedes Vaults ab — sonst wäre der Vault für das Programm lesbar, bzw. das Programm selbst gesperrt.`
 }
 
 /** Liegt das Programm (Ordner oder Skript) in einem der Vaults? Reine Pfadprüfung, nichts wird gestartet. */

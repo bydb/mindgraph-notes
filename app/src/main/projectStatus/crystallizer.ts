@@ -853,7 +853,7 @@ export async function crystallizeProject(
   ) {
     return {
       success: false,
-      error: 'Keine Quellen gefunden — keine Brain-Tage, keine Projektdateien, keine themenverwandten Inbox- oder Email-Notizen. Prüfe deine Keywords.'
+      error: 'Keine Quellen gefunden — keine Gehirn-Tage, keine Projektdateien, keine themenverwandten Inbox- oder Email-Notizen. Prüfe deine Keywords.'
     }
   }
 

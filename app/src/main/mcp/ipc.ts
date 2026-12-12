@@ -157,7 +157,7 @@ export async function confirmMcpPersonalDataForRun(
     }
     return win ? dialog.showMessageBox(win, opts) : dialog.showMessageBox(opts)
   }
-  const refuse = (label: string) => ({ ok: false as const, error: `Lauf nicht gestartet: Daten aus „${label}“ sollen nicht an ${route.providerLabel} gehen. Wählen Sie ein lokales Modell oder starten Sie ohne diesen Dienst bzw. mit einem neuen Auftrag.` })
+  const refuse = (label: string) => ({ ok: false as const, error: `Lauf nicht gestartet: Daten aus „${label}“ sollen nicht an ${route.providerLabel} gehen. Wähle ein lokales Modell oder starte ohne diesen Dienst bzw. mit einem neuen Auftrag.` })
   // Business Central liefert Kunden- und Lieferantendaten mit Ansprechpartnern (Codex F39); frei
   // eingetragene Server gelten im Zweifel als Personendaten-Quelle (28.11.2026).
   const isPersonal = (c: McpServerConfig) => serverHasPersonalData(c)
@@ -214,7 +214,7 @@ export function mcpCallConfirmer(sender: Electron.WebContents): McpCallConfirm {
         'Aufruf mit:',
         req.argsText,
         '',
-        'MindGraph kann nicht prüfen, was dieser Aufruf im anderen System bewirkt. Die Angaben oben hat das Modell gewählt — stimmen sie nicht mit Ihrem Auftrag überein, lehnen Sie ab.'
+        'MindGraph kann nicht prüfen, was dieser Aufruf im anderen System bewirkt. Die Angaben oben hat das Modell gewählt — stimmen sie nicht mit deinem Auftrag überein, lehn ab.'
       ].join('\n')
     })
     return response === 1 && !req.signal.aborted && !sender.isDestroyed()
@@ -281,14 +281,14 @@ export function registerMcpIpc(deps: McpIpcDeps): void {
         spec.args.length ? `Argumente: ${spec.args.join(' ')}` : '',
         '',
         spec.fullAccess
-          ? 'OHNE SANDBOX: Dieses Programm kann alles, was Sie auf diesem Rechner können, auch Dateien lesen und ins Netz senden.'
+          ? 'OHNE SANDBOX: Dieses Programm kann alles, was du auf diesem Rechner kannst, auch Dateien lesen und ins Netz senden.'
           : [
               `Lesbar: ${readable.join(', ')}${spec.vaultRead ? ', der jeweils geöffnete Vault (ohne .mindgraph)' : ''}`,
               'Schreiben: nur in einen eigenen Arbeitsordner',
               `Netz: ${spec.network ? 'erlaubt' : 'gesperrt'}`
             ].join('\n'),
         '',
-        `Sie vertrauen diesem Programm und allem in seinem Ordner ${spec.programDir}.`,
+        `Du vertraust diesem Programm und allem in seinem Ordner ${spec.programDir}.`,
         hasLock
           ? 'Ändert sich Programm, Skript oder die Sperrdatei der Abhängigkeiten, startet es erst nach erneuter Freigabe.'
           : 'Es gibt keine Sperrdatei der Abhängigkeiten — Änderungen daran werden nicht bemerkt. Ändert sich Programm oder Skript, startet es erst nach erneuter Freigabe.',
@@ -353,8 +353,8 @@ export function registerMcpIpc(deps: McpIpcDeps): void {
         const yes = await confirm(event, {
           type: 'warning', buttons: ['Abbrechen', 'Erlauben'], defaultId: 0, cancelId: 0,
           title: 'Adresse im eigenen Netz erlauben?',
-          message: 'Der externe Server liegt in Ihrem lokalen Netz.',
-          detail: `Adresse: ${url.origin}\n\nNur erlauben, wenn Sie diesen Dienst selbst betreiben oder Ihre IT ihn bereitstellt.`
+          message: 'Der externe Server liegt in deinem lokalen Netz.',
+          detail: `Adresse: ${url.origin}\n\nNur erlauben, wenn du diesen Dienst selbst betreibst oder deine IT ihn bereitstellt.`
         })
         if (!yes) return fail('Adresse im eigenen Netz wurde nicht freigegeben.')
         approvedPrivateOrigin = url.origin
@@ -456,7 +456,7 @@ export function registerMcpIpc(deps: McpIpcDeps): void {
           '',
           entry.dataNote.de,
           'Was der Agent an diesen Dienst schickt (Suchbegriffe, Filter) und dessen Antworten gehen über diese Adresse.',
-          'MindGraph kann nicht prüfen, ob die Werkzeuge dieses Dienstes nur lesen. Sie geben jedes Werkzeug einzeln frei.',
+          'MindGraph kann nicht prüfen, ob die Werkzeuge dieses Dienstes nur lesen. Du gibst jedes Werkzeug einzeln frei.',
           '',
           'Nächster Schritt: „Anmelden“ — die Anmeldung öffnet sich im Browser.'
         ].join('\n')
@@ -670,7 +670,7 @@ export function registerMcpIpc(deps: McpIpcDeps): void {
           '',
           cfg.profile === 'business-central'
             ? 'Ob es nur liest, legt die Konfiguration in Business Central fest.'
-            : 'MindGraph kann nicht prüfen, ob dieses Werkzeug nur liest. Geben Sie es nur frei, wenn der Anbieter das zusagt.',
+            : 'MindGraph kann nicht prüfen, ob dieses Werkzeug nur liest. Gib es nur frei, wenn der Anbieter das zusagt.',
           'Ändert der Server Beschreibung oder Parameter, erlischt die Freigabe.',
           '',
           must
@@ -700,7 +700,7 @@ export function registerMcpIpc(deps: McpIpcDeps): void {
           type: 'question', buttons: ['Abbrechen', 'Bestätigen'], defaultId: 0, cancelId: 0,
           title: 'Nur Leserechte bestätigen',
           message: `Hat die Konfiguration „${cfg.http?.headers.ConfigurationName ?? ''}“ in Business Central nur Leserechte?`,
-          detail: 'In der MCP-Konfiguration (Seite 8350) darf bei allen API-Objekten nur „Allow Read“ angehakt sein, und „Unblock Edit Tools“ muss aus sein. MindGraph kann das nicht selbst prüfen — Ihre Bestätigung wird gespeichert und gilt, bis sich die Einstellungen des Servers ändern.'
+          detail: 'In der MCP-Konfiguration (Seite 8350) darf bei allen API-Objekten nur „Allow Read“ angehakt sein, und „Unblock Edit Tools“ muss aus sein. MindGraph kann das nicht selbst prüfen — Deine Bestätigung wird gespeichert und gilt, bis sich die Einstellungen des Servers ändern.'
         })
         if (!yes) return fail('Nicht bestätigt.')
       }

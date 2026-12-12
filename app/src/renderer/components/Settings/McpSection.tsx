@@ -165,7 +165,7 @@ function ServerCard({ server, blocker, en, vaultPath, onChanged, highlight }: {
             <span className="settings-hint">
               {server.http.microsoft.username
                 ? (en ? `Signed in as ${server.http.microsoft.username}. A different account requires approving the tools again.` : `Angemeldet als ${server.http.microsoft.username}. Ein anderes Konto verlangt, die Werkzeuge neu freizugeben.`)
-                : (en ? 'Not signed in. The sign-in opens in your browser; an administrator of your organisation may have to approve the app first.' : 'Nicht angemeldet. Die Anmeldung öffnet sich im Browser; ggf. muss eine Administratorin oder ein Administrator Ihrer Organisation die App zuerst freigeben.')}
+                : (en ? 'Not signed in. The sign-in opens in your browser; an administrator of your organisation may have to approve the app first.' : 'Nicht angemeldet. Die Anmeldung öffnet sich im Browser; ggf. muss eine Administratorin oder ein Administrator deiner Organisation die App zuerst freigeben.')}
             </span>
           </div>
           {server.http.microsoft.username
@@ -198,7 +198,7 @@ function ServerCard({ server, blocker, en, vaultPath, onChanged, highlight }: {
             <span className="settings-hint">
               {en
                 ? 'Whether the tools only read is decided by the MCP configuration in Business Central (only “Allow Read”, “Unblock Edit Tools” off) — MindGraph cannot check this. Runs need your confirmation.'
-                : 'Ob die Werkzeuge nur lesen, legt die MCP-Konfiguration in Business Central fest (nur „Allow Read“, „Unblock Edit Tools“ aus) — MindGraph kann das nicht prüfen. Läufe brauchen Ihre Bestätigung.'}
+                : 'Ob die Werkzeuge nur lesen, legt die MCP-Konfiguration in Business Central fest (nur „Allow Read“, „Unblock Edit Tools“ aus) — MindGraph kann das nicht prüfen. Läufe brauchen deine Bestätigung.'}
             </span>
           </div>
           <input type="checkbox" checked={server.readOnlyConfirmed} onChange={e => void confirmReadOnly(e.target.checked)} />
@@ -223,7 +223,7 @@ function ServerCard({ server, blocker, en, vaultPath, onChanged, highlight }: {
             <div className={over ? 'settings-guard-warning' : 'settings-hint'}>
               {en
                 ? `Approved for this service: ${tools.filter(t => t.approved).length} tools, ~${fmt(total)} tokens. A run may use at most ${fmt(MCP_MAX_TOOL_TOKENS_PER_RUN)} — for all services chosen in that run together.${over ? ' Too many — runs with this service will not start. Approve fewer tools.' : ' Every tool description takes up room the agent then lacks for reading.'}`
-                : `Bei diesem Dienst freigegeben: ${tools.filter(t => t.approved).length} Werkzeuge, ~${fmt(total)} Token. Ein Lauf darf höchstens ${fmt(MCP_MAX_TOOL_TOKENS_PER_RUN)} belegen — für alle darin gewählten Dienste zusammen.${over ? ' Zu viele — Läufe mit diesem Dienst starten so nicht. Geben Sie weniger frei.' : ' Jede Werkzeugbeschreibung belegt Platz, der dem Agenten dann zum Lesen fehlt.'}`}
+                : `Bei diesem Dienst freigegeben: ${tools.filter(t => t.approved).length} Werkzeuge, ~${fmt(total)} Token. Ein Lauf darf höchstens ${fmt(MCP_MAX_TOOL_TOKENS_PER_RUN)} belegen — für alle darin gewählten Dienste zusammen.${over ? ' Zu viele — Läufe mit diesem Dienst starten so nicht. Gib weniger frei.' : ' Jede Werkzeugbeschreibung belegt Platz, der dem Agenten dann zum Lesen fehlt.'}`}
             </div>
             <ul className="mcp-tools">
               {tools.length === 0 && <li className="settings-hint">{en ? 'The server offers no tools.' : 'Der Server bietet keine Werkzeuge an.'}</li>}
@@ -375,7 +375,7 @@ export function McpSection() {
           <p className="settings-guard-summary">
             {en
               ? 'The note agent may query approved tools of other services — for example your Plaud recordings or an ERP. You choose the services per run.'
-              : 'Der Notiz-Agent darf freigegebene Werkzeuge anderer Dienste abfragen — zum Beispiel Ihre Plaud-Aufnahmen oder ein ERP. Die Dienste wählen Sie pro Lauf.'}
+              : 'Der Notiz-Agent darf freigegebene Werkzeuge anderer Dienste abfragen — zum Beispiel deine Plaud-Aufnahmen oder ein ERP. Die Dienste wählst du pro Lauf.'}
           </p>
         </div>
         <span className={`settings-guard-pill ${sandbox.ok ? 'is-on' : 'is-off'}`}>
@@ -389,7 +389,7 @@ export function McpSection() {
       </div>
       <ol className="mcp-steps settings-hint">
         <li>{en ? 'Choose a service — MindGraph shows what will be connected.' : 'Dienst wählen — MindGraph zeigt, was verbunden wird.'}</li>
-        <li>{en ? 'Sign in in the browser — your password stays with the service.' : 'Im Browser anmelden — Ihr Passwort bleibt beim Dienst.'}</li>
+        <li>{en ? 'Sign in in the browser — your password stays with the service.' : 'Im Browser anmelden — Dein Passwort bleibt beim Dienst.'}</li>
         <li>{en ? 'Approve tools one by one — the agent only sees those.' : 'Werkzeuge einzeln freigeben — nur die sieht der Agent.'}</li>
       </ol>
       <div className="mcp-catalog">
@@ -418,7 +418,7 @@ export function McpSection() {
         <span className="settings-guard-fixed-title">{en ? 'Who guarantees what' : 'Wer garantiert was'}</span>
         <ul>
           <li>{en ? 'Whether a tool only reads is decided by the other system (e.g. its configuration). MindGraph cannot check it.' : 'Ob ein Werkzeug nur liest, legt das fremde System fest (z.B. seine Konfiguration). MindGraph kann das nicht prüfen.'}</li>
-          <li>{en ? 'The model only sees tools you approve here. If a tool’s description or parameters change, the approval lapses.' : 'Das Modell sieht nur Werkzeuge, die Sie hier freigeben. Ändert sich Beschreibung oder Parameter, erlischt die Freigabe.'}</li>
+          <li>{en ? 'The model only sees tools you approve here. If a tool’s description or parameters change, the approval lapses.' : 'Das Modell sieht nur Werkzeuge, die du hier freigibst. Ändert sich Beschreibung oder Parameter, erlischt die Freigabe.'}</li>
           <li>{en ? 'A run with external tools has no shell, web research, computer control or image generation — also in follow-up instructions.' : 'Ein Lauf mit externen Werkzeugen hat keine Shell, keine Webrecherche, keine Rechner-Steuerung und keine Bilderzeugung — auch in Folgeaufträgen.'}</li>
           <li>{en ? 'Local programs run in a sandbox: no home folder, no .mindgraph data, writing only in their own folder, network off unless allowed.' : 'Lokale Programme laufen in einer Sandbox: kein Benutzerordner, keine .mindgraph-Daten, Schreiben nur im eigenen Ordner, Netz aus, sofern nicht erlaubt.'}</li>
         </ul>
@@ -463,7 +463,7 @@ export function McpSection() {
             <input type="checkbox" checked={stdio.fullAccess} onChange={e => setStdio({ ...stdio, fullAccess: e.target.checked })} />
             {en ? 'Without sandbox, with full rights (only if the sandbox does not work)' : 'Ohne Sandbox, mit vollen Rechten (nur, wenn die Sandbox nicht geht)'}
           </label>
-          {stdio.fullAccess && <div className="settings-guard-warning">{en ? 'This program can then do everything you can do on this computer, including reading files and sending them over the network.' : 'Dieses Programm kann dann alles, was Sie auf diesem Rechner können, auch Dateien lesen und ins Netz senden.'}</div>}
+          {stdio.fullAccess && <div className="settings-guard-warning">{en ? 'This program can then do everything you can do on this computer, including reading files and sending them over the network.' : 'Dieses Programm kann dann alles, was du auf diesem Rechner kannst, auch Dateien lesen und ins Netz senden.'}</div>}
           <div className="mcp-add">
             <button type="button" className="settings-btn-primary" onClick={saveStdio} disabled={saving || !stdio.command.trim()}>{en ? 'Check and approve …' : 'Prüfen und freigeben …'}</button>
             <button type="button" className="settings-btn-secondary" onClick={() => setMode(null)}>{en ? 'Cancel' : 'Abbrechen'}</button>

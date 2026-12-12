@@ -306,7 +306,7 @@ async function findFreshPath(vaultPath: string, folderPath: string, date: string
       return candidate
     }
   }
-  throw new Error('Zu viele bestehende Brain-Notizen für diesen Tag')
+  throw new Error('Zu viele bestehende Gehirn-Notizen für diesen Tag')
 }
 
 export async function consolidateDay(
@@ -319,7 +319,7 @@ export async function consolidateDay(
   if (isCloudModel(input.model)) {
     return {
       success: false,
-      error: `Brain läuft nur lokal — das Cloud-Modell „${input.model}" ist hier nicht erlaubt (Tagesinhalte dürfen den Rechner nicht verlassen). Bitte ein lokales Modell wählen.`
+      error: `Das Gehirn läuft nur lokal — das Cloud-Modell „${input.model}" ist hier nicht erlaubt (Tagesinhalte dürfen den Rechner nicht verlassen). Bitte ein lokales Modell wählen.`
     }
   }
 

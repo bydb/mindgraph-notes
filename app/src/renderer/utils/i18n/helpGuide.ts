@@ -15,7 +15,7 @@ export const de = {
   'help.t.start.label': 'MindGraph Notes',
   'help.t.start.1': 'Markdown-Notizen in einem Ordner (Vault) – deine Dateien bleiben deine Dateien.',
   'help.t.start.2': 'Wikilinks mit [[ verbinden Notizen; Backlinks und Graph zeigen die Zusammenhänge.',
-  'help.t.start.3': 'Ansichten: Editor, Split, Brain, Dashboard, Workflow – oben in der Titelleiste.',
+  'help.t.start.3': 'Ansichten: Editor, Split, Gehirn, Dashboard, Workflow – oben in der Titelleiste.',
   'help.t.start.4': 'Lokal-first: KI läuft standardmäßig auf deinem Rechner, Cloud nur als bewusstes Opt-in.',
 
   // Schreiben
@@ -59,7 +59,7 @@ export const de = {
   'help.t.brain.1': 'Lokales Tagesgedächtnis: verdichtet berührte Notizen, erledigte Aufgaben und Mails zu einer Tagesnotiz.',
   'help.t.brain.2': 'Vier Abschnitte: Heute im Fokus, Was ich gemacht habe, Offene Fäden, Beobachtung.',
   'help.t.brain.3': 'Spricht ausschließlich mit Ollama auf localhost – keine Cloud, keine Telemetrie.',
-  'help.t.brain.4': 'Ansicht „Brain" in der Titelleiste: Rückblick, Zeitstrahl oder ganzer Graph. Bestehende Tagesnotizen werden nie überschrieben.',
+  'help.t.brain.4': 'Ansicht „Gehirn" in der Titelleiste: Rückblick, Zeitstrahl oder ganzer Graph. Bestehende Tagesnotizen werden nie überschrieben.',
   'help.t.brain.action': 'Gehirn einrichten',
   'help.t.chat.label': 'Notes-Chat & Smart Connections',
   'help.t.chat.1': 'Notes-Chat: Fragen an deine Notizen, Kontext wahlweise aktuelle Notiz, Ordner oder Vault.',

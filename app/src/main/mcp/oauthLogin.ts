@@ -92,7 +92,7 @@ export async function discoverOAuth(mcpUrl: string, fetchFn: McpFetch): Promise<
     if (servers.length === 0) break
     // Nur ein Anmeldeserver auf demselben Origin wird angenommen (E26′).
     const same = servers.find(s => { try { return new URL(s).origin === origin } catch { return false } })
-    if (!same) throw new McpOAuthError('other-origin', `Dieser Dienst meldet über eine andere Adresse an (${servers[0]}). Das unterstützt MindGraph nicht: Anmeldedaten gehen nur an die Adresse des Servers, die Sie bestätigt haben.`)
+    if (!same) throw new McpOAuthError('other-origin', `Dieser Dienst meldet über eine andere Adresse an (${servers[0]}). Das unterstützt MindGraph nicht: Anmeldedaten gehen nur an die Adresse des Servers, die du bestätigt hast.`)
     issuer = same
     break
   }
@@ -100,7 +100,7 @@ export async function discoverOAuth(mcpUrl: string, fetchFn: McpFetch): Promise<
     const meta = await get(u).catch(e => { if (e instanceof McpOAuthError && e.code === 'other-origin') throw e; return null })
     if (meta) return { endpoints: endpointsFromMetadata(mcpUrl, meta), scopes }
   }
-  throw new McpOAuthError('unsupported', 'Dieser Server bietet keine Anmeldung nach dem MCP-Standard an. Falls er einen Schlüssel braucht, tragen Sie ihn als geheime Kopfzeile ein.')
+  throw new McpOAuthError('unsupported', 'Dieser Server bietet keine Anmeldung nach dem MCP-Standard an. Falls er einen Schlüssel braucht, trag ihn als geheime Kopfzeile ein.')
 }
 
 export function createMcpOAuthLogin(deps: McpOAuthDeps) {
@@ -161,7 +161,7 @@ export function createMcpOAuthLogin(deps: McpOAuthDeps) {
         try {
           const c = parseCallback(req.url || '', expectedState())
           res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
-          res.end(page('Anmeldung abgeschlossen', 'Sie können dieses Fenster schließen und zu MindGraph Notes zurückkehren.'))
+          res.end(page('Anmeldung abgeschlossen', 'Du kannst dieses Fenster schließen und zu MindGraph Notes zurückkehren.'))
           settle?.ok(c)
         } catch (e) {
           const err = e instanceof Error ? e : new Error(String(e))
@@ -171,7 +171,7 @@ export function createMcpOAuthLogin(deps: McpOAuthDeps) {
           if (e instanceof McpOAuthError && e.code === 'bad-url') { res.writeHead(404); res.end(); return }
           if (e instanceof McpOAuthError && e.code === 'state') { res.writeHead(400); res.end(); return }
           res.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8' })
-          res.end(page('Anmeldung nicht abgeschlossen', 'Bitte kehren Sie zu MindGraph Notes zurück. Dort steht, was fehlt.'))
+          res.end(page('Anmeldung nicht abgeschlossen', 'Bitte kehr zu MindGraph Notes zurück. Dort steht, was fehlt.'))
           settle?.fail(err)
         }
       })

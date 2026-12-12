@@ -57,7 +57,7 @@ export async function stdioStartBlocker(cfg: McpServerConfig): Promise<string | 
   }
   if (!cfg.stdio.fullAccess) {
     const avail = mcpSandboxAvailability()
-    if (!avail.ok) return `${avail.reason.replace('der Shell', 'für externe Programme')} Ohne Sandbox startet ein lokales Programm nur, wenn Sie für diesen Server ausdrücklich volle Rechte gewählt haben.`
+    if (!avail.ok) return `${avail.reason.replace('der Shell', 'für externe Programme')} Ohne Sandbox startet ein lokales Programm nur, wenn du für diesen Server ausdrücklich volle Rechte gewählt hast.`
   }
   return null
 }

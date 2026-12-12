@@ -170,7 +170,7 @@ export async function prepareMcpForRun(opts: {
       throw new Error(`Keines der freigegebenen Werkzeuge ist verfügbar.${state.skipped.length ? ` ${state.skipped.join('; ')}` : ''}`)
     }
     if (state.tools.size > MCP_MAX_TOOLS_PER_RUN) {
-      throw new Error(`Zu viele externe Werkzeuge für einen Lauf (${state.tools.size}, höchstens ${MCP_MAX_TOOLS_PER_RUN}). Wählen Sie weniger Server oder geben Sie weniger Werkzeuge frei.`)
+      throw new Error(`Zu viele externe Werkzeuge für einen Lauf (${state.tools.size}, höchstens ${MCP_MAX_TOOLS_PER_RUN}). Wähle weniger Server oder gib weniger Werkzeuge frei.`)
     }
     // Platz VOR dem Start prüfen (GUI-Test 15.11.2026): 14 Notion-Werkzeuge belegten ~21 000 Token,
     // der Lauf scheiterte mit 32 768 Token Kontext vor dem ersten Schritt an „Kontext voll“.
@@ -185,7 +185,7 @@ export async function prepareMcpForRun(opts: {
     const totalTokens = toolCosts.reduce((a, c) => a + c.tokens, 0)
     if (totalTokens > MCP_MAX_TOOL_TOKENS_PER_RUN) {
       const biggest = [...toolCosts].sort((a, b) => b.tokens - a.tokens).slice(0, 3).map(c => `${c.label} (~${c.tokens.toLocaleString('de-DE')})`).join(', ')
-      throw new Error(`Die freigegebenen externen Werkzeuge aller gewählten Dienste belegen zusammen ~${totalTokens.toLocaleString('de-DE')} Token — mehr als ${MCP_MAX_TOOL_TOKENS_PER_RUN.toLocaleString('de-DE')}, sonst bleibt dem Agenten kein Platz zum Lesen. Größte: ${biggest}. Geben Sie in den Einstellungen weniger Werkzeuge frei (die Liste zeigt die Größe je Werkzeug).`)
+      throw new Error(`Die freigegebenen externen Werkzeuge aller gewählten Dienste belegen zusammen ~${totalTokens.toLocaleString('de-DE')} Token — mehr als ${MCP_MAX_TOOL_TOKENS_PER_RUN.toLocaleString('de-DE')}, sonst bleibt dem Agenten kein Platz zum Lesen. Größte: ${biggest}. Gib in den Einstellungen weniger Werkzeuge frei (die Liste zeigt die Größe je Werkzeug).`)
     }
     assertNotRevoked()
     if (collectable) state.helperTools.set(MCP_COLLECT_TOOL, collectTool)

@@ -738,8 +738,8 @@ ipcMain.handle('webhook-target-add', async (event, input: WebhookTargetInput) =>
     if (await originNeedsPrivateApproval(n.url.toString())) {
       const yes = await confirmDialog(event, {
         type: 'warning', buttons: ['Abbrechen', 'Erlauben'], defaultId: 0, cancelId: 0,
-        title: 'Adresse im eigenen Netz erlauben?', message: 'Das Webhook-Ziel liegt in Ihrem lokalen Netz.',
-        detail: `Adresse: ${n.url.origin}\n\nNur erlauben, wenn Sie diesen Dienst selbst betreiben oder Ihre IT ihn bereitstellt.`
+        title: 'Adresse im eigenen Netz erlauben?', message: 'Das Webhook-Ziel liegt in deinem lokalen Netz.',
+        detail: `Adresse: ${n.url.origin}\n\nNur erlauben, wenn du diesen Dienst selbst betreibst oder deine IT ihn bereitstellt.`
       })
       if (!yes) return { success: false, error: 'Adresse im eigenen Netz wurde nicht freigegeben.' }
       approvedPrivateOrigin = n.url.origin

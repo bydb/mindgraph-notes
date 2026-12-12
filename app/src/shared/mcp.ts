@@ -692,7 +692,7 @@ export function foreignDataConflict(opts: { hasForeign: boolean; shell?: boolean
   if (!opts.hasForeign) return null
   const blocked = [opts.shell && 'Shell-Zugriff', opts.web && 'Webrecherche', opts.computer && 'Rechner-Steuerung'].filter(Boolean)
   if (blocked.length === 0) return null
-  return `${blocked.join(', ')} ${blocked.length === 1 ? 'ist' : 'sind'} in einem Lauf mit Daten aus externen Werkzeugen gesperrt — auch in Folgeaufträgen. Starten Sie dafür einen neuen Auftrag.`
+  return `${blocked.join(', ')} ${blocked.length === 1 ? 'ist' : 'sind'} in einem Lauf mit Daten aus externen Werkzeugen gesperrt — auch in Folgeaufträgen. Starte dafür einen neuen Auftrag.`
 }
 
 // ── Laufstart (E5, E9′, E17′) ──────────────────────────────────────────────────────────────
@@ -727,7 +727,7 @@ export function mcpRunGate(input: {
   if (chain.size > 0) {
     const extra = serverIds.filter(id => !chain.has(id))
     if (extra.length) {
-      return { ok: false, error: `Ein Folgeauftrag darf nur dieselben externen Server nutzen wie der Auftrag davor (neu wäre: ${extra.join(', ')}). Starten Sie dafür einen neuen Auftrag.` }
+      return { ok: false, error: `Ein Folgeauftrag darf nur dieselben externen Server nutzen wie der Auftrag davor (neu wäre: ${extra.join(', ')}). Starte dafür einen neuen Auftrag.` }
     }
   }
   const hasForeign = serverIds.length > 0 || !!input.inherited

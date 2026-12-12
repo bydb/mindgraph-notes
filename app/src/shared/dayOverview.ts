@@ -118,7 +118,7 @@ export function formatDayOverview(data: DayOverviewData, maxChars = DAY_OVERVIEW
   out.push('')
 
   out.push('BRAIN-TAGESNOTIZ (vom Modell erzeugte Zusammenfassung, kein Messwert)')
-  if (data.brainNotes === null) out.push('- nicht geprüft (Brain-Ordner nicht lesbar)')
+  if (data.brainNotes === null) out.push('- nicht geprüft (Gehirn-Ordner nicht lesbar)')
   else if (data.brainNotes.length === 0) out.push('- für diesen Tag wurde keine gefunden')
   else for (const p of data.brainNotes) out.push(`- vorhanden: ${clip(p)} (mit note_read lesbar)`)
   out.push('')

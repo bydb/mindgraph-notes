@@ -64,7 +64,7 @@ export function endpointsFromMetadata(mcpUrl: string, meta: Record<string, unkno
   const reg = parseHttps(meta.registration_endpoint, 'Die Registrierung')
   const other = [issuer, auth, token, reg].find(u => u.origin !== origin)
   if (other) {
-    throw new McpOAuthError('other-origin', `Dieser Dienst meldet über eine andere Adresse an (${other.origin} statt ${origin}). Das unterstützt MindGraph nicht: Anmeldedaten gehen nur an die Adresse des Servers, die Sie bestätigt haben.`)
+    throw new McpOAuthError('other-origin', `Dieser Dienst meldet über eine andere Adresse an (${other.origin} statt ${origin}). Das unterstützt MindGraph nicht: Anmeldedaten gehen nur an die Adresse des Servers, die du bestätigt hast.`)
   }
   const methods = meta.code_challenge_methods_supported
   if (!Array.isArray(methods) || !methods.includes('S256')) {
@@ -72,7 +72,7 @@ export function endpointsFromMetadata(mcpUrl: string, meta: Record<string, unkno
   }
   const authMethods = meta.token_endpoint_auth_methods_supported
   if (Array.isArray(authMethods) && !authMethods.includes('none')) {
-    throw new McpOAuthError('unsupported', 'Dieser Dienst verlangt ein Client-Geheimnis — für ein Programm auf Ihrem Rechner ist das nicht vorgesehen.')
+    throw new McpOAuthError('unsupported', 'Dieser Dienst verlangt ein Client-Geheimnis — für ein Programm auf deinem Rechner ist das nicht vorgesehen.')
   }
   return {
     issuer: meta.issuer as string,

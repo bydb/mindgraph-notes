@@ -157,8 +157,8 @@ export function createMcpMicrosoftLogin(deps: McpMicrosoftDeps) {
         result = await Promise.race([client.acquireTokenInteractive({
           scopes: BC_SCOPES,
           prompt: 'select_account',
-          successTemplate: page('Anmeldung abgeschlossen', 'Sie können dieses Fenster schließen und zu MindGraph Notes zurückkehren.'),
-          errorTemplate: page('Anmeldung nicht abgeschlossen', 'Bitte kehren Sie zu MindGraph Notes zurück. Dort steht, was fehlt.'),
+          successTemplate: page('Anmeldung abgeschlossen', 'Du kannst dieses Fenster schließen und zu MindGraph Notes zurückkehren.'),
+          errorTemplate: page('Anmeldung nicht abgeschlossen', 'Bitte kehr zu MindGraph Notes zurück. Dort steht, was fehlt.'),
           openBrowser: async (url: string) => { assertLoginUrl(url, clientId, tenant); await deps.openExternal(url) }
         }), aborted])
       } catch (e) {

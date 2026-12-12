@@ -144,7 +144,7 @@ export const ProjectStatusWidget: React.FC<ProjectStatusWidgetProps> = () => {
       setToast({
         kind: 'success',
         text: lang === 'de'
-          ? `Wochenstand für „${project.folderName}" erstellt (${result.brainEntriesUsed} Brain-Tag${result.brainEntriesUsed === 1 ? '' : 'e'}, ${result.inboxNotesUsed} Inbox-Notiz${result.inboxNotesUsed === 1 ? '' : 'en'})${findingsHint}.`
+          ? `Wochenstand für „${project.folderName}" erstellt (${result.brainEntriesUsed} Gehirn-Tag${result.brainEntriesUsed === 1 ? '' : 'e'}, ${result.inboxNotesUsed} Inbox-Notiz${result.inboxNotesUsed === 1 ? '' : 'en'})${findingsHint}.`
           : `Status created for "${project.folderName}" (${result.brainEntriesUsed} brain day(s), ${result.inboxNotesUsed} inbox note(s))${findingsHint}.`,
         href: result.notePath,
         projectKey: project.folderRel

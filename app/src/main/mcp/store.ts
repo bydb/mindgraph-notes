@@ -60,7 +60,7 @@ async function realExisting(p: string, what: string, kind: 'file' | 'dir' | 'any
 function assertNotTooBroad(dir: string, what: string): void {
   const home = homedir()
   if (dir === '/' || dir === home || dir === path.dirname(home) || dir === '/Users' || dir === '/Volumes') {
-    throw new Error(`${what}: ${dir} ist zu weit gefasst — wählen Sie einen eigenen Ordner.`)
+    throw new Error(`${what}: ${dir} ist zu weit gefasst — wähle einen eigenen Ordner.`)
   }
 }
 
@@ -97,7 +97,7 @@ export async function normalizeStdioInput(input: StdioInput): Promise<{ spec: Mc
   const command = await realExisting(input.command, 'Programm', 'file')
   const base = path.basename(command).toLowerCase()
   if (FORBIDDEN_COMMANDS.has(base) || FORBIDDEN_COMMANDS.has(path.basename(input.command).toLowerCase())) {
-    throw new Error(`${path.basename(input.command)} lädt zur Laufzeit Code nach oder führt beliebige Befehle aus und ist deshalb nicht erlaubt. Tragen Sie das Programm selbst ein (z.B. den Pfad zu node und zum Skript).`)
+    throw new Error(`${path.basename(input.command)} lädt zur Laufzeit Code nach oder führt beliebige Befehle aus und ist deshalb nicht erlaubt. Trag das Programm selbst ein (z.B. den Pfad zu node und zum Skript).`)
   }
   try { await fs.access(command, fsConstants.X_OK) } catch { throw new Error(`Programm: ${command} ist nicht ausführbar.`) }
   const script = input.script ? await realExisting(input.script, 'Skript', 'file') : undefined

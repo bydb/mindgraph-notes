@@ -1370,7 +1370,7 @@ const App: React.FC = () => {
                   <line x1="12" y1="4" x2="12" y2="20"/>
                 </svg>
               </ViewModeButton>
-              <ViewModeButton mode="canvas" currentMode={viewMode} onClick={() => { setViewMode('canvas'); useUIStore.getState().setBrainLensActive(true) }} title="Brain" label="Brain">
+              <ViewModeButton mode="canvas" currentMode={viewMode} onClick={() => { setViewMode('canvas'); useUIStore.getState().setBrainLensActive(true) }} title={t('dashboard.brain.title')} label={t('dashboard.brain.title')}>
                 <BrainIcon size={14} />
               </ViewModeButton>
               {workFocus === 'agent' && agentTitlebarButton}
@@ -1784,9 +1784,9 @@ const App: React.FC = () => {
                       <button
                         className="brain-lens-enter"
                         onClick={() => useUIStore.getState().setBrainLensActive(true)}
-                        title="Brain"
+                        title={t('dashboard.brain.title')}
                       >
-                        <BrainIcon size={15} /> Brain
+                        <BrainIcon size={15} /> {t('dashboard.brain.title')}
                       </button>
                     </>
                   )}
