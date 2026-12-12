@@ -46,7 +46,7 @@ export function ActiveModelBadge({ moduleId, tabOverride, tabOverrideLabel }: Pr
     source === 'tab'
       ? `Tab-Override${tabOverrideLabel ? ` (${tabOverrideLabel})` : ''}`
       : source === 'module'
-      ? 'Modul-Override (Einstellungen → Integrationen)'
+      ? 'Modul-Vorgabe (Einstellungen → KI & Modelle)'
       : 'Globales Standardmodell'
 
   // Gemessene Geschwindigkeit dieses Modells, sofern es in dieser Sitzung schon
@@ -68,8 +68,8 @@ export function ActiveModelBadge({ moduleId, tabOverride, tabOverrideLabel }: Pr
   const tooltip = [
     `Modell: ${effectiveModel}`,
     `Quelle: ${sourceLabel}`,
-    mlx ? '🍎 Apple-Silicon-optimiert (MLX)' : null,
-    favorite ? '⭐ Entwickler-Favorit (Real-Use-Erfahrung)' : null,
+    mlx ? 'Apple-Silicon-optimiert (MLX)' : null,
+    favorite ? 'Entwickler-Favorit (Erfahrung aus dem Alltag)' : null,
     verdictDisplayReasons(verdict).length ? `Hinweise: ${verdictDisplayReasons(verdict).join(' · ')}` : null,
     speed.outputTps !== null
       ? `Gemessen: ${formatTps(speed.outputTps)} Tok/s${speed.promptTps !== null ? `, Prompt ${formatTps(speed.promptTps)} Tok/s` : ''} (Median aus ${speed.runs - speed.coldRuns} warmen Läufen)`
@@ -77,7 +77,7 @@ export function ActiveModelBadge({ moduleId, tabOverride, tabOverrideLabel }: Pr
     speed.hiddenThinkingRuns > 0
       ? 'Bei Reasoning-Läufen meldet Ollama die Denk-Token nicht mit — der Wert ist dann zu niedrig'
       : null,
-    'Klick öffnet Einstellungen → Integrationen'
+    'Klick öffnet Einstellungen → KI & Modelle'
   ]
     .filter(Boolean)
     .join('\n')

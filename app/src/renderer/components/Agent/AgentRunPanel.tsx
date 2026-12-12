@@ -8,6 +8,7 @@
 import { AgentRulesCheck } from './AgentRulesCheck'
 import { useUIStore } from '../../stores/uiStore'
 import { computerStepLabel } from '../../../shared/computerControl'
+import { agentStepLabel } from '../../../shared/agentStepLabels'
 import { useEffect, useRef, useState } from 'react'
 import { findPluginEditorClaim, isPluginResultFormat, needsExternalApp, type PluginEditorClaim } from '../../utils/resultFormats'
 import { useTranslation } from '../../utils/translations'
@@ -124,12 +125,14 @@ function ContextMeter({ context, running, turns, hitTurnLimit }: { context: Cont
     context.source === 'catalog' ? t('aiBar.agent.context.windowCatalog') : '',
     context.source === 'server' ? t('aiBar.agent.context.windowServer') : ''
   ].filter(Boolean).join(' · ')
-  const label = `${t('aiBar.agent.context.label')}: ${fmt(context.used)} / ${fmt(context.window)} Token (${percent} %)`
+  // Vorne der Anteil, die Token-Zahlen als Zusatz: die nackten Zahlen sagten Laien nichts (Bedientest 12/2026).
+  const label = `${t('aiBar.agent.context.label')}: ${percent} % ${t('aiBar.agent.context.usedWord')}`
+  const tokenNote = `${fmt(context.used)} ${t('aiBar.agent.context.turnsOf')} ${fmt(context.window)} Token`
   return (
     <div className={`ai-bar-agent-context ai-bar-agent-context-${g.level}`}>
       <div className="ai-bar-agent-context-head">
         <span>{label}</span>
-        {caveats && <span className="ai-bar-agent-context-caveat">{caveats}</span>}
+        <span className="ai-bar-agent-context-caveat">{[tokenNote, caveats].filter(Boolean).join(' · ')}</span>
       </div>
       <div
         className="ai-bar-agent-context-track"
@@ -247,10 +250,26 @@ export function AgentRunPanel({ run, onCancel, onAccept, onDiscard, onPreview, o
     }))
   }
 
+  // Im Agent-Tab steht das Ergebnis unter dem Auftragsformular und damit oft unter dem
+  // sichtbaren Bereich: sobald der Lauf fertig ist, die erste Ergebniskarte samt Knöpfen
+  // ins Bild holen. In der Macher-Leiste scrollt das Feld selbst — dort nichts tun.
+  const rootRef = useRef<HTMLDivElement>(null)
+  const inReview = run.phase === 'review'
+  // Nur beim Übergang vom laufenden zum fertigen Lauf, nicht bei jedem Zurückkehren in den Tab (agy F06).
+  const sawRunning = useRef(run.phase === 'running')
+  useEffect(() => {
+    if (run.phase === 'running') { sawRunning.current = true; return }
+    const root = rootRef.current
+    if (!inReview || !sawRunning.current || !root || !root.closest('.agent-view')) return
+    sawRunning.current = false
+    const target = root.querySelector('.ai-bar-agent-card') ?? root
+    target.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+  }, [inReview, run.phase])
+
   if (run.phase === 'idle') return null
 
   return (
-    <div className="ai-bar-agent">
+    <div className="ai-bar-agent" ref={rootRef}>
       {run.shellAccess && <div className="ai-bar-cloud-hint">{t('aiBar.shell.runHint')}</div>}
       {run.computerAccess && <div className="ai-bar-cloud-hint">{t('aiBar.computer.runHint')}</div>}
       {/* Provenienz: Modell + Datenweg des Laufs (analog zum Block-Diff-Kopf) */}
@@ -278,7 +297,7 @@ export function AgentRunPanel({ run, onCancel, onAccept, onDiscard, onPreview, o
       {run.steps.length > 0 && (
         <div className="ai-bar-agent-steps">
           {run.steps.map(s => (
-            <div key={s.seq} className="ai-bar-agent-step" style={s.skill === 'shell_execute' || s.skill.startsWith('mcp__') ? { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 240, overflowY: 'auto' } : undefined}>{s.seq}. {computerStepLabel(s.skill, en ? 'en' : 'de') ?? s.skill}{s.summary ? ` — ${s.summary}` : ''}</div>
+            <div key={s.seq} className="ai-bar-agent-step" style={s.skill === 'shell_execute' || s.skill.startsWith('mcp__') ? { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 240, overflowY: 'auto' } : undefined} title={s.skill}>{s.seq}. {computerStepLabel(s.skill, en ? 'en' : 'de') ?? agentStepLabel(s.skill, en ? 'en' : 'de') ?? s.skill}{s.summary ? ` — ${s.summary}` : ''}</div>
           ))}
         </div>
       )}

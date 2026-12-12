@@ -2,6 +2,8 @@
 // Ein Lauf OHNE gesetzten Regelordner bekommt denselben Auftrag und dieselben Werkzeuge
 // wie vor dem Bau des Regelwerks. Die Prüfsummen unten wurden am 09.12.2026 auf Commit
 // 5b22cbb3 erhoben, bevor loop.ts oder skills.ts für das Regelwerk angefasst wurden.
+// Neu erhoben am 12.12.2026 (Systemprompt und Verläufe): neue Regel „kein internes Wort wie
+// Staging in der Abschlussnachricht“ — eine Änderung ohne Bezug zum Regelwerk.
 // Wer Systemprompt oder Werkzeuge aus anderem Grund ändert, erhebt sie neu — aber nie in
 // derselben Änderung, die am Regelwerk baut.
 
@@ -56,7 +58,7 @@ describe('Lauf ohne Regelwerk-Ordner', () => {
     const system = messages.find(m => m.role === 'system')!.content
     expect(system.includes(vault)).toBe(false)
     const toolDefs = JSON.stringify(tools.map(t => ({ name: t.name, description: t.description, parameters: t.parameters })))
-    expect(sha(system)).toBe('96e3e7da7800f8d4cf6b7b6fb92bededaca0797411d88993e88fb4440f49fbed')
+    expect(sha(system)).toBe('9e298551989a156efdf987e82eabfd154b9c9e1c1fe8283f74f6ce69adc4cf36')
     expect(sha(toolDefs)).toBe('4969db62191f7555d189e871e761cd6fb2061a0bac7f45231b9348bc074322df')
   })
 
@@ -95,7 +97,7 @@ describe('Lauf ohne Regelwerk-Ordner', () => {
       const res = await runNoteAgentLoop({ run: agentRun, noteContent: '', agentMemory: '', chatOptions: { backend: 'ollama' } as never, onStep: vi.fn(), onContext: vi.fn() })
       const transcript = transcriptOf(1)
       expect(transcript.includes(vault)).toBe(false)
-      expect(sha(transcript)).toBe('45a8bfcfa8c897faf117ac5f52ee919a750d4110790dc56560eb1e2802b22958')
+      expect(sha(transcript)).toBe('f3aa0b8feebb375cc8b1bca006f88e05fb380e009e1ff48b057302f70cb8e493')
       expect(sha(defsOf(0))).toBe('c80e1d1cc139facd05f7632fb3ac9bf65e107976de083b5e5f0bc3965509d032')
       expect([...agentRun.sources].sort()).toEqual(['[[Vorgabe Verleih]]', '[[innen]]'])
       expect(sha(JSON.stringify({ text: res.text, hit: res.hitMaxIterations }))).toBe('ece604e27327a7330bd9e828d4ac153a2c36af19c098b6bb8df66dc782dc7982')
@@ -113,7 +115,7 @@ describe('Lauf ohne Regelwerk-Ordner', () => {
     await runNoteAgentLoop({ run: makeRun(), noteContent: '', agentMemory: '', chatOptions: { backend: 'ollama' } as never, onStep: vi.fn(), onContext: vi.fn() })
     expect(mockChat).toHaveBeenCalledTimes(20)
     expect(sha(defsOf(19))).toBe('c0d4373432107ebd65333eb373c222885543f0a63f1b41a30a870c370b7a6881')
-    expect(sha(transcriptOf(19))).toBe('2fcc832c12e808bdb585ca2ea5a62bd38b962183f5abfed69449b0390c1d7628')
+    expect(sha(transcriptOf(19))).toBe('240c9ded7dfd20e2ccfbc70d76effce2567fe4c86745b89848c74e601bb46335')
   })
 
   it('Fortsetzung: der Folgeauftrag sieht denselben Verlauf wie bisher', async () => {
@@ -127,7 +129,7 @@ describe('Lauf ohne Regelwerk-Ordner', () => {
         answer: 'Für Frau Kessler'
       }
     } as never)
-    expect(sha(transcriptOf(0))).toBe('0b6efb89a3472963cf2ae33849bb6dfe9eee0ccfd3e9b91272b7cfaafe7775a8')
+    expect(sha(transcriptOf(0))).toBe('4504bf6b1313aade6228b9fdf1e3b0ac9be7c621f3730c30541ec92106ae9174')
     expect(sha(defsOf(0))).toBe('4969db62191f7555d189e871e761cd6fb2061a0bac7f45231b9348bc074322df')
   })
 })

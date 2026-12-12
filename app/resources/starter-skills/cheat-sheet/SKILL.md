@@ -108,7 +108,7 @@ header.paper,.ai-provenance{display:none!important}
 .schritte{counter-reset:schritt}
 .schritte .kachel::before{counter-increment:schritt;content:counter(schritt);display:flex;width:1.8em;height:1.8em;border-radius:50%;background:var(--f);color:#fff;align-items:center;justify-content:center;font-weight:700;font-size:.9em;margin-bottom:.4em}
 .blatt pre{font:.875em/1.4 "Courier New",monospace;background:#fff;color:#1c2024;border:.3mm solid #d5d9de;border-radius:2mm;padding:.75em .9em;margin:.45em 0 0;white-space:pre-wrap;overflow:visible}
-.blatt pre+p{margin-top:.6em}
+.blatt pre+p,.karte .raster+*,.karte .zwei+*{margin-top:.6em}
 .blatt pre i{color:#7a828c;font-style:normal}
 .blatt ul{margin:0;padding-left:1.4em}
 .blatt li{margin-bottom:.27em}
@@ -213,7 +213,8 @@ in einer Karte Anleitung links, Beispiel rechts: `<div class="karte"><h2>Titel</
   einen Fehler?“). Karten ohne Handlung oder Prüfung streichen.
 - Häufige Fehler als Paar aus Anzeichen und Abhilfe, in einer Zeile: „command not found? Dann …“.
 - Alles, was sich mit einer Programmversion ändert, bekommt im Kartentitel den Stand der Quelle
-  („Stand November 2026“). Ohne Stand in der Quelle: Platzhalter `[Stand]`.
+  („Stand November 2026“). Ohne Stand in der Quelle entfällt der Zusatz; der Abschluss nennt die
+  Lücke. Platzhalter in eckigen Klammern stehen nur in der Fußzeile, nie im Fließtext.
 - Keine Personennamen von Teilnehmenden. Kein Logo einbauen — ist ein Hausdesign aktiv, setzt die
   App es von selbst in den Kopf.
 - Kein Fließtext über drei Zeilen, keine Fußnoten, keine Quellenliste im Blatt.

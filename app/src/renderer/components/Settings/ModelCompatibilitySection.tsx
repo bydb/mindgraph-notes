@@ -24,10 +24,10 @@ interface Props {
 }
 
 export const VERDICT_ICON: Record<Verdict, string> = {
-  green: '✅',
-  yellow: '⚠️',
-  red: '🔴',
-  untested: '❔'
+  green: '✓',
+  yellow: '!',
+  red: '✕',
+  untested: '?'
 }
 
 export const VERDICT_COLOR: Record<Verdict, string> = {
@@ -88,7 +88,7 @@ function ModuleRow({
     >
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flex: '1 1 240px', minWidth: 0 }}>
-          <span style={{ fontSize: '16px', lineHeight: 1 }}>{VERDICT_ICON[verdict.verdict]}</span>
+          <span style={{ fontSize: '14px', lineHeight: 1, fontWeight: 700, width: '14px', textAlign: 'center', color: VERDICT_COLOR[verdict.verdict] }}>{VERDICT_ICON[verdict.verdict]}</span>
           <span style={{ fontWeight: 500 }}>{moduleLabel}</span>
           <span style={{ fontSize: '12px', color: VERDICT_COLOR[verdict.verdict] }}>{verdictLabel}</span>
         </div>
@@ -306,7 +306,7 @@ export function ActiveModelStatusBadge({ model }: { model: string }) {
             color: 'var(--text-primary)'
           }}
         >
-          <strong style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}><AppleLogo size={13} /> {t('settings.integrations.ollama.mlxBadge')}</strong> — <AppleLogo size={12} /> {t('settings.integrations.ollama.mlxHint')}
+          <strong style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}><AppleLogo size={13} /> {t('settings.integrations.ollama.mlxBadge')}</strong> — {t('settings.integrations.ollama.mlxHint')}
         </div>
       )}
       {isHumanFavorite(model) && (
@@ -320,7 +320,7 @@ export function ActiveModelStatusBadge({ model }: { model: string }) {
             color: 'var(--text-primary)'
           }}
         >
-          <strong style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}><StarIcon size={13} /> {t('settings.integrations.ollama.humanFavoriteBadge')}</strong> — <StarIcon size={12} /> {t('settings.integrations.ollama.humanFavoriteHint')}
+          <strong style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}><StarIcon size={13} /> {t('settings.integrations.ollama.humanFavoriteBadge')}</strong> — {t('settings.integrations.ollama.humanFavoriteHint')}
         </div>
       )}
     <div

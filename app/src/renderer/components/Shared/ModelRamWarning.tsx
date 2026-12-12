@@ -31,7 +31,7 @@ export function ModelRamWarning({ model, compact }: { model: string; compact?: b
         lineHeight: 1.3
       }}
     >
-      ⚠️ {compact
+      {compact
         ? (en ? `~${fit.modelRamGb} GB > ${fit.totalRamGb} GB RAM` : `~${fit.modelRamGb} GB > ${fit.totalRamGb} GB RAM`)
         : text}
     </span>

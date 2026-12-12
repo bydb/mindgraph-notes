@@ -5,6 +5,7 @@
 import React, { useEffect, useState } from 'react'
 import { useUIStore } from '../../stores/uiStore'
 import { useNotesStore } from '../../stores/notesStore'
+import { useVaultSettingsStore } from '../../stores/vaultSettingsStore'
 import { setModuleEnabled, useIsModuleEnabled } from '../../utils/modules'
 import { getModelVerdict, verdictDisplayReasons } from '../../../shared/modelCompatibility'
 import { isCloudProviderReady, cloudProviderForSentinel, CLOUD_PROVIDER_META, type CloudProviderId } from '../../../shared/llmBackend'
@@ -49,6 +50,10 @@ export const EmailSettingsTab: React.FC<{ t: TabTFn; ollamaModels: Array<{ name:
   const setOllama = useUIStore(s => s.setOllama)
   const language = useUIStore(s => s.language)
   const vaultPath = useNotesStore(s => s.vaultPath)
+  // E-Mail hat zwei Schalter: das Modul (für alle Vaults) und den Vault selbst. Wer nur das Modul
+  // einrichtet, wunderte sich über „0 von 5 aktiv“ und ausbleibende Mails (Bedientest 12/2026).
+  const vaultEmailOn = useVaultSettingsStore(s => s.features.email)
+  const setVaultFeature = useVaultSettingsStore(s => s.setFeatureActive)
 
   const [passwords, setPasswords] = useState<Record<string, string>>({})
   const [testStatus, setTestStatus] = useState<Record<string, 'idle' | 'testing' | 'success' | 'failed'>>({})
@@ -97,6 +102,13 @@ export const EmailSettingsTab: React.FC<{ t: TabTFn; ollamaModels: Array<{ name:
         <ModuleOffCard icon={MAIL_ICON} name={t('settings.email.title')} onEnable={() => { void setModuleEnabled('email', true).catch(err => console.error('[settings] email:', err)) }} />
       ) : (
         <>
+          {vaultPath && email.accounts.length > 0 && !vaultEmailOn && (
+            <Card>
+              <Note tone="warn" action={t('settings.email.vaultOffAction')} onAction={() => { void setVaultFeature('email', true) }}>
+                {t('settings.email.vaultOff')}
+              </Note>
+            </Card>
+          )}
           <Card><Note tone="warn">{t('settings.email.warning')}</Note></Card>
 
           <SectionTitle title={t('settings.email.groupAccounts')} meta={t('settings.email.accountsMeta', { n: email.accounts.length })} />

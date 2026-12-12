@@ -7,6 +7,7 @@ import { connectLlamaCpp, isLocalSetupPending } from '../../utils/useLocalSetupA
 import { useUIStore } from '../../stores/uiStore'
 import { useTranslation } from '../../utils/translations'
 import { LLAMACPP_MODEL_ALIAS, type LlamaCppProbeResult } from '../../../shared/llamacppSetup'
+import { CLOUD_PROVIDER_META, cloudRoutesForFeature } from '../../../shared/llmBackend'
 import { Button, Card, Code, Details, Note, Row, SectionTitle, Toggle } from './SettingsUI'
 
 const GB = 1024 ** 3
@@ -20,6 +21,18 @@ export function LocalSetupCard({ onConnected }: { onConnected?: () => void }) {
   // während das Mitstarten weiterlief (agy F04).
   const usingServer = useUIStore(s => s.ollama.backend === 'lm-studio' && s.ollama.localServer === 'llamacpp')
   const autoStart = useUIStore(s => s.ollama.localServerAutoStart === true)
+  // Ein Cloud-Anbieter als Standardweg gewinnt gegen das lokale Standardmodell: dann stimmt
+  // „ist jetzt das Standardmodell für Chat und Agent“ nicht, und die Karte sagt es.
+  // Wirksam ist der Standardweg nur, wenn der Anbieter für Chat oder Auftrag wirklich freigegeben
+  // ist und „KI nur auf diesem Rechner“ aus ist — sonst warnte die Karte vor etwas, das nicht
+  // eintritt (agy F05).
+  const cloudDefault = useUIStore(s => {
+    const p = s.ollama.defaultCloudProvider
+    if (!p || !CLOUD_PROVIDER_META[p]) return null
+    const routes = [...cloudRoutesForFeature('notes-chat', s.ollama), ...cloudRoutesForFeature('note-agent', s.ollama)]
+    return routes.some(r => r.provider === p) ? p : null
+  })
+  const selectedModel = useUIStore(s => s.ollama.selectedModel)
   const [probe, setProbe] = useState<LlamaCppProbeResult | null>(null)
   const [busy, setBusy] = useState(false)
   // Gespeichert, nicht im Bauteil: das Warten überlebt geschlossene Einstellungen und einen Neustart.
@@ -79,6 +92,9 @@ export function LocalSetupCard({ onConnected }: { onConnected?: () => void }) {
   }
 
   const { facts, recommendation: rec } = probe
+  // „Als Standard verwenden“ bei einem fremden Server verbindet dessen Modell, nicht das empfohlene.
+  const recModel = 'model' in rec ? rec.model : undefined
+  const connectedModel = (usingIt ? recModel : (selectedModel || recModel)) ?? ''
   const chip = facts.platform === 'darwin'
     ? t(facts.arch === 'arm64' ? 'localSetup.chip.appleSilicon' : 'localSetup.chip.intelMac')
     : t(facts.platform === 'win32' ? 'localSetup.chip.windows' : 'localSetup.chip.linux')
@@ -109,7 +125,12 @@ export function LocalSetupCard({ onConnected }: { onConnected?: () => void }) {
                   {t('localSetup.llamacpp.waiting')}
                 </Note>
               )}
-              {(justConnected || usingIt) && <Note tone="ok">{t('localSetup.llamacpp.done', { model: rec.model })}</Note>}
+              {(justConnected || usingIt) && !cloudDefault && <Note tone="ok">{t('localSetup.llamacpp.done', { model: connectedModel })}</Note>}
+              {(justConnected || usingIt) && cloudDefault && (
+                <Note tone="warn" action={t('localSetup.cloudDefault.action')} onAction={() => setOllama({ defaultCloudProvider: null })}>
+                  {t('localSetup.cloudDefault', { model: connectedModel, provider: CLOUD_PROVIDER_META[cloudDefault].label })}
+                </Note>
+              )}
               {!usingIt && !justConnected && probe.server.reachable && (
                 probe.server.models.includes(LLAMACPP_MODEL_ALIAS)
                   ? <Note tone="muted">{t('localSetup.llamacpp.running')}</Note>

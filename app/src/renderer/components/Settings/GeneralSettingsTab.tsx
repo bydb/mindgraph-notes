@@ -213,6 +213,7 @@ export const GeneralSettingsTab: React.FC<{ t: TabTFn }> = ({ t }) => {
         </Row>
         <Row
           label={t('settings.general.updateCheck')}
+          anchor="general-update"
           hint={updateCheckByAdmin ? t('settings.general.updateCheckAdmin') : t('settings.general.updateCheckHint')}
           htmlFor="general-update-check"
         >

@@ -53,7 +53,7 @@ import { PolystrataSetupCard } from './PolystrataSetupCard'
 import { LocalSetupCard } from './LocalSetupCard'
 import { PolystrataMemoryCard } from './PolystrataMemoryCard'
 import { POLYSTRATA_DEFAULT_PORT, POLYSTRATA_REPO_URL } from '../../../shared/polystrataSetup'
-import { LLAMACPP_DEFAULT_PORT, LLAMACPP_REPO_URL, localRuntimeName } from '../../../shared/localServer'
+import { LLAMACPP_DEFAULT_PORT, LLAMACPP_REPO_URL, localRuntimeName, embeddingsOverOllama } from '../../../shared/localServer'
 
 import {
   TemplateConfig,
@@ -1027,6 +1027,8 @@ export const Settings: React.FC<SettingsProps> = ({ isOpen, onClose, initialTab,
   const searchSpeechEnabled = useIsModuleEnabled('speech')
   const searchRemarkableEnabled = useIsModuleEnabled('remarkable')
   const searchWebResearchEnabled = useIsModuleEnabled('web-research')
+  const searchEmbedOllama = useUIStore(s => embeddingsOverOllama(s.ollama.backend, s.ollama.localServer))
+  const searchLocalServer = useUIStore(s => s.ollama.backend === 'lm-studio')
   const petrolWebLoop = useUIStore(s => s.petrolWebLoop)
   const setPetrolWebLoop = useUIStore(s => s.setPetrolWebLoop)
   const petrolVaultFollowUp = useUIStore(s => s.petrolVaultFollowUp)
@@ -1047,6 +1049,7 @@ export const Settings: React.FC<SettingsProps> = ({ isOpen, onClose, initialTab,
       modules: t('settings.nav.modules'),
       account: t('settings.nav.account')
     }
+    const L = (de: string, en: string) => (language === 'en' ? en : de)
     const entries: SettingsSearchEntry[] = [
       // Tabs
       { id: 'tab-general', tab: 'general', label: t('settings.tab.general'), path: g.basics, keywords: 'allgemein general theme design darstellung' },
@@ -1056,7 +1059,7 @@ export const Settings: React.FC<SettingsProps> = ({ isOpen, onClose, initialTab,
       { id: 'tab-dashboard', tab: 'dashboard', label: t('settings.dashboard.title'), path: g.workflow, keywords: 'dashboard radar widgets' },
       { id: 'tab-dailyNote', tab: 'dailyNote', label: t('settings.tab.dailyNote'), path: g.workflow, keywords: 'tägliche notiz daily journal' },
       { id: 'tab-brain', tab: 'brain', label: t('settings.tab.brain'), path: g.workflow, keywords: 'brain gehirn tagesgedächtnis rückblick zeitstrahl' },
-      { id: 'tab-skills', tab: 'skills', label: t('settings.tab.skills'), path: g.workflow, keywords: 'skills fähigkeiten agent' },
+      { id: 'tab-skills', tab: 'skills', label: t('settings.tab.skills'), path: g.workflow, keywords: 'skills fähigkeiten agent hausdesign logo vorlagen cheat-sheet präsentation elternbrief' },
       { id: 'tab-transport', tab: 'transport', label: t('settings.transport.title'), path: g.workflow, keywords: 'schnellerfassung quick capture zettel diktat transport' },
       { id: 'tab-dataview', tab: 'dataview', label: t('settings.tab.dataview'), path: g.workflow, keywords: 'dataview abfragen queries tabellen' },
       { id: 'tab-ai', tab: 'ai', label: t('settings.tab.ai'), path: g.modules, keywords: 'ki ai modelle models ollama lm studio cloud llm' },
@@ -1067,7 +1070,7 @@ export const Settings: React.FC<SettingsProps> = ({ isOpen, onClose, initialTab,
       { id: 'tab-remarkable', tab: 'remarkable', label: 'reMarkable', path: g.modules, keywords: 'remarkable tablet ereader export' },
       { id: 'tab-telegram', tab: 'telegram', label: 'Telegram', path: g.modules, keywords: 'telegram bot agent messenger' },
       { id: 'tab-sync', tab: 'sync', label: t('settings.tab.sync'), path: g.account, keywords: 'sync synchronisation geräte verschlüsselung passphrase aktivierungscode' },
-      { id: 'tab-credentials', tab: 'credentials', label: 'Zugangsdaten', path: g.account, keywords: 'zugangsdaten credentials passwörter api keys schlüssel' },
+      { id: 'tab-credentials', tab: 'credentials', label: L('Zugangsdaten', 'Credentials'), path: g.account, keywords: 'zugangsdaten credentials passwort passwörter password kennwort api keys schlüssel' },
       // Allgemein
       { id: 'general-theme', tab: 'general', label: t('settings.general.theme'), path: `${g.basics} → ${t('settings.tab.general')}`, keywords: 'theme hell dunkel dark light system' },
       { id: 'general-accent', tab: 'general', label: t('settings.general.accentColor'), path: `${g.basics} → ${t('settings.tab.general')}`, keywords: 'akzentfarbe accent farbe petrol color' },
@@ -1080,20 +1083,33 @@ export const Settings: React.FC<SettingsProps> = ({ isOpen, onClose, initialTab,
       { id: 'editor-default-view', tab: 'editor', label: t('settings.editor.defaultViewLabel'), path: `${g.basics} → ${t('settings.tab.editor')}`, keywords: 'standardmodus lesen schreiben markdown default view' },
       { id: 'editor-languagetool', tab: 'editor', label: 'LanguageTool', path: `${g.basics} → ${t('settings.tab.editor')}`, keywords: 'rechtschreibung grammatik korrektur languagetool prüfen' },
       { id: 'editor-backlinks', tab: 'editor', label: t('settings.editor.showBacklinks'), path: `${g.basics} → ${t('settings.tab.editor')}`, keywords: 'backlinks verknüpft kontextspalte' },
-      { id: 'editor-header-actions', tab: 'editor', label: t('settings.editor.headerActions'), path: `${g.basics} → ${t('settings.tab.editor')}`, keywords: 'export pdf docx remarkable wordpress kopfzeile' },
+      { id: 'editor-header-actions', tab: 'editor', label: t('settings.editor.headerActions'), path: `${g.basics} → ${t('settings.tab.editor')}`, keywords: 'export pdf docx remarkable wordpress kopfzeile drucken print' },
       // KI & Modelle (vorher über 7 Tabs verstreut — Befund S1)
       { id: 'ai-backend', tab: 'ai', label: t('settings.integrations.backend'), path: `${g.modules} → ${t('settings.tab.ai')}`, keywords: 'backend ollama lm studio lokal ki ai', anchor: 'ai-backend' },
       { id: 'ai-default-model', tab: 'ai', label: t('settings.integrations.ollama.model'), path: `${g.modules} → ${t('settings.tab.ai')}`, keywords: 'standard modell default model chat analyse qwen', anchor: 'ai-default-model' },
       { id: 'ai-matrix', tab: 'ai', label: t('settings.integrations.compatibility.title'), path: `${g.modules} → ${t('settings.tab.ai')}`, keywords: 'modell kompatibilität matrix modul override brain aufgaben extraktion mail zusammenfassung eignung verdict', anchor: 'ai-matrix' },
-      { id: 'ai-embedding', tab: 'ai', label: 'Projekt-RAG Embedding', path: `${g.modules} → ${t('settings.tab.ai')}`, keywords: 'embedding modell bge nomic smart connections ähnlichkeit rag', anchor: 'ai-embedding' },
+      { id: 'ai-embedding', tab: 'ai', label: t('settings.aiTab.embedding'), path: `${g.modules} → ${t('settings.tab.ai')}`, keywords: 'suchmodell ähnliche notizen embedding modell bge nomic smart connections ähnlichkeit rag projekt-rag', anchor: 'ai-embedding' },
       { id: 'ai-mcp', tab: 'ai', label: language === 'en' ? 'External services (MCP)' : 'Externe Dienste (MCP)', path: `${g.modules} → ${t('settings.tab.ai')}`, keywords: 'mcp externe dienste werkzeuge tools verbinden connector plaud diktiergerät aufnahmen notion linear atlassian jira confluence business central erp claude desktop cursor', anchor: 'ai-mcp' },
       { id: 'ai-openrouter', tab: 'ai', label: 'OpenRouter (Cloud)', path: `${g.modules} → ${t('settings.tab.ai')}`, keywords: 'openrouter cloud api opt-in claude gpt', anchor: 'ai-openrouter' },
-      { id: 'ai-llmbase', tab: 'ai', label: 'LLMBase (europäischer Anbieter)', path: `${g.modules} → ${t('settings.tab.ai')}`, keywords: 'llmbase eu dsgvo cloud europa', anchor: 'ai-llmbase' },
+      { id: 'ai-llmbase', tab: 'ai', label: L('LLMBase (europäischer Anbieter)', 'LLMBase (European provider)'), path: `${g.modules} → ${t('settings.tab.ai')}`, keywords: 'llmbase eu dsgvo cloud europa', anchor: 'ai-llmbase' },
       { id: 'ai-vault-index', tab: 'ai', label: t('settings.vaultIndex.title'), path: `${g.modules} → ${t('settings.tab.ai')}`, keywords: 'vault index notizen durchsuchen quellen embedding aufbauen neu aufbauen rag vault-chat notes search sources', anchor: 'ai-vault-index' },
       { id: 'ai-vault-followup', tab: 'ai', label: t('petrolChat.vaultFollowUpLabel'), path: `${t('settings.tab.ai')} → ${t('settings.vaultIndex.title')}`, keywords: 'folgefragen folgefrage nachfrage umformulieren gesucht als notizen chat petrol follow-up follow up rephrase', anchor: 'ai-vault-index' },
       { id: 'ai-chat-history', tab: 'ai', label: t('petrolChat.retentionTitle'), path: t('settings.tab.ai'), keywords: 'chat verlauf gespräche aufbewahrung löschen history retention petrol', anchor: 'ai-chat-history' },
-      { id: 'ai-webresearch', tab: 'ai', label: 'Webrecherche', path: `${g.modules} → ${t('settings.tab.ai')}`, keywords: 'webrecherche tavily linkup suche web research agent', anchor: 'ai-webresearch' },
-      { id: 'ai-imagegen', tab: 'ai', label: 'Bild-Generierung', path: `${g.modules} → ${t('settings.tab.ai')}`, keywords: 'bild generierung nano banana imagen google bilder image generation api key', anchor: 'ai-imagegen' },
+      { id: 'ai-webresearch', tab: 'ai', label: L('Webrecherche', 'Web research'), path: `${g.modules} → ${t('settings.tab.ai')}`, keywords: 'webrecherche websuche internet online suchen tavily linkup searxng suche web research agent', anchor: 'ai-webresearch' },
+      // Ist das Modul aus, führt die Suche dorthin, wo man es einschaltet (agy F09).
+      { id: 'modules-webresearch', tab: 'modules', label: L('Websuche einschalten', 'Turn on web search'), path: `${g.modules} → ${t('settings.tab.modules')}`, keywords: 'webrecherche websuche internet online suchen web research' },
+      // Alltagswörter für Karten, die bisher nur über ihren Fachnamen zu finden waren (Bedientest 12/2026).
+      { id: 'ai-local-only', tab: 'ai', label: L('KI nur auf diesem Rechner', 'AI on this computer only'), path: `${g.modules} → ${t('settings.tab.ai')}`, keywords: 'datenschutz privacy dsgvo lokal nur lokal cloud sperren vertraulich', anchor: 'ai-local-only' },
+      { id: 'ai-agent-cloud-consent', tab: 'ai', label: L('Cloud-Läufe des Agenten: Zustimmung', 'Agent cloud runs: consent'), path: `${g.modules} → ${t('settings.tab.ai')}`, keywords: 'datenschutz zustimmung einwilligung cloud agent notizen privacy consent', anchor: 'ai-agent-cloud-consent' },
+      { id: 'ai-agent-context', tab: 'ai', label: L('Kontextfenster des Agenten', 'Agent context window'), path: `${g.modules} → ${t('settings.tab.ai')}`, keywords: 'kontextfenster kontext context window token fenstergröße wie viel lesen', anchor: 'ai-agent-context' },
+      { id: 'ai-memory-picture', tab: 'ai', label: L('Speicherbild', 'Memory picture'), path: `${g.modules} → ${t('settings.tab.ai')}`, keywords: 'speicher arbeitsspeicher ram memory auslagerung platz schaffen grafikspeicher', anchor: 'ai-memory-picture' },
+      { id: 'ai-agent-memory', tab: 'ai', label: L('Gedächtnis des Agenten', 'Agent memory'), path: `${g.modules} → ${t('settings.tab.ai')}`, keywords: 'gedächtnis merken regeln memory agent speicher', anchor: 'ai-agent-memory' },
+      { id: 'ai-agent-cost-limit', tab: 'ai', label: L('Kostengrenze für Cloud-Läufe', 'Cost limit for cloud runs'), path: `${g.modules} → ${t('settings.tab.ai')}`, keywords: 'kosten kostengrenze geld budget limit cloud preis', anchor: 'ai-agent-cost-limit' },
+      { id: 'ai-agentshell', tab: 'ai', label: L('Befehle ausführen (Shell)', 'Run commands (shell)'), path: `${g.modules} → ${t('settings.tab.ai')}`, keywords: 'shell terminal befehle ausführen skripte sandbox', anchor: 'ai-agentshell' },
+      { id: 'ai-agentcomputer', tab: 'ai', label: L('Rechner-Steuerung', 'Computer control'), path: `${g.modules} → ${t('settings.tab.ai')}`, keywords: 'rechner steuerung computer use maus tastatur bildschirm programme bedienen', anchor: 'ai-agentcomputer' },
+      { id: 'skills-brand', tab: 'skills', label: L('Hausdesign (Logo und Farben)', 'House style (logo and colours)'), path: `${g.workflow} → ${t('settings.tab.skills')}`, keywords: 'hausdesign logo farben briefkopf corporate design erscheinungsbild marke brand', anchor: 'skills-brand' },
+      { id: 'general-update', tab: 'general', label: t('settings.general.updateCheck'), path: `${g.basics} → ${t('settings.tab.general')}`, keywords: 'update updates aktualisierung neue version aktualisieren', anchor: 'general-update' },
+      { id: 'ai-imagegen', tab: 'ai', label: L('Bild-Generierung', 'Image generation'), path: `${g.modules} → ${t('settings.tab.ai')}`, keywords: 'bild generierung nano banana imagen google bilder image generation api key', anchor: 'ai-imagegen' },
       { id: 'ai-smart-connections', tab: 'ai', label: t('settings.integrations.smartConnections'), path: `${g.modules} → ${t('settings.tab.ai')}`, keywords: 'smart connections gewichte reranker ähnliche notizen', anchor: 'ai-smart-connections' },
       // Integrationen: eine Dienst-Karte pro Anker
       { id: 'integ-zotero', tab: 'integrations', label: 'Zotero', path: `${g.modules} → ${t('settings.tab.integrations')}`, keywords: 'zotero better bibtex zitate literatur', anchor: 'integration-zotero' },
@@ -1106,7 +1122,7 @@ export const Settings: React.FC<SettingsProps> = ({ isOpen, onClose, initialTab,
       { id: 'email-analysis-model', tab: 'email', label: t('settings.email.analysisModel'), path: `${g.modules} → ${t('settings.email.title')}`, keywords: 'analyse modell email ki relevanz' },
       { id: 'email-signature', tab: 'email', label: t('settings.email.signature'), path: `${g.modules} → ${t('settings.email.title')}`, keywords: 'signatur unterschrift absender' },
       // Diktat & Vorlesen
-      { id: 'speech-whisper', tab: 'speech', label: 'Whisper-Modell', path: `${g.modules} → ${t('settings.tab.speech')}`, keywords: 'whisper diktat stt modell transkription spracherkennung' },
+      { id: 'speech-whisper', tab: 'speech', label: L('Whisper-Modell', 'Whisper model'), path: `${g.modules} → ${t('settings.tab.speech')}`, keywords: 'whisper diktat stt modell transkription spracherkennung' },
       // Schnellerfassung
       { id: 'transport-zettel-folder', tab: 'transport', label: t('settings.transport.zettelDestination'), path: `${g.workflow} → ${t('settings.transport.title')}`, keywords: 'zettel zielordner zettelkasten schnellerfassung' }
     ]
@@ -1116,10 +1132,16 @@ export const Settings: React.FC<SettingsProps> = ({ isOpen, onClose, initialTab,
       if (['tab-speech', 'speech-whisper'].includes(e.id)) return searchSpeechEnabled
       if (e.id === 'tab-remarkable') return searchRemarkableEnabled
       if (e.id === 'ai-webresearch') return searchWebResearchEnabled
+      if (e.id === 'modules-webresearch') return !searchWebResearchEnabled
+      if (e.id === 'ai-vault-followup') return searchEmbedOllama && projectRagOn && !searchLocalServer
+      if (['ai-embedding', 'ai-vault-index'].includes(e.id)) return searchEmbedOllama && projectRagOn
+      // Karten abgeschalteter Module gibt es nicht — kein Treffer, der ins Leere springt (agy F24).
+      if (e.id === 'ai-agentshell') return agentShellModuleOn
+      if (e.id === 'ai-agentcomputer') return agentComputerModuleOn
       if (e.id === 'ai-imagegen') return searchImageGenEnabled
       return true
     })
-  }, [t, language, searchEmailEnabled, searchSpeechEnabled, searchRemarkableEnabled, searchWebResearchEnabled, searchImageGenEnabled])
+  }, [t, language, searchEmailEnabled, searchSpeechEnabled, searchRemarkableEnabled, searchWebResearchEnabled, searchImageGenEnabled, searchEmbedOllama, searchLocalServer, projectRagOn, agentShellModuleOn, agentComputerModuleOn])
 
   // App Version
   const [appVersion, setAppVersion] = useState<string>('')
@@ -1612,6 +1634,7 @@ export const Settings: React.FC<SettingsProps> = ({ isOpen, onClose, initialTab,
                 kollabierende Karten; Erklärtexte als Aufklapper. */}
             {activeTab === 'ai' && (() => {
               const isLm = ollama.backend === 'lm-studio'
+              const embedOllama = embeddingsOverOllama(ollama.backend, ollama.localServer)
               const backendState = isLm ? lmstudioStatus : ollamaStatus
               const backendModels = isLm ? lmstudioModels : ollamaModels
               // Modellauswahl für Chat & Module: nur Modelle, die Texte schreiben können.
@@ -1682,6 +1705,15 @@ export const Settings: React.FC<SettingsProps> = ({ isOpen, onClose, initialTab,
                       }
                     />
                   </div>
+                  {/* Die Seite ist lang: Sprungleiste zu den Abschnitten (Bedientest 12/2026, agy F10). */}
+                  <nav className="sui-jump" aria-label={t('settings.aiTab.jump')}>
+                    <span>{t('settings.aiTab.jump')}</span>
+                    <button type="button" onClick={() => navigateToSetting('ai', 'ai-default-model')}>{t('settings.aiTab.models')}</button>
+                    <button type="button" onClick={() => navigateToSetting('ai', 'ai-local-only')}>{t('settings.aiTab.cloud')}</button>
+                    <button type="button" onClick={() => navigateToSetting('ai', 'ai-agent-context')}>{t('settings.aiTab.agent')}</button>
+                    {searchWebResearchEnabled && <button type="button" onClick={() => navigateToSetting('ai', 'ai-webresearch')}>{t('settings.aiTab.jumpWeb')}</button>}
+                    <button type="button" onClick={() => navigateToSetting('ai', 'ai-smart-connections')}>{t('settings.aiTab.smartConnections')}</button>
+                  </nav>
                   <p className="sui-hero-note">{t('settings.aiTab.brainLocal')}</p>
                   <Details title={t('settings.aiTab.privacyMore')}>
                     <p>{t('settings.ai.privacyStory')}</p>
@@ -1729,11 +1761,6 @@ export const Settings: React.FC<SettingsProps> = ({ isOpen, onClose, initialTab,
                           style={{ flex: 1 }}
                           maxWidth="none"
                         />
-                        {!isLm && ollama.selectedModel && (
-                          <Button variant="link" onClick={() => handleDeleteModel(ollama.selectedModel)} title={t('settings.integrations.ollama.deleteModel')}>
-                            {t('settings.integrations.ollama.deleteModel')}
-                          </Button>
-                        )}
                       </div>
                       <ActiveModelStatusBadge model={ollama.selectedModel} />
                       <ModelRamWarning model={ollama.selectedModel} />
@@ -1742,10 +1769,16 @@ export const Settings: React.FC<SettingsProps> = ({ isOpen, onClose, initialTab,
                       )}
                     </Row>
                     <ModelMixRamNote />
-                    {!isLm && connected && projectRagOn && (() => {
+                    {/* Einbettungen laufen bei llama.cpp und PolyStrata weiter über Ollama — die Auswahl
+                        darf dort nicht verschwinden (agy F07). */}
+                    {embedOllama && ollamaStatus === 'connected' && projectRagOn && (() => {
                       const patterns = ['embed', 'minilm', 'bge', 'gte', 'e5', 'nomic']
                       const embs = ollamaModels.filter(m => patterns.some(p => m.name.toLowerCase().includes(p)))
-                      const cur = ollama.projectRagEmbeddingModel || 'bge-m3'
+                      const wanted = ollama.projectRagEmbeddingModel || 'bge-m3'
+                      // Ollama führt „bge-m3“ als „bge-m3:latest“ — derselbe Name, nur mit Standard-Tag.
+                      // Ohne den Abgleich stand ein installiertes Modell als „nicht installiert“ da.
+                      const bare = (n: string) => n.replace(/:latest$/, '')
+                      const cur = embs.find(m => m.name === wanted)?.name ?? embs.find(m => bare(m.name) === bare(wanted))?.name ?? wanted
                       if (!embs.some(m => m.name === cur)) embs.unshift({ name: cur, size: 0 })
                       return (
                         <Row label={t('settings.aiTab.embedding')} hint={t('settings.aiTab.embeddingHint')} anchor="ai-embedding">
@@ -1837,6 +1870,13 @@ export const Settings: React.FC<SettingsProps> = ({ isOpen, onClose, initialTab,
                             </div>
                           )}
                           {pullSuccess && <span style={{ fontSize: '12px', color: 'var(--color-success)' }}>{t('settings.integrations.ollama.pullSuccess')}</span>}
+                          {/* Löschen steht hier bei der Verwaltung, nicht neben der Auswahl (Bedientest 12/2026). */}
+                          {ollama.selectedModel && (
+                            <div className="sui-model-delete">
+                              <span>{t('settings.aiTab.deleteSelected', { model: ollama.selectedModel })}</span>
+                              <Button variant="link" onClick={() => handleDeleteModel(ollama.selectedModel)}>{t('settings.integrations.ollama.deleteModel')}</Button>
+                            </div>
+                          )}
                           {pullError && <span style={{ fontSize: '12px', color: 'var(--color-danger)' }}>{t('settings.integrations.ollama.pullError')}: {pullError}</span>}
                         </div>
                       </Details>
@@ -1845,15 +1885,18 @@ export const Settings: React.FC<SettingsProps> = ({ isOpen, onClose, initialTab,
 
 
                   {/* ── Cloud-Anbieter (Opt-in) ── */}
-                  {!isLm && projectRagOn && (
+                  {embedOllama && projectRagOn && (
                     <>
                       <SectionTitle title={t('settings.vaultIndex.title')} />
                       <Card anchor="ai-vault-index">
                         <p className="sui-intro">{t('settings.vaultIndex.subtitle')}</p>
                         <VaultIndexSection />
-                        <Row label={t('petrolChat.vaultFollowUpLabel')} hint={t('petrolChat.vaultFollowUpHint')}>
-                          <Toggle checked={petrolVaultFollowUp} disabled={petrolVaultSaving} onChange={v => { void setPetrolVaultFollowUpDurable(v) }} ariaLabel={t('petrolChat.vaultFollowUpLabel')} />
-                        </Row>
+                        {/* Wirkt nur im Chat-Schalter „Notizen“, und den gibt es beim lokalen Server nicht (agy F25). */}
+                        {!isLm && (
+                          <Row label={t('petrolChat.vaultFollowUpLabel')} hint={t('petrolChat.vaultFollowUpHint')}>
+                            <Toggle checked={petrolVaultFollowUp} disabled={petrolVaultSaving} onChange={v => { void setPetrolVaultFollowUpDurable(v) }} ariaLabel={t('petrolChat.vaultFollowUpLabel')} />
+                          </Row>
+                        )}
                       </Card>
                     </>
                   )}

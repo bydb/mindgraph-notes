@@ -440,6 +440,21 @@
   color: var(--text-secondary);
 }
 
+/* Sprungleiste einer langen Seite */
+.sui-jump { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 10px 0 2px; font-size: 12px; color: var(--text-muted); }
+.sui-jump button {
+  padding: 3px 10px;
+  border: 1px solid var(--border-color);
+  border-radius: 999px;
+  background: var(--bg-content);
+  color: var(--text-secondary);
+  font: inherit;
+  cursor: pointer;
+}
+.sui-jump button:hover { color: var(--accent-color); border-color: var(--accent-color); }
+.sui-jump button:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--focus-ring); }
+.sui-model-delete { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 8px; border-top: 1px solid var(--border-subtle); font-size: 12px; color: var(--text-secondary); }
+
 /* Chip-Auswahl (Kategorien) */
 .sui-chips {
   display: flex;
@@ -469,6 +484,9 @@
 .sui-hero {
   display: flex;
   align-items: center;
+  /* Viele Knöpfe rechts (vier Laufzeiten) drückten den Text sonst auf sechs kurze Zeilen:
+     die Knöpfe rücken dann in eine eigene Zeile. */
+  flex-wrap: wrap;
   gap: 14px;
   padding: 14px 16px;
   border: 1px solid var(--border-color);
@@ -486,7 +504,7 @@
   justify-content: center;
   flex-shrink: 0;
 }
-.sui-hero-body { flex: 1; min-width: 0; }
+.sui-hero-body { flex: 1 1 260px; min-width: 0; }
 .sui-hero-title {
   font-size: 14px;
   font-weight: 600;

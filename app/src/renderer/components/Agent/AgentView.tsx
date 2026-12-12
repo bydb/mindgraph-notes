@@ -61,7 +61,7 @@ const SUBMIT_KEYS = HAS_MAC_TOOLS ? '\u2318\u21A9' : 'Ctrl+Enter'
 // ab. Wissensrecherche und Überblick brauchen nichts außer dem Vault — beide tragen im
 // Starter-Vault (Thema „Projekte“ kommt in allen vier vor, Codex F09). Mindmap ebenso: sie
 // braucht nur Vault-Notizen; das Excalidraw-Plugin ist zum Ansehen nötig, nicht zum Erzeugen.
-type ExampleIcon = 'table' | 'compare' | 'projects' | 'school' | 'links' | 'mindmap'
+type ExampleIcon = 'table' | 'compare' | 'projects' | 'school' | 'links' | 'mindmap' | 'handout' | 'slides'
 
 const EXAMPLES: Array<{ icon: ExampleIcon; title: TranslationKey; text: TranslationKey; docs: TranslationKey; result: TranslationKey; need: AgentExampleNeed }> = [
   { icon: 'table', title: 'agentCard.ex1Title', text: 'agentCard.ex1', docs: 'agentCard.ex1Docs', result: 'agentCard.ex1Result', need: 'folder' },
@@ -69,7 +69,10 @@ const EXAMPLES: Array<{ icon: ExampleIcon; title: TranslationKey; text: Translat
   { icon: 'projects', title: 'agentCard.ex3Title', text: 'agentCard.ex3', docs: 'agentCard.ex3Docs', result: 'agentCard.ex3Result', need: 'none' },
   { icon: 'school', title: 'agentCard.ex4Title', text: 'agentCard.ex4', docs: 'agentCard.ex4Docs', result: 'agentCard.ex4Result', need: 'web' },
   { icon: 'links', title: 'agentCard.ex5Title', text: 'agentCard.ex5', docs: 'agentCard.ex5Docs', result: 'agentCard.ex5Result', need: 'none' },
-  { icon: 'mindmap', title: 'agentCard.ex6Title', text: 'agentCard.ex6', docs: 'agentCard.ex6Docs', result: 'agentCard.ex6Result', need: 'none' }
+  { icon: 'mindmap', title: 'agentCard.ex6Title', text: 'agentCard.ex6', docs: 'agentCard.ex6Docs', result: 'agentCard.ex6Result', need: 'none' },
+  // Zwei mitgelieferte Skills beim Namen: sonst erfährt niemand, dass es sie gibt (Bedientest 12/2026).
+  { icon: 'handout', title: 'agentCard.ex7Title', text: 'agentCard.ex7', docs: 'agentCard.ex7Docs', result: 'agentCard.ex7Result', need: 'none' },
+  { icon: 'slides', title: 'agentCard.ex8Title', text: 'agentCard.ex8', docs: 'agentCard.ex8Docs', result: 'agentCard.ex8Result', need: 'none' }
 ]
 
 /** Kleine Symbole der Beispielkarten — Strichzeichnung wie die übrigen App-Icons. */
@@ -81,6 +84,8 @@ function ExampleGlyph({ icon }: { icon: ExampleIcon }) {
     case 'projects': return <svg {...common}><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M8 13h8M8 16h5"/></svg>
     case 'school': return <svg {...common}><path d="M2 9l10-5 10 5-10 5z"/><path d="M6 11v5c3 2 9 2 12 0v-5"/></svg>
     case 'mindmap': return <svg {...common}><rect x="8.5" y="10" width="7" height="4" rx="1.5"/><rect x="2" y="3" width="5" height="3" rx="1"/><rect x="17" y="3" width="5" height="3" rx="1"/><rect x="17" y="18" width="5" height="3" rx="1"/><path d="M8.5 11L6 6M15.5 11L18 6M15.5 13l2.5 5"/></svg>
+    case 'handout': return <svg {...common}><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M8 7h8M8 11h3M13 11h3M8 15h3M13 15h3"/></svg>
+    case 'slides': return <svg {...common}><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M12 16v4M8 20h8M7 9h6M7 12h4"/></svg>
     case 'links': return <svg {...common}><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="8" r="2.5"/><circle cx="10" cy="18" r="2.5"/><path d="M8.3 7l7.3.7M7 8.3l2.2 7.4M16.3 10l-4.6 6"/></svg>
   }
 }
@@ -256,7 +261,7 @@ export function AgentView({ tabId }: Props) {
   // Bis die Antwort da ist, gilt nur die Namensregel als vorläufiger Hinweis.
   const consentVersion = useUIStore(s => s.noteAgentCloudConsentVersion)
   const setConsentVersion = useUIStore(s => s.setNoteAgentCloudConsentVersion)
-  const routeKey = `${ollama.backend}|${effectiveModel}|${activeCloudRoute ? `${activeCloudRoute.provider}:${activeCloudRoute.model}` : ''}`
+  const routeKey = `${ollama.backend}|${ollama.lmStudioPort ?? ''}|${effectiveModel}|${activeCloudRoute ? `${activeCloudRoute.provider}:${activeCloudRoute.model}` : ''}`
   type Preflight = { key: string; route?: AgentRoute; gate?: { ok: true } | { ok: false; code: 'optin' | 'consent'; error: string }; imageView?: { ok: true; model: string; budget: number } | { ok: false; reason: string } }
   const [preflight, setPreflight] = useState<Preflight | null>(null)
   const preflightReq = useRef(0)
@@ -267,6 +272,7 @@ export function AgentView({ tabId }: Props) {
     window.electronAPI.noteAgentRoutePreflight({
       model: effectiveModel,
       localBackend: ollama.backend === 'lm-studio' ? 'lmstudio' : 'ollama',
+      lmStudioPort: ollama.lmStudioPort,
       cloud: activeCloudRoute ? { model: activeCloudRoute.model, provider: activeCloudRoute.provider } : null
     }).then(r => {
       if (req === preflightReq.current && r.success) setPreflight({ key: routeKey, route: r.route, gate: r.gate, imageView: r.imageView })
@@ -717,7 +723,7 @@ export function AgentView({ tabId }: Props) {
       ? t('agentCard.sumCloud', { provider: summaryRoute?.providerLabel ?? cloudProviderLabel })
       : summaryRoute?.kind === 'unverified' ? t('agentCard.sumUnverified') : t('agentCard.sumLocal'),
     (running ? run.model : (activeCloudRoute?.model ?? effectiveModel)) || t('agentCard.modelMissing'),
-    !summaryOut && summaryRoute?.kind === 'local' && localContextTokens > 32_768 ? t('agentCard.sumContext', { n: localContextTokens.toLocaleString(en ? 'en-US' : 'de-DE') }) : '',
+    !summaryOut && summaryRoute?.kind === 'local' && summaryRoute.provider === 'ollama' && localContextTokens > 32_768 ? t('agentCard.sumContext', { n: localContextTokens.toLocaleString(en ? 'en-US' : 'de-DE') }) : '',
     imageViewRelevant && shownImageView ? t(shownImageView.ok ? 'agentCard.sumImagesView' : 'agentCard.sumImagesText') : ''
   ].filter(Boolean).join(' · ')
   // Zwei kleine Menüs unter der Karte (Befugnisse, Modell) statt einer großen Einstellungskarte.
@@ -741,7 +747,15 @@ export function AgentView({ tabId }: Props) {
     return () => { document.removeEventListener('mousedown', onDown, true); document.removeEventListener('keydown', onKey) }
   }, [popoverOpen])
   const tryStart = (): void => {
-    if (canRun) { setTried(false); void submit() } else setTried(true)
+    if (canRun) { setTried(false); void submit(); return }
+    setTried(true)
+    // Fehlt nur noch der Zielordner, öffnet der Startknopf gleich die Auswahl — der Hinweis
+    // darunter wurde übersehen, der Knopf wirkte wie tot (Bedientest 12/2026). Vorbelegt wird
+    // weiterhin nichts (Codex F11: Ablage nicht mit der Quelle verwechseln).
+    if (buttonLabel === t('agentCard.btnTarget') && !targetPickerOpen) {
+      targetWrapRef.current?.scrollIntoView({ block: 'nearest' })
+      openTargetPicker()
+    }
   }
 
   // Startknopf: erste Lücke in fester Reihenfolge — Auftrag, dann Zielordner.
@@ -1202,7 +1216,7 @@ export function AgentView({ tabId }: Props) {
                         <dt>{t(
                           !route || route.kind === 'unverified' ? 'agentCard.flowModelUnverified'
                           : route.kind === 'cloud' ? 'agentCard.flowModelCloud' : 'agentCard.flowModelLocal',
-                          { provider: route?.provider === 'lmstudio' ? localServerName(ollama.localServer) : route?.providerLabel ?? runtimeLabel }
+                          { provider: route?.provider === 'lmstudio' && route.kind !== 'local' ? localServerName(ollama.localServer) : route?.providerLabel ?? runtimeLabel }
                         )}</dt>
                         <dd>{t('agentCard.flowModelBody')}</dd>
                         {webShown && (<>

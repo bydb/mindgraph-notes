@@ -1207,13 +1207,14 @@ export function isMlxModel(model: string): boolean {
 }
 
 // Gemeinsamer Marker-Präfix für Modell-Labels in allen UI-Stellen.
-// Reihenfolge: 🍎 (MLX/Apple-Silicon) zuerst, dann ⭐ (Entwickler-Favorit) —
+// Reiner Text, keine Emojis (stehen auch in <option>, wo kein SVG geht).
+// Reihenfolge: MLX (Apple-Silicon) zuerst, dann ★ (Entwickler-Favorit) —
 // technisches Signal vor Geschmackssignal. Trennzeichen je ein Leerzeichen.
 export function modelMarkers(model: string): string {
   const parts: string[] = []
-  if (isMlxModel(model)) parts.push('🍎')
-  if (isHumanFavorite(model)) parts.push('⭐')
-  return parts.length > 0 ? parts.join(' ') + ' ' : ''
+  if (isMlxModel(model)) parts.push('MLX')
+  if (isHumanFavorite(model)) parts.push('★')
+  return parts.length > 0 ? parts.join(' ') + ' · ' : ''
 }
 
 // Modell-Hersteller (Vendor) aus dem Tag ableiten — rein für UI-Wiedererkennung
@@ -1401,7 +1402,7 @@ export const RECOMMENDED_PULL_MODELS: Array<{
   humanFavorite?: boolean
 }> = [
   { name: 'qwen3.5:4b',          label: 'Qwen 3.5 4B (~3,4 GB — läuft auf 8 GB RAM, Empfehlung für kleine Macs)' },
-  { name: 'ministral-3:8b',      label: 'Ministral 3 8B (~6 GB — Brain/Dashboard-Empfehlung, läuft auf 16 GB RAM)' },
+  { name: 'ministral-3:8b',      label: 'Ministral 3 8B (~6 GB — Gehirn/Dashboard-Empfehlung, läuft auf 16 GB RAM)' },
   { name: 'gemma4:latest',       label: 'Gemma 4 (~10 GB — schnell; Prompts brauchen Platzhalter statt Beispielwerte)' },
   { name: 'gemma4:12b-mlx',      label: 'Gemma 4 12B MLX (~10 GB — Apple-Silicon/MLX, stark bei Task-Extraktion; Prompts brauchen Platzhalter statt Beispielwerte)' },
   { name: 'qwen3.6:27b-mlx',     label: 'Qwen 3.6 27B MLX (~19 GB — Empfehlung für den Notiz-Agenten: fehlerfrei im Agenten-Benchmark und im Skill-Praxistest)', humanFavorite: true },

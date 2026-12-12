@@ -22448,6 +22448,12 @@ details.callout[open] > summary.callout-title .callout-fold-indicator::after {
   word-break: break-word;
   color: var(--text-primary);
 }
+/* Agent-Tab: die Seite scrollt selbst. Die Höhenbegrenzung der Macher-Leiste ergab dort ein
+   Scrollfeld im Scrollfeld — Ergebniskarte und „Übernehmen“ lagen unter dem Rand, die Vorschau
+   zeigte drei Zeilen (Bedientest 12.12.2026). */
+.agent-view .ai-bar-agent { max-height: none; overflow-y: visible; }
+.agent-view .ai-bar-agent-preview { max-height: min(60vh, 560px); }
+.agent-view .ai-bar-agent-preview pre { font-size: 12px; }
 .ai-bar-agent-preview-loading,
 .ai-bar-agent-preview-binary { font-size: 11px; color: var(--text-muted); }
 .ai-bar-agent-preview-truncated { font-size: 10px; color: var(--text-muted); margin-top: 4px; }

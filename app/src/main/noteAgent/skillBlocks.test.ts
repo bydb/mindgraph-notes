@@ -176,9 +176,14 @@ describe('addMissingSkillBlocks', () => {
     expect(r.html).toBe(applied.html)
   })
 
-  it('ergänzt nichts, wenn die Seite einen eigenen Stil mitbringt (abgeschriebener Block)', () => {
-    const own = `<style>.blatt{color:red}</style>${page}`
+  it('ergänzt nichts, wenn die Seite die Klassen des Blocks selbst gestaltet (abgeschriebener Block)', () => {
+    const own = `<style>.blatt{color:red}.karte{margin:0}.kopf{padding:0}</style>${page}`
     expect(addMissingSkillBlocks(own, applySkillBlocks(own, blocks), blocks).added).toEqual([])
+  })
+
+  it('ergänzt trotz einer einzelnen eigenen Hilfsregel (agy F08)', () => {
+    const own = `<style>.blatt{--f:#123456}</style>${page}`
+    expect(addMissingSkillBlocks(own, applySkillBlocks(own, blocks), blocks).added).toEqual(['cheatsheet'])
   })
 
   it('ergänzt nichts bei einer Seite, die die Klassen des Blocks nicht benutzt', () => {
