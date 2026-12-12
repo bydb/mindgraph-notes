@@ -2,6 +2,22 @@
 
 Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert.
 
+## [1.4.29] - 2026-12-12
+
+**Die App ist an vielen Stellen leichter zu bedienen: Die Suche in den Einstellungen findet Alltagswörter, und das Protokoll eines Auftrags nennt jeden Schritt in Klartext.** Wer nach „Internet“, „Datenschutz“ oder „Update“ sucht, landet an der richtigen Stelle. Ein Auftrag ohne Zielordner öffnet die Ordnerauswahl, statt nur auf die Lücke hinzuweisen. Ein selbst eingerichtetes Modell über llama.cpp zeigt die App als „lokal“ an, sobald sie das nachgeprüft hat.
+
+### Hintergrund
+
+- **Auslöser:** Ein Bedientest aus Sicht eines neuen Nutzers, anschließend von einem zweiten Prüfer in zwei Runden durchgesehen.
+- **Einstellungen:** Die Seite „KI & Modelle“ hat oben eine Sprungleiste zu ihren Abschnitten. „Modell löschen“ steht nicht mehr neben der Modellauswahl, sondern unter „Modelle herunterladen oder löschen“. Fachwörter sind ersetzt, zum Beispiel heißt die Auswahl für ähnliche Notizen jetzt „Suchmodell für ähnliche Notizen“.
+- **Auftrag:** Das Protokoll zeigt „Notizen sinngemäß durchsucht“ statt interner Namen und „Platz zum Lesen: 29 % belegt“ statt bloßer Token-Zahlen. Zwei neue Beispiele führen zu den Skills „Cheat-Sheet“ und „PowerPoint nach Vorlage“.
+- **Lokal mit llama.cpp:** Bisher stand bei einem eigenen llama.cpp-Server „Ausführungsort nicht geprüft“. Jetzt prüft die App, ob der Server auf diesem Rechner antwortet, das gewählte Modell geladen hat und die Modelldatei hier liegt. Erst dann steht dort „Lokal“. Lokale Aufrufe folgen keiner Weiterleitung mehr.
+- **Mit llama.cpp oder PolyStrata als Laufzeit:** Die Auswahl des Suchmodells und der Vault-Index bleiben in den Einstellungen sichtbar; beides läuft weiter über Ollama.
+- **Geschwindigkeitsanzeige:** Antworten über llama.cpp werden einmal gezählt, die Lesegeschwindigkeit rechnet mit den wirklich gelesenen Token.
+- **Wortwahl:** Die deutsche Oberfläche spricht durchgehend mit „du“ und sagt „Gehirn“ statt „Brain“.
+- **E-Mail:** Ist ein Konto eingerichtet, E-Mail für den geöffneten Vault aber ausgeschaltet, sagen die Einstellungen das und bieten den Schalter an.
+- **Grenzen:** Die Prüfung „lokal“ erkennt nicht, wenn ein von Hand gestarteter llama.cpp-Server Rechenarbeit an andere Rechner verteilt, wenn ein anderes Programm sich als llama.cpp ausgibt oder wenn die Modelldatei auf einem Netzlaufwerk liegt. LM Studio bleibt „nicht geprüft“. Unter Windows sowie mit LM Studio und PolyStrata sind die Änderungen noch nicht am Bildschirm erprobt.
+
 ## [1.4.28] - 2026-12-11
 
 **Der Agent erstellt jetzt Cheat-Sheets: ein bis zwei druckfertige A4-Seiten zu einem Thema, Werkzeug oder Kurs.** Aus einer Notiz, einem Skript oder Folien entsteht ein Blatt mit nummerierten Karten, Abläufen in Schritten, Befehlen zum Abtippen, Checkliste und Ampel. Ist ein Hausdesign eingerichtet, erscheinen Logo und Farbe von selbst. Den Skill „Cheat-Sheet“ fügen Sie unter Einstellungen → Skills hinzu.
