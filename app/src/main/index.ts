@@ -121,6 +121,7 @@ import { localOcrModel, ocrImageLocal } from './ocr/localOcr'
 import { CHAT_IMAGE_MAX_PER_MESSAGE, checkChatImagesWire } from '../shared/chatImages'
 import { ollamaNumCtxForImages } from '../shared/chatImageGate'
 import { assertCloudAllowed, assertLocalOllamaModel, configureLocalOnlyGuard } from './llm/localOnlyGuard'
+import { configureLocalRuntime, activeServerRoute, selectedServerRuntime, serverComplete, THINKING_RESERVE_TOKENS, type ServerRoute } from './llm/localRuntime'
 import { starterVaultSources } from './starterVaultSources'
 import { listCloudModels, chat as llmChat, chatWithTools, streamCloudChat, catalogContextLength, catalogImageInput, type ChatOptions as LlmChatOptions, type CloudChatBackend, type ChatMessage } from './llm/chatClient'
 import { resolveContextWindow } from '../shared/contextBudget'
@@ -131,7 +132,7 @@ import { registerVaultImportIpc } from './vaultImport/ipc'
 import { registerVaultRagIpc } from './rag/ipc'
 import { registerPolystrataIpc } from './polystrata/ipc'
 import { registerLlamaCppIpc } from './llamacpp/ipc'
-import { classifyModelsResponse, type LocalModelsResult } from '../shared/localServer'
+import { classifyModelsResponse, localServerBaseUrl, type LocalModelsResult } from '../shared/localServer'
 import { registerUpdateIpc } from './update/ipc'
 import { registerNoteAgentIpc, classifyAgentRoute } from './noteAgent/ipc'
 import { recordLlmRun, getLlmRuns, setTelemetryVault, collectRunTotals } from './llm/telemetry'
@@ -779,13 +780,20 @@ function buildPluginHostServices(): HostServices {
     llmGenerate: async (prompt, opts) => {
       const ui = await loadUISettings().catch(() => ({} as Record<string, unknown>))
       const ollama = ui.ollama as { selectedModel?: string; moduleModelOverrides?: Record<string, string> } | undefined
-      const model = (opts.module && ollama?.moduleModelOverrides?.[opts.module]) || ollama?.selectedModel || ''
+      // Gewählte Laufzeit macht alles: bei einem lokalen Server dessen Standardmodell.
+      const pluginRoute = await activeServerRoute('Die Plugin-Anfrage')
+      const model = pluginRoute ? pluginRoute.model : ((opts.module && ollama?.moduleModelOverrides?.[opts.module]) || ollama?.selectedModel || '')
       if (!model) throw new Error('Kein Ollama-Modell konfiguriert')
       if (opts.module && isModelHardLocked(model, opts.module)) {
         throw new Error(`Modell '${model}' ist für '${opts.module}' gesperrt (Hard-Lock)`)
       }
       if (isModelIsCloud(model) && !opts.allowCloud) {
         throw new Error(`Cloud-Modell '${model}' für Plugins gesperrt (Privacy)`)
+      }
+      if (pluginRoute) {
+        return serverComplete(pluginRoute, [{ role: 'user', content: prompt }], {
+          temperature: opts.temperature ?? 0.4, maxTokens: opts.maxTokens ?? 1200, telemetryModule: 'plugin', telemetryRunId: opts.runId, timeoutMs: 10 * 60 * 1000
+        })
       }
       const startedAt = Date.now()
       const res = await fetch(`${OLLAMA_API_URL}/api/generate`, {
@@ -1250,11 +1258,16 @@ async function loadUISettings(): Promise<Record<string, unknown>> {
 // aus den gespeicherten Einstellungen — der Renderer kann ihn nicht per Parameter umgehen.
 // Streng gelesen: eine fehlende Datei heißt „aus“, eine nicht lesbare wirft — dann sperrt der
 // Guard, statt einen unbekannten Stand als „aus“ durchzulassen (Codex F27).
-configureLocalOnlyGuard(async () => {
+// Welche Laufzeit die KI-Funktionen im Main trägt (llm/localRuntime.ts), ebenfalls bei jedem
+// Aufruf frisch und ebenso streng gelesen: `loadUISettings` macht aus einer unlesbaren Datei
+// `{}` — das hieße „Ollama gewählt“ und wäre ein stilles Ausweichen (agy F01).
+const readUISettingsOrThrow = async (): Promise<Record<string, unknown>> => {
   const res = await readUISettingsStrict()
   if (!res.ok) throw res.error instanceof Error ? res.error : new Error(String(res.error))
   return res.settings
-})
+}
+configureLocalRuntime(readUISettingsOrThrow)
+configureLocalOnlyGuard(readUISettingsOrThrow)
 
 // UI-Settings speichern (merge mit bestehenden Daten um Datenverlust zu vermeiden).
 // Liefert, ob die Datei wirklich geschrieben wurde — ein Referenz-Ereignis im
@@ -1716,9 +1729,13 @@ app.whenReady().then(async () => {
   // Dieselbe capability-gated Factory in die RendererRuntime (plugin:host-Bridge, §5.4).
   rendererRuntime.setHostFactory(hostFactory as unknown as RendererHostFactory)
   pluginRegistry.setHardLockGuard(async (moduleId) => {
+    // Bei einem lokalen Server läuft dessen Standardmodell — die Ollama-Vorgabe je Modul ruht
+    // und darf weder sperren noch freigeben (agy F05). Unlesbare Einstellungen: sperren.
+    let server: Awaited<ReturnType<typeof selectedServerRuntime>>
+    try { server = await selectedServerRuntime('Die Plugin-Aktion') } catch (err) { return err instanceof Error ? err.message : String(err) }
     const ui = await loadUISettings().catch(() => ({} as Record<string, unknown>))
     const ollama = ui.ollama as { selectedModel?: string; moduleModelOverrides?: Record<string, string> } | undefined
-    const model = ollama?.moduleModelOverrides?.[moduleId] || ollama?.selectedModel || ''
+    const model = server ? server.model : (ollama?.moduleModelOverrides?.[moduleId] || ollama?.selectedModel || '')
     return model && isModelHardLocked(model, moduleId)
       ? `Modell '${model}' ist für '${moduleId}' gesperrt (Hard-Lock)`
       : null
@@ -4023,8 +4040,7 @@ const ollamaCapabilityResolver = new OllamaCapabilityResolver({
 // über diese Funktion: nur ganzzahlige Ports 1–65535, alles andere fällt auf den
 // Default. Keine String-Coercion ("1234abc" wird NICHT zu 1234).
 function getLMStudioUrl(port: unknown = LM_STUDIO_DEFAULT_PORT): string {
-  const valid = typeof port === 'number' && Number.isInteger(port) && port >= 1 && port <= 65535
-  return `http://127.0.0.1:${valid ? port : LM_STUDIO_DEFAULT_PORT}`
+  return localServerBaseUrl(port)
 }
 
 // Strippen von Inhalten, die als UNTRUSTED in einen LLM-Prompt gehen.
@@ -4593,6 +4609,21 @@ interface OllamaRequest {
 ipcMain.handle('ollama-generate', async (event, request: OllamaRequest) => {
   console.log('[Ollama] Generate request:', request.action, 'with model:', request.model)
 
+  // Gewählte Laufzeit macht alles (12.12.2026): ist ein lokaler Server gewählt und kein
+  // Cloud-Anbieter verlangt, übernimmt dessen Standardmodell — auch für Aufrufer, die diesen
+  // Handler unabhängig von der Laufzeit rufen (Graph-Ansicht). Kein stilles Ausweichen.
+  if (!request.cloud?.model) {
+    try {
+      const genRoute = await activeServerRoute('Die KI-Aktion')
+      if (genRoute) {
+        const { cloud: _cloud, ...rest } = request
+        return lmstudioGenerateHandler(event, { ...rest, model: genRoute.model, port: genRoute.runtime.port })
+      }
+    } catch (err) {
+      return { success: false, error: err instanceof Error ? err.message : String(err), model: request.model, action: request.action }
+    }
+  }
+
   try {
     // System-Prompts für verschiedene Aktionen
     const systemPrompts: Record<string, string> = {
@@ -4752,13 +4783,15 @@ ipcMain.handle('tasks-suggest-tags', async (_event, request: {
   existingTags?: string[]
 }) => {
   try {
-    const requestedModel = (request.model || '').trim()
+    // Gewählte Laufzeit macht alles: bei einem lokalen Server dessen Standardmodell.
+    const route = await activeServerRoute('Die Aufgaben-Analyse')
+    const requestedModel = route ? route.model : (request.model || '').trim()
     if (!requestedModel) return { success: false, error: 'Kein Modell konfiguriert' }
     if (isModelHardLocked(requestedModel, 'task-extraction')) {
       return { success: false, error: `Modell „${requestedModel}" ist für die Aufgaben-Analyse gesperrt (Prompt-Injection-Risiko). Bitte ein geeignetes Modell wählen.` }
     }
     // „KI nur auf diesem Rechner": Aufgaben stammen oft aus Mails (personenbezogen).
-    const model = await assertLocalOllamaModel(requestedModel)
+    const model = route ? route.model : await assertLocalOllamaModel(requestedModel)
 
     const safeTask = sanitizeUntrustedText(String(request.taskText || '')).slice(0, 600)
     const safeTitle = sanitizeUntrustedText(String(request.noteTitle || '')).slice(0, 200)
@@ -4780,6 +4813,10 @@ END_UNTRUSTED_CONTEXT
 
 Antworte nur mit dem JSON-Array:`
 
+    let raw: string
+    if (route) {
+      raw = await serverComplete(route, [{ role: 'user', content: prompt }], { temperature: 0.2, maxTokens: 120, telemetryModule: 'task-extraction' })
+    } else {
     const startedAt = Date.now()
     const response = await fetch(`${OLLAMA_API_URL}/api/generate`, {
       method: 'POST',
@@ -4797,7 +4834,8 @@ Antworte nur mit dem JSON-Array:`
     }
     const data = await response.json() as { response?: string } & OllamaTimings
     recordLlmRun(fromOllamaResponse(data, { module: 'task-extraction', model, wallMs: Date.now() - startedAt, at: startedAt }))
-    const raw = String(data.response || '')
+    raw = String(data.response || '')
+    }
 
     // JSON-Array herausparsen, Fallback auf #-/kommagetrennte Tokens.
     let parsed: string[] = []
@@ -4848,9 +4886,11 @@ ipcMain.handle('brain-consolidate-day', wrapIpcWithOllamaActivity('brain', async
       return { success: false, error: 'vaultPath fehlt' }
     }
     assertApprovedVault(input.vaultPath, 'brain-consolidate-day')
-    if (!input.model || typeof input.model !== 'string') {
+    // Ein lokaler Server bringt sein Modell selbst mit — das Modell aus dem Fenster zählt nur bei Ollama (agy F10).
+    if ((!input.model || typeof input.model !== 'string') && !(await selectedServerRuntime('Das Gehirn'))) {
       return { success: false, error: 'Modell fehlt' }
     }
+    if (typeof input.model !== 'string') input = { ...input, model: '' }
     return await consolidateDay(input, assertSafePath)
   } catch (err) {
     return {
@@ -4962,9 +5002,10 @@ ipcMain.handle('project-status-crystallize', async (_event, input: ProjectStatus
     if (!input.projectFolderRel || typeof input.projectFolderRel !== 'string') {
       return { success: false, error: 'projectFolderRel fehlt' }
     }
-    if (!input.model || typeof input.model !== 'string') {
+    if ((!input.model || typeof input.model !== 'string') && !(await selectedServerRuntime('Der Projekt-Status'))) {
       return { success: false, error: 'Modell fehlt — bitte in den Einstellungen ein Ollama-Modell wählen' }
     }
+    if (typeof input.model !== 'string') input = { ...input, model: '' }
     if (input.language !== 'de' && input.language !== 'en') {
       return { success: false, error: 'Language ungültig (de | en erwartet)' }
     }
@@ -5013,9 +5054,9 @@ ipcMain.handle('project-status-generate-synonyms', async (
   try {
     if (!vaultPath || typeof vaultPath !== 'string') return { success: false, error: 'vaultPath fehlt' }
     if (!projectFolderRel || typeof projectFolderRel !== 'string') return { success: false, error: 'projectFolderRel fehlt' }
-    if (!model || typeof model !== 'string') return { success: false, error: 'Modell fehlt' }
+    if ((!model || typeof model !== 'string') && !(await selectedServerRuntime('Die Projekt-Synonyme'))) return { success: false, error: 'Modell fehlt' }
     assertApprovedVault(vaultPath, 'project-status-generate-synonyms')
-    const cache = await generateProjectSynonyms(vaultPath, projectFolderRel, model)
+    const cache = await generateProjectSynonyms(vaultPath, projectFolderRel, typeof model === 'string' ? model : '')
     return { success: true, cache }
   } catch (err) {
     return { success: false, error: err instanceof Error ? err.message : 'Unbekannter Fehler' }
@@ -5141,16 +5182,14 @@ ipcMain.handle('project-status-set-status', async (
 // einen normalen Chat-Model auf eine Relevanz-Bewertung im JSON-Format.
 ipcMain.handle('ollama-rerank-pair', async (_event, model: string, query: string, document: string) => {
   try {
+    // Gewählte Laufzeit macht alles: bei einem lokalen Server bewertet dessen Standardmodell.
+    const rerankRoute = await activeServerRoute('Die Bewertung ähnlicher Notizen')
+    if (rerankRoute) model = rerankRoute.model
     const controller = new AbortController()
     const timeoutId = setTimeout(() => controller.abort(), 30000)
     const startedAt = Date.now()
 
-    const response = await fetch(`${OLLAMA_API_URL}/api/chat`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model,
-        messages: [
+    const rerankMessages: Array<{ role: 'system' | 'user'; content: string }> = [
           {
             role: 'system',
             content: 'Du bewertest die thematische Relevanz eines Dokuments für eine Suchanfrage auf einer Skala von 0 (keine Verbindung) bis 1 (identisches Thema). Antworte ausschließlich mit JSON im Format {"relevance": <Zahl zwischen 0 und 1>}. Kein Fließtext, keine Erklärung, keine Markdown-Backticks.'
@@ -5162,7 +5201,18 @@ ipcMain.handle('ollama-rerank-pair', async (_event, model: string, query: string
             // Bei Nicht-Thinking-Modellen wie gemma4 wird der String einfach ignoriert.
             content: `/no_think\n\nAnfrage:\n${query}\n\nDokument:\n${document}`
           }
-        ],
+        ]
+    let content: string
+    if (rerankRoute) {
+      clearTimeout(timeoutId)
+      content = await serverComplete(rerankRoute, rerankMessages, { temperature: 0, maxTokens: 80, responseFormat: 'json', telemetryModule: 'smart-connections', timeoutMs: 30000 })
+    } else {
+    const response = await fetch(`${OLLAMA_API_URL}/api/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model,
+        messages: rerankMessages,
         // Kein `format: 'json'` — Ollamas Stream-Constraint hat Gemma4 still abgewürgt
         // (300 Tokens generiert, message.content="" weil keiner durch den JSON-Validator kam).
         // Wir vertrauen dem System-Prompt + parsen toleranter im Fallback unten.
@@ -5189,7 +5239,8 @@ ipcMain.handle('ollama-rerank-pair', async (_event, model: string, query: string
 
     // Fallback auf `thinking`-Feld falls `think: false` doch ignoriert wurde (z.B. weil
     // Ollama-Version zu alt oder Modell anders implementiert).
-    const content = data.message?.content || data.message?.thinking || ''
+    content = data.message?.content || data.message?.thinking || ''
+    }
 
     // Erste Wahl: sauberes JSON parsen.
     try {
@@ -5454,12 +5505,17 @@ Stelle EINE Prüf-Frage zum Text — oder reagiere als Prüfer auf die letzte An
     // Bilder (Petrol-Chat, Rev. 7 Punkt 22): Bytes, Verlaufsregel, Weg und Freigabe prüft der
     // Main am wirklichen Request, bevor ein Bild in eine Anbieter-Nutzlast geht (Codex F40).
     const imageProvider: 'openrouter' | 'llmbase' = cloud?.provider === 'llmbase' ? 'llmbase' : 'openrouter'
+    // Gewählte Laufzeit macht alles (12.12.2026): ist ein lokaler Server gewählt, antwortet dessen
+    // Standardmodell — auch dem E-Mail-Assistenten, der diesen Handler unabhängig von der Laufzeit
+    // ruft. Das vom Fenster genannte Modell (ein Ollama-Name) ruht. VOR der Bildprüfung
+    // entschieden, damit die nicht erst Ollama nach einem ruhenden Modell fragt (agy F10).
+    const chatRoute = cloud?.model ? null : await activeServerRoute(chatMode === 'email' ? 'Der E-Mail-Assistent' : 'Der Chat')
     const imageReq = await prepareChatImageRequest({
       mode: chatMode,
       web: false,
       messages,
       images,
-      ollamaModel: model,
+      ...(chatRoute ? { lmstudio: true } : { ollamaModel: model }),
       cloud: cloud?.model ? { provider: imageProvider, model: cloud.model.trim() } : null,
       consent: (await loadUISettings().catch(() => ({} as Record<string, unknown>))).chatImageCloudConsent,
       cloudCatalog: async () => {
@@ -5544,6 +5600,28 @@ Stelle EINE Prüf-Frage zum Text — oder reagiere als Prüfer auf die letzte An
       } finally {
         clearTimeout(timeoutC)
       }
+    }
+
+    // Lokaler Server (oben entschieden). Bilder gehen hier nicht mit.
+    if (chatRoute) {
+      if (imageReq.kind === 'ok' && imageReq.imageTokens > 0) {
+        event.sender.send(doneChannel)
+        return { success: false, error: `Bilder gehen auf diesem Weg nicht an ${chatRoute.runtime.name}. Es wurde nichts gesendet.` }
+      }
+      const controllerS = new AbortController()
+      timeout = setTimeout(() => controllerS.abort(), 300000)
+      linkPetrolAbort(petrolReq, controllerS)
+      const full = await streamPetrolWebModel(
+        { model: chatRoute.model, backend: 'lmstudio', lmStudioPort: chatRoute.runtime.port, cloud: null } as unknown as PetrolWebParams,
+        allMessages.map(m => ({ role: m.role as 'system' | 'user' | 'assistant', content: m.content })),
+        controllerS.signal,
+        sendChunk,
+        undefined,
+        false,
+        { serverName: chatRoute.runtime.name, telemetryModule: chatMode === 'email' ? 'mail-summary' : 'chat' }
+      )
+      event.sender.send(doneChannel)
+      return { success: true, response: full }
     }
 
     // „KI nur auf diesem Rechner": Notiz-Chat, Petrol-Chat und Mail-Assistent laufen hier direkt
@@ -5708,7 +5786,9 @@ async function streamPetrolWebModel(
   onDelta: (delta: string) => void,
   numCtx?: number,
   /** Planen/Wählen der gründlichen Suche: kurze JSON-Antwort, kein verdecktes Nachdenken (Ollama). */
-  noThink = false
+  noThink = false,
+  /** Serverweg aus `ollama-chat`: Name für Fehlertexte, Modul für die Messung (agy F10). */
+  via?: { serverName?: string; telemetryModule?: 'chat' | 'mail-summary' }
 ): Promise<string> {
   const controller = new AbortController()
   const onAbort = () => controller.abort()
@@ -5735,7 +5815,7 @@ async function streamPetrolWebModel(
       body: JSON.stringify({ model: webModel, messages, stream: true, ...(!isLmStudio && numCtx ? { options: { num_ctx: numCtx } } : {}), ...(!isLmStudio && noThink ? { think: false } : {}) }),
       signal: controller.signal
     })
-    if (!response.ok || !response.body) throw new Error(isLmStudio ? `LM Studio API Fehler: ${response.status}` : friendlyOllamaError(response.status, await response.text().catch(() => ''), params.model))
+    if (!response.ok || !response.body) throw new Error(isLmStudio ? `${via?.serverName ?? 'LM Studio'} API Fehler: ${response.status}` : friendlyOllamaError(response.status, await response.text().catch(() => ''), params.model))
     const reader = response.body.getReader()
     const decoder = new TextDecoder()
     let full = ''
@@ -5781,7 +5861,7 @@ async function streamPetrolWebModel(
       }
       if (done) break
     }
-    const localRun = lastTimings ? fromLocalServerResponse(lastTimings, { module: 'chat', model: params.model, wallMs: Date.now() - startedAt, at: startedAt, firstTokenMs }) : null
+    const localRun = lastTimings ? fromLocalServerResponse(lastTimings, { module: via?.telemetryModule ?? 'chat', model: params.model, wallMs: Date.now() - startedAt, at: startedAt, firstTokenMs }) : null
     if (localRun) recordLlmRun(localRun)
     return full
   } finally {
@@ -7025,9 +7105,17 @@ interface LMStudioRequest {
   contextAttachmentIds?: string[]
 }
 
-ipcMain.handle('lmstudio-generate', async (event, request: LMStudioRequest) => {
+const lmstudioGenerateHandler = async (event: IpcMainInvokeEvent, request: LMStudioRequest) => {
   console.log('[LM Studio] Generate request:', request.action, 'with model:', request.model)
   const port = request.port || LM_STUDIO_DEFAULT_PORT
+  // Welcher Server hinter dem Port steht, sagen die gespeicherten Einstellungen: Name für die
+  // Fehlermeldung, und bei llama.cpp wird das Nachdenken abgestellt (dort gemessen; agy F04).
+  // PolyStrata und LM Studio bekommen den Abschalter hier NICHT (auf diesem schon länger
+  // genutzten Weg erst nach einer Messung unter Windows), aber die Token-Reserve: ohne sie
+  // verbraucht ein denkendes Modell die 500 Token von „Zusammenfassen“, bevor es antwortet (agy G02).
+  const actionServer = await selectedServerRuntime('Die KI-Aktion').catch(() => null)
+  const actionServerName = actionServer?.name ?? 'LM Studio'
+  const thinkReserve = actionServer?.kind === 'llamacpp' ? 0 : THINKING_RESERVE_TOKENS
 
   try {
     // System-Prompts für verschiedene Aktionen (gleich wie Ollama)
@@ -7084,9 +7172,10 @@ ipcMain.handle('lmstudio-generate', async (event, request: LMStudioRequest) => {
             { role: 'user', content: buildUserMessage(chunks[i], i) }
           ],
           temperature: (request.action === 'translate' || request.action === 'ocr-cleanup') ? 0.3 : 0.7,
-          max_tokens: isLongOutputAction
+          max_tokens: thinkReserve + (isLongOutputAction
             ? Math.min(16384, Math.max(2048, Math.ceil(chunks[i].length / 2)))
-            : (request.action === 'summarize' ? 500 : 2000),
+            : (request.action === 'summarize' ? 500 : 2000)),
+          ...(actionServer?.kind === 'llamacpp' ? { chat_template_kwargs: { enable_thinking: false } } : {}),
           stream: false
         }),
         signal: AbortSignal.timeout(30 * 60_000)
@@ -7095,11 +7184,13 @@ ipcMain.handle('lmstudio-generate', async (event, request: LMStudioRequest) => {
       if (!response.ok) {
         const errorText = await response.text()
         console.error('[LM Studio] API error:', errorText)
-        throw new Error(`LM Studio API Fehler: ${response.status}`)
+        throw new Error(`${actionServerName} API Fehler: ${response.status}`)
       }
 
       const data = await response.json()
-      const result = data.choices?.[0]?.message?.content || ''
+      const result = stripStrayThink(data.choices?.[0]?.message?.content || '')
+      // Leer heißt: nichts geschrieben oder nur gedacht — melden statt den Text durch nichts zu ersetzen.
+      if (!result) throw new Error(`${actionServerName} lieferte eine leere Antwort („${request.model}“). Das Modell hat möglicherweise nur nachgedacht.`)
       const localRun = fromLocalServerResponse(data, { module: moduleForAiAction(request.action), model: request.model, wallMs: Date.now() - chunkStartedAt, at: chunkStartedAt })
       if (localRun) recordLlmRun(localRun)
       console.log('[LM Studio] Response received:', {
@@ -7130,7 +7221,8 @@ ipcMain.handle('lmstudio-generate', async (event, request: LMStudioRequest) => {
       action: request.action
     }
   }
-})
+}
+ipcMain.handle('lmstudio-generate', lmstudioGenerateHandler)
 
 // Chat mit Kontext (für Notes Chat) - LM Studio Version
 const lmstudioChatHandler = async (event: IpcMainInvokeEvent, model: string, messages: Array<{ role: string; content: string; imageIds?: string[] }>, context: string, chatMode: 'direct' | 'socratic' | 'grill' | 'petrol' = 'direct', port: number = LM_STUDIO_DEFAULT_PORT, contextAttachmentIds?: string[], requestId?: string, webTopics?: unknown, images?: unknown) => {
@@ -9473,7 +9565,14 @@ async function quizLlmComplete(
   cloud: { model: string; provider?: string } | null | undefined,
   opts: { temperature: number; maxTokens: number },
   /** Prüfung nach der Schlüsselauflösung, unmittelbar vor JEDEM Cloud-Sendeversuch (wirft = nichts geht hinaus). */
-  beforeCloudSend?: () => Promise<void>
+  beforeCloudSend?: () => Promise<void>,
+  /**
+   * Vom Aufrufer bereits entschiedener Weg: eine Route = lokaler Server, `null` = Ollama mit dem
+   * übergebenen (vom Aufrufer geprüften) Modell. Ohne Angabe wird hier entschieden. Wer vorher
+   * selbst entscheidet, MUSS das Ergebnis durchreichen — sonst liegen zwei Entscheidungen
+   * hintereinander, und ein Wechsel dazwischen schickt Notizinhalte an ein ungeprüftes Modell (agy F02).
+   */
+  presetRoute?: ServerRoute | null
 ): Promise<string> {
   if (cloud?.model) {
     const cloudResolved = await resolveCloudChatOptions(cloud)
@@ -9490,6 +9589,14 @@ async function quizLlmComplete(
       { ...cloudResolved.chatOptions, telemetryModule: 'quiz', temperature: opts.temperature, maxTokens: opts.maxTokens, responseFormat: 'json', beforeEachSend: beforeCloudSend }
     )
     return result.text.replace(/<think>[\s\S]*?<\/think>/g, '').trim()
+  }
+  // Gewählte Laufzeit macht alles: bei einem lokalen Server dessen Standardmodell.
+  const route = presetRoute !== undefined ? presetRoute : await activeServerRoute('Lernkarten und Quiz')
+  if (route) {
+    const text = await serverComplete(route,
+      [{ role: 'system', content: systemPrompt }, { role: 'user', content: userMessage }],
+      { telemetryModule: 'quiz', temperature: opts.temperature, maxTokens: opts.maxTokens, timeoutMs: 5 * 60 * 1000 })
+    return text.replace(/<think>[\s\S]*?<\/think>/g, '').trim()
   }
   const startedAt = Date.now()
   const response = await fetch(`${OLLAMA_API_URL}/api/chat`, {
@@ -9543,6 +9650,8 @@ CRITICAL: Output EXACTLY ${count} question objects. No markdown fences, no expla
 
     const userPrompt = `Generate exactly ${count} quiz questions (not fewer!) as a JSON array about this text:\n\n${trimmedContent}`
     let rawResponse: string
+    // Gewählte Laufzeit macht alles: bei einem lokalen Server dessen Standardmodell.
+    const quizRoute = cloud?.model ? null : await activeServerRoute('Das Quiz')
 
     if (cloud?.model) {
       // Cloud-Routing (OpenRouter/LLMBase): Quiz-Feature muss explizit freigeschaltet
@@ -9563,6 +9672,10 @@ CRITICAL: Output EXACTLY ${count} question objects. No markdown fences, no expla
       )
       console.log(`[Quiz] ${cloudResolved.provider} response received in ${Date.now() - startTime}ms`)
       rawResponse = result.text
+    } else if (quizRoute) {
+      rawResponse = await serverComplete(quizRoute,
+        [{ role: 'system', content: systemPrompt }, { role: 'user', content: userPrompt }],
+        { telemetryModule: 'quiz', temperature: 0.7, maxTokens: 4000, timeoutMs: 5 * 60 * 1000 })
     } else {
       // Timeout nach 180 Sekunden (Reasoning-Modelle wie Qwen3.5 brauchen länger)
       const controller = new AbortController()
@@ -9961,8 +10074,20 @@ ipcMain.handle('petrol-conv-flashcards', async (event, vaultPath: unknown, id: u
   let model = typeof r.model === 'string' ? r.model : ''
   // Zusammenfassung eines Zeitraums: sie enthält Notizen, die der Index ausschließt (Mails). Die
   // Freigabe „Notizen im Chat“ deckt das nicht — nie über einen Cloud-Anbieter (agy F35).
-  if (src.localOnly && (cloud || r.backend === 'lm-studio')) {
-    return { success: false, error: 'Diese Zusammenfassung stammt aus den Notizen eines Zeitraums und bleibt auf diesem Rechner. Lernkarten daraus gehen nur mit einem lokalen Ollama-Modell. Es wurde nichts gesendet.' }
+  if (src.localOnly && cloud) {
+    return { success: false, error: 'Diese Zusammenfassung stammt aus den Notizen eines Zeitraums und bleibt auf diesem Rechner. Lernkarten daraus gehen nur mit einem lokalen Modell. Es wurde nichts gesendet.' }
+  }
+  // Gewählte Laufzeit macht alles (12.12.2026): ist ein lokaler Server gewählt, schreibt dessen
+  // Standardmodell die Karten — auch bei Notiz-Antworten: der Server liegt immer auf 127.0.0.1
+  // (siehe llm/localRuntime.ts). Die Laufzeit kommt aus den gespeicherten Einstellungen, nicht
+  // aus `r.backend`, und wird genau EINMAL entschieden und durchgereicht (agy F02).
+  let cardRoute: ServerRoute | null = null
+  if (!cloud) {
+    try {
+      cardRoute = await activeServerRoute('Lernkarten aus dieser Antwort')
+    } catch (err) {
+      return { success: false, error: err instanceof Error ? err.message : String(err) }
+    }
   }
   if (src.noteContent) {
     if (cloud) {
@@ -9970,24 +10095,20 @@ ipcMain.handle('petrol-conv-flashcards', async (event, vaultPath: unknown, id: u
       if (!isPetrolVaultCloudAllowed(cloud, ui.ollama as { openrouter?: CloudProviderSettings; llmbase?: CloudProviderSettings } | undefined)) {
         return { success: false, error: 'Diese Antwort stammt aus deinen Notizen. Für Lernkarten über diesen Cloud-Anbieter fehlt die Freigabe „Notizen im Chat“ (Einstellungen → KI & Modelle → Cloud-Anbieter). Es wurde nichts gesendet.' }
       }
-    } else if (r.backend === 'lm-studio') {
-      return { success: false, error: 'Diese Antwort stammt aus deinen Notizen. Lernkarten daraus gehen nur mit einem Ollama-Modell oder einem freigegebenen Cloud-Anbieter.' }
-    } else {
+    } else if (!cardRoute) {
       try { model = (await resolveLocalModel(model, { fresh: true })).name } catch (err) { return { success: false, error: describeLocalModelError(err) } }
     }
-  } else if (!cloud && r.backend === 'lm-studio') {
-    return { success: false, error: 'Lernkarten gehen nicht über LM Studio.' }
   }
   const NOT_ALLOWED = 'Diese Antwort stammt aus deinen Notizen. Für Lernkarten über diesen Cloud-Anbieter fehlt die Freigabe „Notizen im Chat“ (Einstellungen → KI & Modelle → Cloud-Anbieter). Es wurde nichts gesendet.'
   // Notiz-Antwort über Cloud: die Freigabe ein zweites Mal NACH der Schlüsselauflösung (Codex F14).
   const guard = src.noteContent && cloud
     ? async () => { if (!(await petrolVaultCloudAllowedNow(cloud))) throw new Error(NOT_ALLOWED) }
     : undefined
-  return generateFlashcards(model, chatAnswerCardSource(src.question, src.answer), 12, chatCardSourceLabel(src.question), cloud, guard)
+  return generateFlashcards(model, chatAnswerCardSource(src.question, src.answer), 12, chatCardSourceLabel(src.question), cloud, guard, cloud ? undefined : cardRoute)
 })
 
-async function generateFlashcards(model: string, content: string, count: number, sourcePath: string, cloud?: { model: string; provider?: string } | null, beforeCloudSend?: () => Promise<void>) {
-  console.log(`[Flashcards] Generating up to ${count} cards for: ${sourcePath} (${cloud?.model ? `openrouter/${cloud.model}` : model})`)
+async function generateFlashcards(model: string, content: string, count: number, sourcePath: string, cloud?: { model: string; provider?: string } | null, beforeCloudSend?: () => Promise<void>, presetRoute?: ServerRoute | null) {
+  console.log(`[Flashcards] Generating up to ${count} cards for: ${sourcePath} (${cloud?.model ? `openrouter/${cloud.model}` : presetRoute ? `${presetRoute.runtime.kind}/${presetRoute.model}` : model})`)
   try {
     const maxContentLength = 25000
     const trimmedContent = content.length > maxContentLength
@@ -10012,7 +10133,7 @@ Create as many atomic cards as the text genuinely supports, but at most ${count}
 
     const userMessage = `Create high-quality atomic flashcards (at most ${count}) from this text:\n\n${trimmedContent}`
 
-    const responseText = await quizLlmComplete(model, systemPrompt, userMessage, cloud, { temperature: 0.4, maxTokens: 4000 }, beforeCloudSend)
+    const responseText = await quizLlmComplete(model, systemPrompt, userMessage, cloud, { temperature: 0.4, maxTokens: 4000 }, beforeCloudSend, presetRoute)
 
     // Array, {"cards": [...]} (JSON-Modus der Cloud-Anbieter erzwingt ein Objekt) oder Einzelkarte.
     const cleanCards = parseFlashcardReply(responseText, count)
@@ -10913,7 +11034,7 @@ ipcMain.handle('email-extract-event', async (_event, payload: {
   /** Bezugsdatum fuer relative Angaben wie „naechsten Freitag", ISO. */
   todayIso: string
 }) => {
-  const requestedModel = (payload.model || '').trim()
+  let requestedModel = (payload.model || '').trim()
   // Sperre „KI nur auf diesem Rechner" (Cloud oder nicht-lokales Ollama-Modell) als normale
   // Fehlermeldung zurückgeben, nicht als abgelehnten IPC-Aufruf.
   let cloudResolved: Awaited<ReturnType<typeof resolveCloudChatOptions>> = null
@@ -10925,12 +11046,22 @@ ipcMain.handle('email-extract-event', async (_event, payload: {
   if (payload.cloud?.model && !cloudResolved) {
     return { success: false, error: 'Cloud ist fuer die Termin-Erkennung aktiviert, aber kein API-Key hinterlegt.' }
   }
+  // Gewählte Laufzeit macht alles: bei einem lokalen Server dessen Standardmodell.
+  let eventRoute: Awaited<ReturnType<typeof activeServerRoute>> = null
+  if (!cloudResolved) {
+    try {
+      eventRoute = await activeServerRoute('Die Termin-Erkennung')
+    } catch (err) {
+      return { success: false, error: err instanceof Error ? err.message : String(err) }
+    }
+    if (eventRoute) requestedModel = eventRoute.model
+  }
   if (!cloudResolved && !requestedModel) return { success: false, error: 'Kein Modell konfiguriert' }
   if (!cloudResolved && isModelHardLocked(requestedModel, 'task-extraction')) {
     return { success: false, error: `Modell „${requestedModel}" ist fuer die Termin-Erkennung gesperrt (Prompt-Injection-Risiko).` }
   }
   let model = requestedModel
-  if (!cloudResolved) {
+  if (!cloudResolved && !eventRoute) {
     try {
       model = await assertLocalOllamaModel(requestedModel)
     } catch (err) {
@@ -10985,6 +11116,12 @@ ipcMain.handle('email-extract-event', async (_event, payload: {
       const res = await llmChat(
         [{ role: 'system', content: systemPrompt }, { role: 'user', content: prompt }],
         { ...cloudResolved.chatOptions, telemetryModule: 'task-extraction', responseFormat: 'json', temperature: 0.1 },
+      )
+      responseText = res.text || ''
+    } else if (eventRoute) {
+      const res = await llmChat(
+        [{ role: 'system', content: systemPrompt }, { role: 'user', content: prompt }],
+        { ...eventRoute.chatOptions, telemetryModule: 'task-extraction', responseFormat: 'json', temperature: 0.1, maxTokens: 400 },
       )
       responseText = res.text || ''
     } else {
@@ -11716,7 +11853,9 @@ ipcMain.handle('zettel-suggest-meta', async (_event, request: {
   candidateTags?: string[]
 }) => {
   try {
-    const model = (request.model || '').trim()
+    // Gewählte Laufzeit macht alles: bei einem lokalen Server dessen Standardmodell.
+    const route = await activeServerRoute('Der Zettel-Vorschlag')
+    const model = route ? route.model : (request.model || '').trim()
     if (!model) return { success: false, error: 'Kein Modell konfiguriert' }
     if (isModelHardLocked(model, 'task-extraction')) {
       return { success: false, error: `Modell „${model}" ist für diese Analyse gesperrt (Prompt-Injection-Risiko). Bitte ein geeignetes Modell wählen.` }
@@ -11745,6 +11884,10 @@ END_UNTRUSTED_CONTEXT
 
 Antworte nur mit dem JSON-Objekt:`
 
+    let raw: string
+    if (route) {
+      raw = await serverComplete(route, [{ role: 'user', content: prompt }], { temperature: 0.3, maxTokens: 200, telemetryModule: 'zettel' })
+    } else {
     const startedAt = Date.now()
     const response = await fetch(`${OLLAMA_API_URL}/api/generate`, {
       method: 'POST',
@@ -11762,7 +11905,8 @@ Antworte nur mit dem JSON-Objekt:`
     }
     const data = await response.json() as { response?: string } & OllamaTimings
     recordLlmRun(fromOllamaResponse(data, { module: 'zettel', model, wallMs: Date.now() - startedAt, at: startedAt }))
-    const raw = String(data.response || '')
+    raw = String(data.response || '')
+    }
 
     // JSON-Objekt parsen; Fallbacks: Array-Regex für Tags, Emoji-Filter über die Rohantwort.
     let parsedTags: string[] = []

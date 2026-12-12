@@ -4,6 +4,7 @@ import { NOTE_KINDS } from '../utils/noteKind'
 import { startDictation, type DictationHandle } from '../utils/voice/stt'
 import { useVoiceStore } from '../stores/voiceStore'
 import { useUIStore } from '../stores/uiStore'
+import { effectiveModuleModel } from '../../shared/localServer'
 import { ensureTransformersModel } from '../utils/voice/transformersStt'
 
 interface Category {
@@ -343,9 +344,9 @@ export default function TransportCapture(): React.ReactElement {
   const handleSuggestMeta = async (): Promise<void> => {
     if (isSuggesting) return
     const ollama = useUIStore.getState().ollama
-    const model = ollama?.moduleModelOverrides?.['task-extraction'] || ollama?.selectedModel || ''
+    const model = effectiveModuleModel({ backend: ollama?.backend, selected: ollama?.selectedModel, override: ollama?.moduleModelOverrides?.['task-extraction'] })
     if (!model) {
-      showStatusToast('Kein Ollama-Modell konfiguriert.', 'error')
+      showStatusToast('Kein Modell konfiguriert.', 'error')
       return
     }
     if (!zettelTitle.trim() && !zettelQuote.trim() && !zettelThought.trim()) {

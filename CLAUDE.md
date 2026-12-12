@@ -176,7 +176,7 @@ Globale Variablen in `styles/index.css`. Komponenten-CSS ist colocated.
 
 ### Brain — lokales Tagesgedächtnis
 - Pfad: `main/brain/dailyConsolidation.ts`.
-- **Hardcoded `localhost:11434` (Ollama)** — Privacy-Constraint. **Niemals** auf den generischen LLM-Provider-Switch umstellen, sonst geht die Marketing-Aussage „verlässt nie deinen Rechner" verloren.
+- **Nur auf diesem Rechner** — Privacy-Constraint. Zwei Wege, sonst keiner: Ollama fest auf `localhost:11434`, oder (seit 12.12.2026, Nutzerentscheidung) der als Laufzeit gewählte lokale Server — llama.cpp, PolyStrata oder LM Studio — auf fest `127.0.0.1` (`activeServerRoute`, `main/llm/localRuntime.ts`; kein weitergehender Nachweis). Cloud-Anbieter werden abgewiesen. **Niemals** auf den generischen LLM-Provider-Switch umstellen, sonst geht die Marketing-Aussage „verlässt nie deinen Rechner" verloren.
 - Sensoren: berührte Notizen (aus `contextMemory` + Datei-mtime), erledigte Tasks, empfangene/beantwortete Mails, optional Daily-Note-Body (≤2000 Zeichen).
 - Output: 4-Sektionen-Schema (Heute im Fokus / Was ich gemacht habe / Offene Fäden / Beobachtung) mit Frontmatter `type: brain-day`.
 - **Wikilink-Postprocessor** in `dailyConsolidation.ts`: wickelt exakte Titel im Output in `[[…]]`, falls Modell die Regel ignoriert.

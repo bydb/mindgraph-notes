@@ -17,6 +17,7 @@ import { EmailRelevanceRulesSection } from './EmailRelevanceRulesSection'
 import type { TabTFn } from './settingsTypes'
 import { isMicrosoftAccountId } from '../../../shared/emailAccountKind'
 import { MicrosoftAccountCard, MicrosoftAddRows } from './EmailMicrosoftAccounts'
+import { isLocalServerBackend, localServerName } from '../../../shared/localServer'
 import {
   PageHeader, SectionTitle, Card, ServiceHead, IconTile, Row, Note, Details, Toggle, Select, Button,
   NumberInput, TextInput, SecretField, Textarea, ModuleOffCard, StatusChip
@@ -214,6 +215,9 @@ export const EmailSettingsTab: React.FC<{ t: TabTFn; ollamaModels: Array<{ name:
             <Row label={t('settings.email.autoAnalyze')} htmlFor="mail-autoanalyze">
               <Toggle id="mail-autoanalyze" checked={email.autoAnalyze} onChange={v => setEmail({ autoAnalyze: v })} />
             </Row>
+            {isLocalServerBackend(ollama.backend) && (
+              <Note>{t('settings.email.analysisModelDormant', { server: localServerName(ollama.localServer), model: ollama.selectedModel || '–' })}</Note>
+            )}
             <Row label={t('settings.email.analysisModel')} hint={t('settings.email.analysisModelHint')} anchor="email-analysis-model" stacked>
               <ModelPicker
                 // SENTINEL nur als value zeigen, wenn der Cloud-Provider wirklich verfügbar ist —

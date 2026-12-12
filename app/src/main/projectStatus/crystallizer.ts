@@ -34,6 +34,7 @@ import { parseExcel, sheetToMarkdownTable } from '../office/officeService'
 import { ensureIndex as ragEnsureIndex, retrieve as ragRetrieve } from '../rag/retrieve'
 import { recordLlmRun } from '../llm/telemetry'
 import { fromOllamaResponse, type OllamaTimings } from '../../shared/llmTelemetry'
+import { activeServerRoute, serverComplete } from '../llm/localRuntime'
 
 const OLLAMA_LOCAL_URL = 'http://localhost:11434'
 const DEFAULT_BRAIN_FOLDER = '800 - 🧠 brain'
@@ -768,7 +769,8 @@ function buildDraftFrontmatter(
   inboxNotes: ProjectStatusSourceFile[],
   emailNotes: ProjectStatusSourceFile[],
   language: 'de' | 'en',
-  generatedAtIso: string
+  generatedAtIso: string,
+  runtimeTag = 'ollama'
 ): string {
   const includedBrain = brainEntries.map(b => b.date).join(', ') || '(keine)'
   const inboxList = inboxNotes.map(n => n.name).slice(0, 8).join(' · ') || '(keine)'
@@ -780,7 +782,7 @@ type: project-status-draft
 project: "${escapeYaml(marker.project)}"
 week: ${weekTag}
 generated_at: ${generatedAtIso}
-generated_by: "ollama:${escapeYaml(model)}"
+generated_by: "${runtimeTag}:${escapeYaml(model)}"
 ki-modell: "${escapeYaml(model)}"
 ki-datum: ${generatedAtIso.slice(0, 10)}
 language: ${language}
@@ -860,13 +862,26 @@ export async function crystallizeProject(
   // 3) Prompt + LLM-Call
   const prompt = buildPrompt(marker, weekTag, brainEntries, projectFiles, inboxNotes, emailNotes, input.language)
 
+  // Gewählte Laufzeit macht alles (12.12.2026): bei einem lokalen Server dessen Standardmodell,
+  // sonst wie bisher Ollama mit dem vom Fenster genannten Modell. Kein stilles Ausweichen.
   let body: string
+  let usedModel = input.model
+  let runtimeTag = 'ollama'
   try {
-    body = await callOllama(input.model, prompt)
+    const route = await activeServerRoute('Der Projekt-Status')
+    if (route) {
+      usedModel = route.model
+      runtimeTag = route.runtime.kind
+      body = await serverComplete(route, [{ role: 'user', content: prompt }], {
+        temperature: 0.2, maxTokens: 1400, telemetryModule: 'crystallizer', timeoutMs: 10 * 60 * 1000
+      })
+    } else {
+      body = await callOllama(input.model, prompt)
+    }
   } catch (err) {
     return {
       success: false,
-      error: err instanceof Error ? err.message : 'Ollama-Aufruf fehlgeschlagen'
+      error: err instanceof Error ? err.message : 'Modell-Aufruf fehlgeschlagen'
     }
   }
 
@@ -886,7 +901,7 @@ export async function crystallizeProject(
 
   // 5) Schreiben
   const frontmatter = buildDraftFrontmatter(
-    marker, weekTag, input.model, brainEntries, inboxNotes, emailNotes, input.language, generatedAtIso
+    marker, weekTag, usedModel, brainEntries, inboxNotes, emailNotes, input.language, generatedAtIso, runtimeTag
   )
   const titlePrefix = input.language === 'de'
     ? `# ${marker.project} · Status ${weekTag}\n\n`

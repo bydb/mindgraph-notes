@@ -18,6 +18,7 @@ import type { EmailMessage } from '../../../shared/types'
 import { EventDraftCard } from './EventDraftCard'
 import { localDateString, localDateToAllDayIso, type CalendarEventDraft } from '../../../shared/calendarEvent'
 import { CLOUD_PROVIDER_META, cloudProviderForSentinel, isCloudProviderReady } from '../../../shared/llmBackend'
+import { effectiveModuleModel } from '../../../shared/localServer'
 
 const isMac = window.electronAPI.platform === 'darwin'
 
@@ -171,6 +172,7 @@ export const InboxPanel: React.FC<InboxPanelProps> = ({ onClose }) => {
   const ragEmbedModel = useUIStore(s => s.ollama.projectRagEmbeddingModel)
   const taskModelOverride = useUIStore(s => s.ollama.moduleModelOverrides?.['task-extraction'] || '')
   const globalModel = useUIStore(s => s.ollama.selectedModel || '')
+  const llmBackend = useUIStore(s => s.ollama.backend)
   const openrouterSettings = useUIStore(s => s.ollama.openrouter)
   const llmbaseSettings = useUIStore(s => s.ollama.llmbase)
   // Semantisches Re-Ranking ambiger Projekt-Kandidaten (nur Sortierung, kein Auto-Assign).
@@ -384,7 +386,7 @@ export const InboxPanel: React.FC<InboxPanelProps> = ({ onClose }) => {
       }
 
       const localChoice = analysisChoice && !cloudProvider ? analysisChoice : ''
-      const model = localChoice || taskModelOverride || globalModel || ''
+      const model = effectiveModuleModel({ backend: llmBackend, selected: globalModel, override: taskModelOverride, tabModel: localChoice })
       const cloud = cloudProvider && cloudSettings
         ? {
             provider: cloudProvider,
@@ -412,7 +414,7 @@ export const InboxPanel: React.FC<InboxPanelProps> = ({ onClose }) => {
     } finally {
       if (requestGeneration === eventRequestGeneration.current) setEventBusy(false)
     }
-  }, [selectedEmail, emailSettings.analysisModel, taskModelOverride, globalModel, openrouterSettings, llmbaseSettings, t])
+  }, [selectedEmail, emailSettings.analysisModel, taskModelOverride, globalModel, llmBackend, openrouterSettings, llmbaseSettings, t])
 
   const projectMatches = useMemo(() => {
     if (!selectedEmail || projects.length === 0) return []

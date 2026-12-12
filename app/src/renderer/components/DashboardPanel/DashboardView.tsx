@@ -1,3 +1,4 @@
+import { effectiveModuleModel } from '../../../shared/localServer'
 import React, { useEffect, useState, useCallback, useRef, useMemo } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { buildBrainSensors, getDayBoundsMs, loadDayLog } from '../../utils/brainSensors'
@@ -446,16 +447,18 @@ const ActivityWidget: React.FC<ActivityWidgetProps> = ({ snapshot, t, vaultPath,
   const hasFrequentContexts = memory.topNotes7d.length > 0
   const visibleContexts = hasFrequentContexts ? memory.topNotes7d : memory.recentNotes7d
   const maxContextScore = Math.max(1, ...visibleContexts.map(note => note.score))
-  const { ollamaEnabled, ollamaSelectedModel, brainModelOverride, language, brainFolderPath, dailyNoteFolderPath, dailyNoteDateFormat } = useUIStore(useShallow(s => ({
+  const { ollamaEnabled, ollamaSelectedModel, brainModelOverride, llmBackend, language, brainFolderPath, dailyNoteFolderPath, dailyNoteDateFormat } = useUIStore(useShallow(s => ({
     ollamaEnabled: s.ollama.enabled,
     ollamaSelectedModel: s.ollama.selectedModel,
     brainModelOverride: s.ollama.moduleModelOverrides?.brain || '',
+    llmBackend: s.ollama.backend,
     language: s.language,
     brainFolderPath: s.brain.folderPath,
     dailyNoteFolderPath: s.dailyNote.folderPath,
     dailyNoteDateFormat: s.dailyNote.dateFormat
   })))
-  const brainModel = brainModelOverride || ollamaSelectedModel
+  // Bei einem lokalen Server ruht die Modul-Vorgabe: das Gehirn läuft über dessen Standardmodell.
+  const brainModel = effectiveModuleModel({ backend: llmBackend, override: brainModelOverride, selected: ollamaSelectedModel })
   const [brainLoading, setBrainLoading] = useState(false)
   const [brainError, setBrainError] = useState<string>('')
   const [brainNotePath, setBrainNotePath] = useState<string>('')

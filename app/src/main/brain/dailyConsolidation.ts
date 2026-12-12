@@ -4,8 +4,11 @@ import type { BrainConsolidateInput, BrainConsolidateResult, BrainSensorNote } f
 import { isCloudModel } from '../../shared/modelCompatibility'
 import { recordLlmRun } from '../llm/telemetry'
 import { fromOllamaResponse } from '../../shared/llmTelemetry'
+import { activeServerRoute, serverComplete, type ServerRoute } from '../llm/localRuntime'
 
 const OLLAMA_LOCAL_URL = 'http://localhost:11434'
+// Der Ollama-Aufruf hat keine eigene Frist; der Serverweg bekommt eine großzügige.
+const SERVER_TIMEOUT_MS = 10 * 60 * 1000
 const DEFAULT_BRAIN_FOLDER = '800 - 🧠 brain'
 
 function sanitizeFolderPath(input: string | undefined): string {
@@ -239,7 +242,7 @@ function escapeYamlString(value: string): string {
   return value.replace(/[\\"]/g, '\\$&')
 }
 
-function buildFrontmatter(input: BrainConsolidateInput): string {
+function buildFrontmatter(input: BrainConsolidateInput, runtimeTag = 'ollama'): string {
   const tagCounts = new Map<string, number>()
   for (const note of input.sensors.notes) {
     for (const tag of note.tags) {
@@ -268,7 +271,7 @@ function buildFrontmatter(input: BrainConsolidateInput): string {
 type: brain-day
 date: ${input.date}
 generated_at: ${input.generatedAtIso}
-generated_by: "ollama:${escapeYamlString(input.model)}"
+generated_by: "${runtimeTag}:${escapeYamlString(input.model)}"
 ki-modell: "${escapeYamlString(input.model)}"
 ki-datum: ${input.date}
 language: ${input.language}
@@ -313,10 +316,23 @@ export async function consolidateDay(
   input: BrainConsolidateInput,
   safePath: (p: string, op: string) => Promise<string>
 ): Promise<BrainConsolidateResult> {
-  // Privacy-Hard-Constraint: Brain läuft ausschließlich lokal (localhost:11434).
+  // Privacy-Hard-Constraint: Das Gehirn läuft ausschließlich auf diesem Rechner. Zwei Wege:
+  //   - Ollama (localhost:11434), wenn Ollama die gewählte Laufzeit ist.
+  //   - der gewählte lokale Server (llama.cpp, PolyStrata, LM Studio) auf 127.0.0.1.
+  //     Nutzerentscheidung 12.12.2026 — ein Modell im Speicher statt zwei, und PolyStrata unter
+  //     Windows muss das Gehirn tragen. Die Adresse ist fest 127.0.0.1 (llm/localRuntime.ts);
+  //     einen weitergehenden Nachweis gibt es nicht. Cloud-Anbieter bleiben tabu.
+  // Die Laufzeit kommt aus den gespeicherten Einstellungen, nicht aus `input`.
+  let route: ServerRoute | null
+  try {
+    route = await activeServerRoute('Das Gehirn')
+  } catch (err) {
+    return { success: false, error: err instanceof Error ? err.message : 'Laufzeit nicht prüfbar' }
+  }
+  if (route) input = { ...input, model: route.model }
   // Ein Cloud-Tag (`:cloud`/`-cloud`) würde Ollama die Tagesinhalte (Notizen, Mails,
   // Tasks, Journal) an externe Server weiterleiten — niemals zulassen.
-  if (isCloudModel(input.model)) {
+  if (!route && isCloudModel(input.model)) {
     return {
       success: false,
       error: `Das Gehirn läuft nur lokal — das Cloud-Modell „${input.model}" ist hier nicht erlaubt (Tagesinhalte dürfen den Rechner nicht verlassen). Bitte ein lokales Modell wählen.`
@@ -327,11 +343,15 @@ export async function consolidateDay(
 
   let body: string
   try {
-    body = await callOllama(input.model, prompt)
+    body = route
+      ? stripCodeFences(await serverComplete(route, [{ role: 'user', content: prompt }], {
+          temperature: 0.2, maxTokens: 800, telemetryModule: 'brain', timeoutMs: SERVER_TIMEOUT_MS
+        }))
+      : await callOllama(input.model, prompt)
   } catch (err) {
     return {
       success: false,
-      error: err instanceof Error ? err.message : 'Ollama-Aufruf fehlgeschlagen'
+      error: err instanceof Error ? err.message : 'Modell-Aufruf fehlgeschlagen'
     }
   }
 
@@ -340,7 +360,7 @@ export async function consolidateDay(
   body = stripWikilinksFor(body, openedOnly.map(n => n.title))
   body = injectWikilinks(body, linkable.map(n => n.title))
 
-  const frontmatter = buildFrontmatter(input)
+  const frontmatter = buildFrontmatter(input, route ? route.runtime.kind : 'ollama')
   const content = `${frontmatter}\n\n${body}\n`
 
   const folderPath = sanitizeFolderPath(input.folderPath)

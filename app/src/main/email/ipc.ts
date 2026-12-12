@@ -18,6 +18,7 @@ import { parseRelevanceConfig, stripConfigBlock, buildReplyStats, computeHardSig
 import { isHardLocked as isModelHardLocked } from '../../shared/modelCompatibility'
 import { chat as llmChat, type ChatOptions as LlmChatOptions, type CloudChatBackend } from '../llm/chatClient'
 import { assertLocalOllamaModel } from '../llm/localOnlyGuard'
+import { activeServerRoute, type ServerRoute } from '../llm/localRuntime'
 import { loadEmailStore, saveEmailStore, mutateEmailStore, type EmailStoreData } from './store'
 import { buildImapOptions, type ImapEndpoint, type ImapSecret } from './connection'
 import { buildOutgoingMail, renderRawMessage, findMissingAttachments, renderBodyWithInlineImages, inlineImageTag, type OutgoingAttachment } from './outgoing'
@@ -1526,12 +1527,22 @@ Schlüsselwörter:
       // verlässt nie den Renderer. Fehlt der Key, bleibt es ein harter Fehler — wir
       // fallen NICHT still auf lokal zurück (sonst hängt schwache HW unbemerkt).
       let cloudResolved: Awaited<ReturnType<typeof resolveCloudChatOptions>> = null
+      // Gewählte Laufzeit macht alles (12.12.2026): ist ein lokaler Server (llama.cpp, PolyStrata,
+      // LM Studio) gewählt, analysiert dessen Standardmodell — das vom Fenster genannte Modell
+      // (eine Ollama-Vorgabe) ruht. Die Laufzeit kommt aus den gespeicherten Einstellungen; der
+      // Server liegt immer auf 127.0.0.1 (llm/localRuntime.ts), deshalb gilt die Route für den
+      // ganzen Stapel. Wirft → Fehlermeldung unten, nie stiller Lauf über Ollama.
+      let serverRoute: ServerRoute | null = null
       if (cloud?.model) {
         cloudResolved = await resolveCloudChatOptions(cloud)
         if (!cloudResolved) {
           return { success: false, error: 'Cloud ist für die Mail-Analyse aktiviert, aber kein API-Key hinterlegt (Einstellungen → KI → Cloud-Provider).' }
         }
-      } else if (isModelHardLocked(model, 'task-extraction')) {
+      } else {
+        serverRoute = await activeServerRoute('Die Mail-Analyse')
+        if (serverRoute) model = serverRoute.model
+      }
+      if (!cloudResolved && isModelHardLocked(model, 'task-extraction')) {
         // Defense-in-Depth: Hard-Lock NICHT nur im Renderer-Store erzwingen — der Main-Handler
         // läuft das Modell direkt gegen untrusted Mail-Bodies. Bei Cloud-Routing greift dieser
         // lokale Modell-Lock nicht (das Cloud-Modell ist ein anderes, separat opt-in).
@@ -1540,7 +1551,7 @@ Schlüsselwörter:
       }
       // „KI nur auf diesem Rechner": Mail-Inhalte betreffen Dritte — Ollama-Modell vor dem ersten
       // Aufruf prüfen (Cloud-Endung, remote_host, nicht installiert). Wirft → Fehlermeldung unten.
-      if (!cloudResolved) model = await assertLocalOllamaModel(model)
+      if (!cloudResolved && !serverRoute) model = await assertLocalOllamaModel(model)
       // Emails laden (Startstand — nur um zu entscheiden, WAS analysiert wird;
       // geschrieben wird spaeter immer auf dem frisch gelesenen Bestand).
       type AnalyzableEmail = {
@@ -1744,6 +1755,23 @@ AUSGABEFORMAT (NUR Schema — die <Platzhalter> NICHT abschreiben, sondern aus d
                   const snippet = (res.text || '').replace(/\s+/g, ' ').trim().slice(0, 160)
                   httpError = `Antwort von „${cloudResolved.model}" war kein gültiges JSON. Reasoning-Modelle (z.B. gpt-oss) liefern oft Fließtext — bitte ein Instruct-Modell wählen.${snippet ? ` Antwort-Auszug: ${snippet}…` : ' (leere Antwort)'}`
                   console.warn(`[Email] ${cloudResolved.provider} ${cloudResolved.model} kein JSON. (${(res.text || '').length} Zeichen Antwort)`)
+                }
+                return parsed
+              } catch (err) {
+                httpError = err instanceof Error ? err.message : String(err)
+                return null
+              }
+            }
+            if (serverRoute) {
+              try {
+                const res = await llmChat(
+                  [{ role: 'system', content: systemPrompt }, { role: 'user', content: prompt }],
+                  { ...serverRoute.chatOptions, responseFormat: 'json', temperature: 0.1, timeoutMs: 5 * 60 * 1000, telemetryModule: 'mail-summary', telemetryRunId: impactId }
+                )
+                const parsed = parseEmailAnalysisJson(res.text || '')
+                if (!parsed) {
+                  httpError = `Antwort von „${serverRoute.model}" (${serverRoute.runtime.name}) war kein gültiges JSON.${(res.text || '').trim() ? '' : ' (leere Antwort)'}`
+                  console.warn(`[Email] ${serverRoute.runtime.kind} kein JSON. (${(res.text || '').length} Zeichen Antwort)`)
                 }
                 return parsed
               } catch (err) {

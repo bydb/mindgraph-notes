@@ -5,8 +5,6 @@
 // hieß der Weg überall „LM Studio“, auch wenn llama.cpp dahinterstand (GUI-Test 11.12.2026 mit
 // Qwen4-35B-A3B) — der Name kommt deshalb zentral von hier.
 
-import type { CompatModuleId } from '@mindgraph/plugin-api'
-
 export type LocalServerKind = 'lmstudio' | 'polystrata' | 'llamacpp'
 
 /** Port, auf dem `llama-server` ohne `--port` lauscht. */
@@ -142,74 +140,77 @@ export function resolveAgentModel(o: {
   return { model: override || selected, skippedOverride: null }
 }
 
-/**
- * Matrix-Module, die über einen lokalen OpenAI-kompatiblen Server (LM Studio, PolyStrata,
- * llama.cpp) laufen. Gehirn, Mail-Analyse, Mail-Zusammenfassung und Projekt-Status bleiben
- * in der App bei Ollama — ihre Verdicts am Standardmodell würden dort irrelevante Warnungen
- * oder falsche Sicherheit zeigen.
- */
-const LOCAL_SERVER_MODULES: ReadonlySet<CompatModuleId> = new Set(['note-agent'])
-
-export function compatModulesForBackend(
-  backend: string | undefined,
-  modules: readonly CompatModuleId[]
-): CompatModuleId[] {
-  if (!isLocalServerBackend(backend)) return [...modules]
-  return modules.filter(m => LOCAL_SERVER_MODULES.has(m))
-}
-
-/**
- * Funktionen, die immer über Ollama laufen und ohne eigene Vorgabe das Standardmodell nehmen
- * (Gehirn, Mail-Analyse, Projekt-Status). Ist ein lokaler Server gewählt, ist das Standardmodell
- * dessen Modellname — Ollama kennt ihn meist nicht, die Funktion scheitert mit „nicht installiert“.
- * Liefert die Module, denen eine brauchbare Vorgabe fehlt; bei Ollama als Laufzeit immer leer.
- * - Eine Vorgabe, die dem Servermodell gleicht, zählt nicht (sie schickt denselben Namen an Ollama).
- * - Führt Ollama das Servermodell selbst (`ollamaModels`), fehlt nichts.
- * - Die Mail-Analyse wird nur bei eingeschalteter Mail geprüft und gilt mit einem lokalen Modell aus
- *   den E-Mail-Einstellungen als versorgt (Cloud-Platzhalter `__…__` zählen nicht: fällt die Cloud
- *   aus, greift wieder das Standardmodell).
- */
-export const OLLAMA_BOUND_MODULES: readonly CompatModuleId[] = ['brain', 'task-extraction', 'project-status']
-
-export function ollamaModulesWithoutOwnModel(o: {
-  backend: string | undefined
-  serverModel: string | null | undefined
-  overrides: Partial<Record<string, string | null | undefined>> | null | undefined
-  emailEnabled?: boolean
-  emailAnalysisModel?: string | null
-  ollamaModels?: readonly string[] | null
-}): CompatModuleId[] {
-  if (!isLocalServerBackend(o.backend)) return []
-  const server = (o.serverModel || '').trim()
-  if (!server) return []
-  // Ollama nimmt `name` auch an, wenn `name:latest` installiert ist.
-  if (o.ollamaModels?.some(m => m === server || m === `${server}:latest`)) return []
-  const usable = (model: string | null | undefined): boolean => {
-    const m = (model || '').trim()
-    return m.length > 0 && m !== server && !m.startsWith('__')
-  }
-  return OLLAMA_BOUND_MODULES.filter(id => {
-    if (usable(o.overrides?.[id])) return false
-    if (id === 'task-extraction') {
-      if (o.emailEnabled === false) return false
-      if (usable(o.emailAnalysisModel)) return false
-    }
-    return true
-  })
-}
-
-/**
- * Zählt die Modul-Vorgabe des Notiz-Agenten im Speicherhinweis als eigenes Ollama-Modell? Nur wenn
- * Ollama die Laufzeit ist. Bei einem lokalen Server ist sie entweder ein altes Ollama-Modell, das
- * der Agent überspringt (`resolveAgentModel`), oder ein Modell desselben Servers — in beiden Fällen
- * kein zusätzliches Ollama-Modell. Zwei gleichzeitig geladene LM-Studio-Modelle erfasst der Hinweis
- * damit bewusst nicht.
- */
-export function agentOverrideCountsForRam(backend: string | undefined): boolean {
-  return !isLocalServerBackend(backend)
-}
-
 /** Läuft der Modellweg über einen OpenAI-kompatiblen lokalen Server (LM Studio, PolyStrata, llama.cpp)? */
 export function isLocalServerBackend(backend: string | undefined): boolean {
   return backend === 'lm-studio' || backend === 'lmstudio'
+}
+
+/** Port-Vorgabe von LM Studio; gilt auch, wenn ein gespeicherter Port unbrauchbar ist. */
+export const LM_STUDIO_DEFAULT_PORT = 1234
+
+/**
+ * Adresse des lokalen Servers. Der Port kann aus dem Renderer oder aus einer Datei stammen: nur
+ * ganzzahlige Ports 1–65535 gelten, alles andere fällt auf die Vorgabe (ein Text wie
+ * `80@evil.example` ergäbe sonst eine Adresse auf einem fremden Rechner). Immer 127.0.0.1, nie
+ * `localhost` (Namensauflösung, IPv6).
+ */
+export function localServerPort(port: unknown = LM_STUDIO_DEFAULT_PORT): number {
+  const valid = typeof port === 'number' && Number.isInteger(port) && port >= 1 && port <= 65535
+  return valid ? port : LM_STUDIO_DEFAULT_PORT
+}
+
+export function localServerBaseUrl(port: unknown = LM_STUDIO_DEFAULT_PORT): string {
+  return `http://127.0.0.1:${localServerPort(port)}`
+}
+
+/**
+ * Welche Laufzeit trägt die KI-Funktionen im Main (Gehirn, Mail-Analyse, Projekt-Status …)?
+ *
+ * Nutzerentscheidung 12.12.2026: die gewählte Laufzeit macht alles. Ist ein lokaler Server gewählt,
+ * läuft jede dieser Funktionen über dessen Standardmodell — die Modul-Vorgaben (Ollama-Modelle)
+ * ruhen so lange. `null` heißt: Ollama ist die Laufzeit, alles bleibt wie bisher. Ein gewählter
+ * Server ohne Modell ergibt `model: ''` — der Aufrufer meldet das, statt still Ollama zu nehmen.
+ * Einbettungen und Bild-/Texterkennung gehören nicht dazu; sie bleiben bei Ollama.
+ */
+export interface ServerRuntime {
+  kind: LocalServerKind
+  name: string
+  /** Geprüfter Port (1–65535, sonst die Vorgabe) — derselbe, aus dem `url` gebaut ist. */
+  port: number
+  url: string
+  model: string
+}
+
+export function serverRuntimeFromSettings(ui: unknown): ServerRuntime | null {
+  const ollama = (ui && typeof ui === 'object' ? (ui as { ollama?: unknown }).ollama : null) as
+    { backend?: unknown; localServer?: unknown; lmStudioPort?: unknown; selectedModel?: unknown } | null | undefined
+  if (!ollama || typeof ollama !== 'object') return null
+  if (typeof ollama.backend !== 'string' || !isLocalServerBackend(ollama.backend)) return null
+  const kind: LocalServerKind = ollama.localServer === 'llamacpp' || ollama.localServer === 'polystrata'
+    ? ollama.localServer
+    : 'lmstudio'
+  return {
+    kind,
+    name: localServerName(kind),
+    port: localServerPort(ollama.lmStudioPort),
+    url: localServerBaseUrl(ollama.lmStudioPort),
+    model: typeof ollama.selectedModel === 'string' ? ollama.selectedModel.trim() : ''
+  }
+}
+
+/**
+ * Modell, mit dem eine Funktion wirklich läuft. Bei Ollama: Tab-Modell, sonst Modul-Vorgabe, sonst
+ * Standardmodell. Bei einem lokalen Server immer dessen Standardmodell — Tab-Modell und
+ * Modul-Vorgabe sind Ollama-Namen, die der Server nicht kennt. Der Main entscheidet gleich
+ * (`serverRuntimeFromSettings`); diese Funktion ist für Anzeige und Sperrprüfung im Fenster.
+ */
+export function effectiveModuleModel(o: {
+  backend: string | undefined
+  selected: string | null | undefined
+  override?: string | null
+  tabModel?: string | null
+}): string {
+  const selected = (o.selected || '').trim()
+  if (isLocalServerBackend(o.backend)) return selected
+  return (o.tabModel || '').trim() || (o.override || '').trim() || selected
 }

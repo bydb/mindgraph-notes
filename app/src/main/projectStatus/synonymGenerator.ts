@@ -13,6 +13,7 @@ import * as path from 'path'
 import * as fs from 'fs/promises'
 import { recordLlmRun } from '../llm/telemetry'
 import { fromOllamaResponse, type OllamaTimings } from '../../shared/llmTelemetry'
+import { activeServerRoute, serverComplete } from '../llm/localRuntime'
 
 const OLLAMA_LOCAL_URL = 'http://localhost:11434'
 const MAX_FILES = 10
@@ -185,7 +186,14 @@ export async function generateProjectSynonyms(
   }
 
   const prompt = buildPrompt(projectName, statusContent, files)
-  const raw = await callOllama(model, prompt)
+  // Gewählte Laufzeit macht alles: bei einem lokalen Server dessen Standardmodell.
+  const route = await activeServerRoute('Die Projekt-Synonyme')
+  if (route) model = route.model
+  const raw = route
+    ? await serverComplete(route, [{ role: 'user', content: prompt }], {
+        temperature: 0.2, maxTokens: 400, responseFormat: 'json', telemetryModule: 'synonyms', timeoutMs: 5 * 60 * 1000
+      })
+    : await callOllama(model, prompt)
   const synonyms = parseSynonyms(raw)
 
   const cache: ProjectSynonymCache = {

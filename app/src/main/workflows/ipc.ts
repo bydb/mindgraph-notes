@@ -29,6 +29,7 @@ import { isHardLocked as isModelHardLocked, isCloudModel as isModelIsCloud } fro
 import { recordLlmRun } from '../llm/telemetry'
 import { fromOllamaResponse, type OllamaTimings } from '../../shared/llmTelemetry'
 import { workflowModuleGate } from '../../shared/workflow/registry'
+import { activeServerRoute, serverComplete, type ServerRoute } from '../llm/localRuntime'
 import type { Workflow, WorkflowFile, WorkflowRun, WorkflowRunTrigger } from '../../shared/workflow/model'
 import type { StepObservation } from '../../shared/workflow/runRecord'
 import { writeRunRecord, listRunRecords, readRunRecord, loadDeviceKey, sha256Hex } from './runLog'
@@ -221,6 +222,25 @@ interface RunContext {
   models?: { selected: string; overrides: Record<string, string> }
   features?: Record<string, boolean>
   projectsFolderRel?: string
+  /**
+   * Die Laufzeit dieses Laufs, EINMAL beim Start bzw. Fortsetzen entschieden (`runServerNow`):
+   * eine Route = lokaler Server, `null` = Ollama, `error` = ein Server ist gewählt, aber nicht
+   * nutzbar. Sperrprüfung, Protokoll und Ausführung meinen damit dasselbe Modell (agy F06) —
+   * vorher fragte jeder KI-Schritt neu, während die Sperre gegen einen älteren Stand lief.
+   * Bei einer Route ruhen Knoten- und Modul-Vorgaben (Ollama-Namen).
+   */
+  server?: RunServer
+}
+
+type RunServer = { route: ServerRoute | null; error?: undefined } | { route?: undefined; error: string }
+
+/** Nie werfen: ein Workflow ohne KI-Schritt läuft auch, wenn der Server fehlt; der KI-Schritt meldet den Grund. */
+async function runServerNow(): Promise<RunServer> {
+  try {
+    return { route: await activeServerRoute('Der Workflow') }
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : String(err) }
+  }
 }
 
 function buildServices(ctx: RunContext): RunnerServices {
@@ -230,6 +250,13 @@ function buildServices(ctx: RunContext): RunnerServices {
   const projectsFolderRel = ctx.projectsFolderRel || '100 - ✅ Projekte'
 
   const ollamaGenerate = async (prompt: string, model: string): Promise<string> => {
+    // Gewählte Laufzeit macht alles: bei einem lokalen Server dessen Standardmodell. Kein
+    // stilles Ausweichen auf Ollama, wenn der Server gewählt, aber nicht nutzbar ist.
+    if (ctx.server?.error) throw new Error(ctx.server.error)
+    const route = ctx.server?.route
+    if (route) {
+      return serverComplete(route, [{ role: 'user', content: prompt }], { temperature: 0.4, maxTokens: 1200, telemetryModule: 'workflow', timeoutMs: 10 * 60 * 1000 })
+    }
     if (!model) throw new Error('Kein Ollama-Modell konfiguriert.')
     const startedAt = Date.now()
     const res = await fetch(`${deps.ollamaApiUrl()}/api/generate`, {
@@ -245,7 +272,10 @@ function buildServices(ctx: RunContext): RunnerServices {
 
   const services: RunnerServices = {
     resolveModel: (override, hint) =>
-      (override && override.trim()) || (hint && models.overrides[hint]) || models.selected,
+      // Server gewählt, aber nicht nutzbar: kein Modell — sonst scheiterte der Schritt an der
+      // ruhenden Ollama-Vorgabe (Cloud-Tag, Sperre) statt an der Server-Meldung (agy F06).
+      ctx.server?.error ? '' : ctx.server?.route ? ctx.server.route.model
+        : (override && override.trim()) || (hint && models.overrides[hint]) || models.selected,
     isHardLocked: (model, moduleId) => isModelHardLocked(model, moduleId),
     isCloudModel: (model) => isModelIsCloud(model),
     isModuleActive: (workflowModuleId) => {
@@ -525,7 +555,7 @@ ipcMain.handle('workflow-run', async (_event, payload: WorkflowRunPayload) => {
   void housekeeping(vaultPath).catch(e => console.warn('[workflow] Freigaben aufräumen:', e))
   // Kennung vorab, weil die angelegte Notiz auf ihr Laufprotokoll verweist.
   const runId = `run-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
-  const services = buildServices({ workflow, vaultPath, runId, models: payload.models, features: await vaultFeatures(vaultPath), projectsFolderRel: payload.projectsFolderRel })
+  const services = buildServices({ workflow, vaultPath, runId, models: payload.models, features: await vaultFeatures(vaultPath), projectsFolderRel: payload.projectsFolderRel, server: await runServerNow() })
   const seed = payload.seed ?? (payload.seedEmail ? { email: payload.seedEmail } : null)
   const trigger = payload.trigger || 'manual'
   const observations: StepObservation[] = []
@@ -637,7 +667,7 @@ ipcMain.handle('workflow-resume', async (_event, req: {
     const value = typeof req.editedText === 'string' ? req.editedText : pending.waiting.value
     const decision: 'approved' | 'edited' = value !== pending.waiting.value ? 'edited' : 'approved'
     const features = await vaultFeatures(vaultPath)
-    const services = buildServices({ workflow: workflow!, vaultPath, runId, models: req.models, features, projectsFolderRel: req.projectsFolderRel })
+    const services = buildServices({ workflow: workflow!, vaultPath, runId, models: req.models, features, projectsFolderRel: req.projectsFolderRel, server: await runServerNow() })
     const observations: StepObservation[] = []
     let pause: { outputs: Record<string, Record<string, unknown>>; aiLastModel: string | null } | null = null
     // Ab hier können Schritte etwas geschrieben haben: bei einem Fehler NICHT zurücknehmen, sondern

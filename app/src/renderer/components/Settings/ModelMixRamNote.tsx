@@ -1,7 +1,7 @@
 import { useUIStore } from '../../stores/uiStore'
 import { useTranslation, type TranslationKey } from '../../utils/translations'
-import { checkModelMixRamFit, checkSplitRuntimeRamFit } from '../../../shared/modelCompatibility'
-import { agentOverrideCountsForRam, isLocalServerBackend, localServerName } from '../../../shared/localServer'
+import { checkModelMixRamFit } from '../../../shared/modelCompatibility'
+import { isLocalServerBackend } from '../../../shared/localServer'
 import { Note } from './SettingsUI'
 
 // Warnt, wenn die Module zusammen verschiedene lokale Modelle nutzen, die gleichzeitig
@@ -11,9 +11,9 @@ import { Note } from './SettingsUI'
 // Jedes Modell nennt die Funktionen, die es nutzen: ohne diese Angabe stand im Hinweis
 // nur „qwen3.8:27b-mlx (~18 GB)“, und man musste raten, wo es eingestellt ist (29.11.2026).
 // Das Analyse-Modell der Mail kommt aus den E-Mail-Einstellungen, nicht aus der Modul-Liste.
-// Bei llama.cpp/PolyStrata/LM Studio teilen sich der Server und Ollama denselben Speicher —
-// dann hilft OLLAMA_MAX_LOADED_MODELS=1 nicht. Das Servermodell zählt immer zusätzlich
-// (`checkSplitRuntimeRamFit`), und der Text nennt beide Laufzeiten.
+// Bei llama.cpp/PolyStrata/LM Studio läuft seit 12/2026 jede Funktion über das Standardmodell
+// des Servers (gewählte Laufzeit macht alles) — es gibt dann nur ein Chat-Modell im Speicher,
+// und die Vorgaben je Modul ruhen. Der Hinweis entfällt dort.
 export function ModelMixRamNote() {
   const { t } = useTranslation()
   const ollama = useUIStore(s => s.ollama)
@@ -21,8 +21,7 @@ export function ModelMixRamNote() {
   const analysisModel = useUIStore(s => s.email.analysisModel)
   const totalRamGb = useUIStore(s => s.systemTotalRamGb)
 
-  const viaLocalServer = isLocalServerBackend(ollama.backend)
-  const serverName = localServerName(ollama.localServer)
+  if (isLocalServerBackend(ollama.backend)) return null
 
   // Modelle, die Ollama lädt, mit den Funktionen, die sie nutzen.
   const usedBy = new Map<string, string[]>()
@@ -33,35 +32,14 @@ export function ModelMixRamNote() {
     if (!list.includes(label)) list.push(label)
     usedBy.set(key, list)
   }
-  // Bei einem lokalen Server gehört das Standardmodell dem Server, nicht Ollama.
-  if (!viaLocalServer) addUse(ollama.selectedModel, t('settings.aiTab.defaultModel'))
-  // Bei einem lokalen Server ist die Agent-Vorgabe kein zusätzliches Ollama-Modell.
-  const countAgentOverride = agentOverrideCountsForRam(ollama.backend)
+  addUse(ollama.selectedModel, t('settings.aiTab.defaultModel'))
   for (const [moduleId, model] of Object.entries(ollama.moduleModelOverrides ?? {})) {
-    if (moduleId === 'note-agent' && !countAgentOverride) continue
     addUse(model, t(`settings.integrations.compatibility.module.${moduleId}` as TranslationKey))
   }
   if (emailEnabled) addUse(analysisModel, t('settings.aiTab.modelMixRamEmail'))
 
   const describe = (m: { model: string; ramGb: number }, users: string[]) =>
     users.length > 0 ? `${m.model} (~${m.ramGb} GB: ${users.join(', ')})` : `${m.model} (~${m.ramGb} GB)`
-
-  if (viaLocalServer) {
-    const fit = checkSplitRuntimeRamFit(ollama.selectedModel, [...usedBy.keys()], totalRamGb)
-    if (fit.fits) return null
-    const parts = fit.ollama.map(m => describe(m, usedBy.get(m.model) ?? []))
-    if (fit.server) parts.unshift(describe(fit.server, [`${t('settings.aiTab.defaultModel')}, ${serverName}`]))
-    return (
-      <Note tone="warn">
-        {t(fit.ollamaAloneTooBig ? 'settings.aiTab.modelMixRamSplitOllama' : 'settings.aiTab.modelMixRamSplit', {
-          server: serverName,
-          models: parts.join(', '),
-          sum: String(fit.ollamaAloneTooBig ? fit.ollamaSumGb : fit.sumGb),
-          total: String(fit.totalRamGb)
-        })}
-      </Note>
-    )
-  }
 
   const fit = checkModelMixRamFit([...usedBy.keys()], totalRamGb)
   if (fit.fits) return null

@@ -1,3 +1,4 @@
+import { effectiveModuleModel } from '../shared/localServer'
 import React, { useState, useCallback, useRef, useEffect, useMemo } from 'react'
 import { useLocalSetupAutoConnect } from './utils/useLocalSetupAutoConnect'
 import { ReactFlowProvider } from 'reactflow'
@@ -564,7 +565,7 @@ const App: React.FC = () => {
       const brain = state.brain
       if (!brain.autoConsolidateEnabled) return
       if (!state.ollama.enabled) return
-      const model = state.ollama.moduleModelOverrides?.brain || state.ollama.selectedModel
+      const model = effectiveModuleModel({ backend: state.ollama.backend, override: state.ollama.moduleModelOverrides?.brain, selected: state.ollama.selectedModel })
       if (!model) return
 
       const now = new Date()

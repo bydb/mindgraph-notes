@@ -13,7 +13,9 @@ import {
   type ModuleId,
   type Verdict
 } from '../../../shared/modelCompatibility'
-import { compatModulesForBackend, isLocalServerBackend, localServerName, ollamaModulesWithoutOwnModel } from '../../../shared/localServer'
+import { isLocalServerBackend, localServerName } from '../../../shared/localServer'
+// Hinweis: bei einem lokalen Server reicht der Aufrufer `dormant` durch — die Zeile bewertet dann
+// das Standardmodell des Servers, nicht die ruhende Ollama-Vorgabe (agy F09).
 import { useUIStore } from '../../stores/uiStore'
 import { Note } from './SettingsUI'
 import { useTranslation, type TranslationKey } from '../../utils/translations'
@@ -52,6 +54,7 @@ function ModuleRow({
   isExpanded,
   onToggleExpanded,
   tabOverride,
+  dormant,
   t
 }: {
   moduleId: ModuleId
@@ -62,12 +65,14 @@ function ModuleRow({
   isExpanded: boolean
   onToggleExpanded: () => void
   tabOverride?: { model: string; tabLabel: string }
+  /** Lokaler Server ist die Laufzeit: Vorgabe und Tab-Feld ruhen, bewertet wird `activeModel`. */
+  dormant?: boolean
   t: (key: TranslationKey) => string
 }) {
   // Tab-Felder (z.B. email.analysisModel) haben höchste Prio in der Chain — die Sektion muss
   // den effektiven Wert reflektieren, sonst zeigt sie grünes Licht, während ein verstecktes
   // Tab-Feld längst was anderes durchschickt (siehe v0.6.41 fobizz-Vorfall).
-  const effectiveModel = (tabOverride?.model) || override || activeModel
+  const effectiveModel = dormant ? activeModel : (tabOverride?.model) || override || activeModel
   const verdict = effectiveModel ? getModelVerdict(effectiveModel, moduleId) : { verdict: 'untested' as Verdict, reasons: [] }
   const moduleDescriptor = MODULES.find(m => m.id === moduleId)!
   const isHardLocked = moduleDescriptor.damageRelevant && verdict.verdict === 'red'
@@ -101,8 +106,9 @@ function ModuleRow({
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flex: '1 1 auto', justifyContent: 'flex-end' }}>
           {effectiveModel && <ModelLogo model={effectiveModel} size={16} />}
           <select
-            value={override}
+            value={dormant ? '' : override}
             onChange={e => onChangeOverride(e.target.value)}
+            disabled={dormant}
             style={{ maxWidth: '220px' }}
           >
             <option value="">{t('settings.integrations.compatibility.useActiveModel')}</option>
@@ -134,7 +140,7 @@ function ModuleRow({
 
       {effectiveModel && <ModelRamWarning model={effectiveModel} />}
 
-      {tabOverride && tabOverride.model && (
+      {!dormant && tabOverride && tabOverride.model && (
         <div
           style={{
             padding: '8px 10px',
@@ -274,42 +280,28 @@ function DetailDrawer({ model, moduleId, t }: { model: string; moduleId: ModuleI
 
 // Kompakte Inline-Anzeige direkt unter dem Modell-Picker:
 // zeigt für jedes Modul mit Daten den Verdict des aktiven Modells (ohne Override).
-// Bei lokalen OpenAI-Servern (llama.cpp, PolyStrata, LM Studio) nur die Module, die in der
-// App auch wirklich über diesen Server laufen; Klick auf einen Chip klappt die Gründe auf.
+// Bei lokalen OpenAI-Servern (llama.cpp, PolyStrata, LM Studio) läuft seit 12/2026 jede dieser
+// Funktionen über das Standardmodell des Servers — die Chips gelten deshalb für alle Module.
+// Klick auf einen Chip klappt die Gründe auf.
 export function ActiveModelStatusBadge({
   model,
   backend,
-  localServer,
-  ollamaModelNames
+  localServer
 }: {
   model: string
   backend?: string
   localServer?: string
-  /** Namen der in Ollama installierten Modelle; führt Ollama das Servermodell selbst, entfällt die Warnung. */
-  ollamaModelNames?: readonly string[]
 }) {
   const { t } = useTranslation()
   const [openModule, setOpenModule] = useState<ModuleId | null>(null)
   const detailId = useId()
-  const moduleOverrides = useUIStore(s => s.ollama.moduleModelOverrides)
-  const emailAnalysisModel = useUIStore(s => s.email.analysisModel)
-  const emailEnabled = useUIStore(s => s.email.enabled)
   if (!model) return null
 
-  const allModules: ModuleId[] = MODULES
+  const visibleModules: ModuleId[] = MODULES
     .filter(m => Object.keys(MODEL_COMPATIBILITY.modules[m.id] || {}).length > 0)
     .map(m => m.id)
-  const visibleModules = compatModulesForBackend(backend, allModules)
 
   const viaLocalServer = isLocalServerBackend(backend)
-  const missingOllamaModel = ollamaModulesWithoutOwnModel({
-    backend,
-    serverModel: model,
-    overrides: moduleOverrides,
-    emailEnabled,
-    emailAnalysisModel,
-    ollamaModels: ollamaModelNames
-  })
   const activeDetailModule = openModule && visibleModules.includes(openModule) ? openModule : null
   const activeDetailVerdict = activeDetailModule ? getModelVerdict(model, activeDetailModule) : null
   const activeDetailReasons = activeDetailVerdict ? verdictDisplayReasons(activeDetailVerdict) : []
@@ -458,24 +450,14 @@ export function ActiveModelStatusBadge({
       )}
       {viaLocalServer && (
         <div style={{ fontSize: '11.5px', color: 'var(--text-secondary)' }}>
-          {t('settings.aiTab.localServerOnlyAgent', { server: localServerName(localServer) })}
+          {t('settings.aiTab.localServerRunsAll', { server: localServerName(localServer) })}
         </div>
-      )}
-      {missingOllamaModel.length > 0 && (
-        <Note tone="warn">
-          {t('settings.aiTab.localServerOllamaModelMissing', {
-            model,
-            modules: missingOllamaModel
-              .map(id => t(`settings.integrations.compatibility.module.${id}` as TranslationKey))
-              .join(', ')
-          })}
-        </Note>
       )}
     </div>
   )
 }
 
-export function ModelCompatibilitySection({ availableModels, ollamaModels }: Props) {
+export function ModelCompatibilitySection({ availableModels }: Props) {
   const { t } = useTranslation()
   const ollama = useUIStore(state => state.ollama)
   const setOllama = useUIStore(state => state.setOllama)
@@ -498,7 +480,8 @@ export function ModelCompatibilitySection({ availableModels, ollamaModels }: Pro
       .map(m => m.id)
   }, [])
 
-  // Über den lokalen Server läuft nur der Notiz-Agent; alle anderen Zeilen wählen ein Ollama-Modell.
+  // Bei einem lokalen Server läuft jede Funktion über dessen Standardmodell; die Vorgaben je
+  // Modul ruhen und gelten wieder, sobald Ollama die Laufzeit ist.
   const viaLocalServer = isLocalServerBackend(ollama.backend)
 
   const setOverride = (moduleId: ModuleId, value: string) => {
@@ -514,12 +497,19 @@ export function ModelCompatibilitySection({ availableModels, ollamaModels }: Pro
         {t('settings.integrations.compatibility.description')}
       </p>
 
+      {viaLocalServer && (
+        <Note>
+          {t('settings.aiTab.moduleOverridesDormant', { server: localServerName(ollama.localServer) })}
+        </Note>
+      )}
+
       {visibleModules.map(moduleId => (
         <ModuleRow
           key={moduleId}
           moduleId={moduleId}
           activeModel={ollama.selectedModel}
-          availableModels={viaLocalServer && ollamaModels && moduleId !== 'note-agent' ? ollamaModels : availableModels}
+          availableModels={availableModels}
+          dormant={viaLocalServer}
           override={ollama.moduleModelOverrides?.[moduleId] || ''}
           onChangeOverride={value => setOverride(moduleId, value)}
           isExpanded={!!expanded[moduleId]}

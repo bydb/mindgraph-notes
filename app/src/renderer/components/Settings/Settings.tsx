@@ -1762,7 +1762,7 @@ export const Settings: React.FC<SettingsProps> = ({ isOpen, onClose, initialTab,
                           maxWidth="none"
                         />
                       </div>
-                      <ActiveModelStatusBadge model={ollama.selectedModel} backend={ollama.backend} localServer={ollama.localServer} ollamaModelNames={ollamaModels.map(m => m.name)} />
+                      <ActiveModelStatusBadge model={ollama.selectedModel} backend={ollama.backend} localServer={ollama.localServer} />
                       <ModelRamWarning model={ollama.selectedModel} />
                       {selectedIsNonChat && (
                         <Note tone="danger">{t('settings.aiTab.nonChatModel', { model: ollama.selectedModel })}</Note>

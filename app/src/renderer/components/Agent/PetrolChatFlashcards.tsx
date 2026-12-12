@@ -43,11 +43,7 @@ export const PetrolChatFlashcards: React.FC<Props> = ({ question, answer, model,
     alive.current = true
     if (requested.current) return () => { alive.current = false }
     requested.current = true
-    if (!cloud && backend === 'lm-studio') {
-      setError(t('petrolChat.cardsNoLmStudio'))
-      setPhase('error')
-      return
-    }
+    // Lokaler Server: der Main schreibt die Karten mit dessen Standardmodell (gewählte Laufzeit macht alles).
     const source = chatAnswerCardSource(question, answer)
     const request = viaMain
       ? window.electronAPI.petrolConvFlashcards(vaultPath, viaMain.convId, viaMain.at, { model, backend, cloud })

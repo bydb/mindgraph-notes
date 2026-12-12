@@ -1196,46 +1196,6 @@ export function checkModelMixRamFit(
   return { fits, models: counted, sumGb, totalRamGb: total }
 }
 
-// Lokaler Server (llama.cpp, PolyStrata, LM Studio) NEBEN Ollama: das Servermodell bleibt im
-// Speicher, egal was Ollama lädt — es zählt deshalb immer zusätzlich zu den bis zu drei größten
-// Ollama-Modellen und wird nie von ihnen verdrängt. Vorher lief alles durch eine gemeinsame
-// Dreier-Liste: ein kleineres Servermodell fiel hinter drei großen Ollama-Modellen heraus, und
-// ein gleichnamiges Modell auf beiden Laufzeiten zählte nur einmal (Prüfung 12.12.2026, F03/F06).
-// `ollamaAloneTooBig`: schon die Ollama-Modelle passen nicht — den Server zu schließen reicht
-// dann nicht. Ein Servermodell unbekannter Größe zählt nicht mit (`server: null`).
-export interface SplitRuntimeRamFit {
-  fits: boolean
-  server: { model: string; ramGb: number } | null
-  ollama: Array<{ model: string; ramGb: number }>
-  sumGb: number
-  ollamaSumGb: number
-  ollamaAloneTooBig: boolean
-  totalRamGb: number
-}
-export function checkSplitRuntimeRamFit(
-  serverModel: string | null | undefined,
-  ollamaModels: Array<string | null | undefined>,
-  totalRamGb: number | null | undefined
-): SplitRuntimeRamFit {
-  const ollamaFit = checkModelMixRamFit(ollamaModels, totalRamGb)
-  const name = (serverModel || '').trim()
-  const serverRam = name && !name.startsWith('__') && !isCloudModel(name) ? getModelRamGb(name) : null
-  const server = serverRam != null ? { model: name, ramGb: serverRam } : null
-  const sumGb = Math.round((ollamaFit.sumGb + (server?.ramGb ?? 0)) * 10) / 10
-  const total = ollamaFit.totalRamGb
-  const count = ollamaFit.models.length + (server ? 1 : 0)
-  const fits = !total || count < 2 || sumGb < total - 2
-  return {
-    fits,
-    server,
-    ollama: ollamaFit.models,
-    sumGb,
-    ollamaSumGb: ollamaFit.sumGb,
-    ollamaAloneTooBig: !ollamaFit.fits,
-    totalRamGb: total
-  }
-}
-
 // MLX-Modelle: Apple-Silicon-optimiert (laufen via Apples MLX-Framework nativ
 // auf M-Chips, deutlich schneller + weniger RAM als GGUF/llama.cpp-Varianten).
 // Erkennung: `-mlx` irgendwo im Tag (z.B. `qwen3.6:27b-mlx`, `qwen3.5:9b-mlx-bf16`)

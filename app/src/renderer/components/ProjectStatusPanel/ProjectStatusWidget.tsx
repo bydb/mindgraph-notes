@@ -11,6 +11,7 @@
  * funktionieren, ohne dass man irgendetwas konfiguriert.
  */
 
+import { effectiveModuleModel } from '../../../shared/localServer'
 import React, { useEffect, useMemo, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { useProjectStatusStore } from '../../stores/projectStatusStore'
@@ -44,8 +45,8 @@ export const ProjectStatusWidget: React.FC<ProjectStatusWidgetProps> = () => {
 
   const projectsRootFolder = useUIStore(s => s.projectsRootFolder)
   const ollama = useUIStore(s => s.ollama)
-  const moduleOverride = ollama.moduleModelOverrides['project-status']
-  const effectiveModel = moduleOverride || ollama.selectedModel || ''
+  // Bei einem lokalen Server ruht die Modul-Vorgabe (der Main entscheidet genauso).
+  const effectiveModel = effectiveModuleModel({ backend: ollama.backend, override: ollama.moduleModelOverrides['project-status'], selected: ollama.selectedModel })
   const hardLocked = effectiveModel && isHardLocked(effectiveModel, 'project-status')
 
   const { projects, loading, lastError, runningJobs, lastResults, synonyms, generatingSynonyms, load, crystallize, cleanupFindings, deleteDraft, generateSynonyms, setProjectStatus } = useProjectStatusStore(useShallow(s => ({

@@ -1,3 +1,4 @@
+import { effectiveModuleModel } from '../../shared/localServer'
 import { create } from 'zustand'
 import type { EmailMessage, EmailFilter, EmailFetchResult, EmailFolder, ComposeEmail, EmailSendResult, ComposeAttachment } from '../../shared/types'
 import { isSentMail } from '../../shared/emailRelevance'
@@ -557,7 +558,9 @@ export const useEmailStore = create<EmailState>()((set, get) => ({
     // Lokales Modell (Sentinel zählt NICHT als lokaler Name): Tab-Wahl → Modul-Override → global.
     const moduleOverride = ollama.moduleModelOverrides?.['task-extraction'] || ''
     const localChoice = analysisChoice && !sentinelProvider ? analysisChoice : ''
-    const model = localChoice || moduleOverride || ollama.selectedModel
+    // Bei einem lokalen Server (llama.cpp, PolyStrata, LM Studio) ruhen Tab-Wahl und Modul-Vorgabe:
+    // die Analyse läuft über dessen Standardmodell (der Main entscheidet genauso).
+    const model = effectiveModuleModel({ backend: ollama.backend, tabModel: localChoice, override: moduleOverride, selected: ollama.selectedModel })
 
     const cloud = useCloud && sentinelProvider && providerSettings
       ? {

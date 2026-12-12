@@ -3,6 +3,7 @@
 // Default). Klick öffnet Settings → Integrationen, damit der User direkt
 // das Modell ändern kann.
 
+import { isLocalServerBackend, localServerName } from '../../../shared/localServer'
 import { useMemo } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { getModelVerdict, isHumanFavorite, isMlxModel, verdictDisplayReasons, type ModuleId } from '../../../shared/modelCompatibility'
@@ -25,12 +26,19 @@ interface Props {
 }
 
 export function ActiveModelBadge({ moduleId, tabOverride, tabOverrideLabel }: Props) {
-  const { moduleOverride, globalModel } = useUIStore(
+  const { storedOverride, globalModel, backend, serverKind } = useUIStore(
     useShallow(s => ({
-      moduleOverride: s.ollama.moduleModelOverrides?.[moduleId] || '',
-      globalModel: s.ollama.selectedModel || ''
+      storedOverride: s.ollama.moduleModelOverrides?.[moduleId] || '',
+      globalModel: s.ollama.selectedModel || '',
+      backend: s.ollama.backend,
+      serverKind: s.ollama.localServer
     }))
   )
+  // Bei einem lokalen Server (llama.cpp, PolyStrata, LM Studio) läuft jede Funktion über dessen
+  // Standardmodell; Tab-Wahl und Modul-Vorgabe (Ollama-Namen) ruhen so lange.
+  const viaServer = isLocalServerBackend(backend)
+  const moduleOverride = viaServer ? '' : storedOverride
+  if (viaServer) tabOverride = undefined
 
   const effectiveModel = (tabOverride || moduleOverride || globalModel).trim()
   if (!effectiveModel) return null
@@ -47,6 +55,8 @@ export function ActiveModelBadge({ moduleId, tabOverride, tabOverrideLabel }: Pr
       ? `Tab-Override${tabOverrideLabel ? ` (${tabOverrideLabel})` : ''}`
       : source === 'module'
       ? 'Modul-Vorgabe (Einstellungen → KI & Modelle)'
+      : viaServer
+      ? `Standardmodell von ${localServerName(serverKind)}${storedOverride ? ` (Modul-Vorgabe „${storedOverride}“ ruht)` : ''}`
       : 'Globales Standardmodell'
 
   // Gemessene Geschwindigkeit dieses Modells, sofern es in dieser Sitzung schon

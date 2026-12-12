@@ -72,6 +72,19 @@ export interface ChatOptions {
   // LM Studio (lokal, OpenAI-kompatibel):
   lmstudioUrl?: string                    // Basis OHNE /v1, default: http://127.0.0.1:1234
   lmstudioModel?: string                  // Modell-ID aus /v1/models (Pflicht wenn backend === 'lmstudio')
+  // Anzeigename des Servers für Meldungen (llama.cpp, PolyStrata); ohne Angabe „LM Studio“.
+  lmstudioServerName?: string
+  // Nachdenken für diesen Aufruf abstellen (`chat_template_kwargs.enable_thinking: false`).
+  // Nur setzen, wo der Server den Schalter nachweislich versteht (llama.cpp, gemessen 12.12.2026) —
+  // kurze Auswertungen (Mail-Analyse, Gehirn) verbrauchten sonst die Ausgabegrenze fürs Denken.
+  lmstudioNoThink?: boolean
+  // `false`: `response_format` NICHT an den lokalen Server schicken. LM Studio lehnt
+  // `json_object` mit HTTP 400 ab (agy F03); der Aufrufer verlangt JSON dann nur im Prompt.
+  // Ohne Angabe bleibt es beim bisherigen Verhalten (wird gesendet).
+  lmstudioJsonMode?: boolean
+  // Aufschlag auf `maxTokens` für lokale Server, bei denen sich das Nachdenken nicht abstellen
+  // lässt — der Denk-Anteil zählt dort in die Ausgabegrenze (siehe localRuntime.ts).
+  lmstudioExtraTokens?: number
   // OpenRouter:
   openrouterApiKey?: string               // Pflicht wenn backend === 'openrouter'
   openrouterModel?: string                // z.B. 'qwen/qwen-2.5-7b-instruct' (Pflicht für OpenRouter)
@@ -375,7 +388,8 @@ async function isOllamaReachable(url: string): Promise<boolean> {
 
 async function isLmStudioReachable(url: string): Promise<boolean> {
   try {
-    const res = await fetch(`${url}/v1/models`, { signal: AbortSignal.timeout(1500) })
+    // Lokaler Server: eine Weiterleitung trüge die Anfrage woandershin — Fehler statt Folgen (agy F08).
+    const res = await fetch(`${url}/v1/models`, { redirect: 'error', signal: AbortSignal.timeout(1500) })
     return res.ok
   } catch {
     return false
@@ -564,9 +578,11 @@ function assertCloudConfig(backend: CloudChatBackend, opts: ChatOptions): { apiK
 // LM Studio ist selbst die Autorität für Tool-Calling (es gibt dort kein
 // `capabilities`-Feld wie bei Ollama) — lehnt es Tools ab, muss der Nutzer das
 // als Modell-Eigenschaft lesen können, nicht als App-Fehler.
-export function friendlyLmStudioError(status: number, body: string, model: string): string {
+export function friendlyLmStudioError(status: number, body: string, model: string, serverName = 'LM Studio'): string {
   if (status === 404) {
-    return `LM Studio: Modell „${model}" ist nicht geladen (404). In LM Studio unter „Developer" laden und den lokalen Server starten.`
+    return serverName === 'LM Studio'
+      ? `LM Studio: Modell „${model}" ist nicht geladen (404). In LM Studio unter „Developer" laden und den lokalen Server starten.`
+      : `${serverName}: Modell „${model}" ist nicht geladen (404). Bitte den Server mit diesem Modell starten.`
   }
   let detail = body.trim()
   try {
@@ -575,9 +591,9 @@ export function friendlyLmStudioError(status: number, body: string, model: strin
     if (raw) detail = raw
   } catch { /* kein JSON */ }
   if (/tool|function[_ ]call/i.test(detail)) {
-    return `LM Studio: „${model}" unterstützt keine Tool-Aufrufe (${status}) — der Agent-Loop braucht ein Modell mit Tool-Template (z. B. qwen3.x, llama3.1, mistral-nemo). (Details: ${detail})`
+    return `${serverName}: „${model}" unterstützt keine Tool-Aufrufe (${status}) — der Agent-Loop braucht ein Modell mit Tool-Template (z. B. qwen3.x, llama3.1, mistral-nemo). (Details: ${detail})`
   }
-  return `LM Studio API ${status}: ${detail}`
+  return `${serverName} API ${status}: ${detail}`
 }
 
 // Ein OpenAI-kompatibler /chat/completions-Endpunkt. Cloud-Provider und das lokale
@@ -612,7 +628,7 @@ function lmStudioTarget(opts: ChatOptions): OpenAiCompatibleTarget {
     endpoint: `${base}/v1/chat/completions`,
     headers: { 'Content-Type': 'application/json' },
     model,
-    friendlyError: (status, body) => friendlyLmStudioError(status, body, model)
+    friendlyError: (status, body) => friendlyLmStudioError(status, body, model, opts.lmstudioServerName)
   }
 }
 
@@ -690,10 +706,11 @@ async function chatViaOpenAiCompatible(
       messages: messages.map(m => ({ role: m.role, content: m.content })),
       stream: false,
       ...cloudRequestPolicy(backend, opts),
-      ...(opts.responseFormat === 'json' ? { response_format: { type: 'json_object' } } : {}),
+      ...(opts.responseFormat === 'json' && (backend !== 'lmstudio' || opts.lmstudioJsonMode !== false) ? { response_format: { type: 'json_object' } } : {}),
       ...(typeof opts.temperature === 'number' ? { temperature: opts.temperature } : {}),
       ...(typeof opts.topP === 'number' ? { top_p: opts.topP } : {}),
-      ...(opts.maxTokens ? { max_tokens: opts.maxTokens } : {})
+      ...(opts.maxTokens ? { max_tokens: opts.maxTokens + (backend === 'lmstudio' ? Math.max(0, opts.lmstudioExtraTokens ?? 0) : 0) } : {}),
+      ...(backend === 'lmstudio' && opts.lmstudioNoThink ? { chat_template_kwargs: { enable_thinking: false } } : {})
     }),
   }, { timeoutMs: opts.timeoutMs ?? 120000, userSignal: opts.signal, beforeEachSend: opts.beforeEachSend })
   if (!res.ok) {
@@ -728,7 +745,9 @@ export async function chat(messages: ChatMessage[], opts: ChatCallOptions): Prom
   if (opts.backend === 'lmstudio') {
     const url = (opts.lmstudioUrl ?? DEFAULT_LMSTUDIO_URL).replace(/\/+$/, '')
     if (!(await isLmStudioReachable(url))) {
-      throw new Error(`LM Studio ist nicht erreichbar (${url}). Bitte LM Studio starten und den lokalen Server aktivieren.`)
+      throw new Error(opts.lmstudioServerName && opts.lmstudioServerName !== 'LM Studio'
+        ? `${opts.lmstudioServerName} ist nicht erreichbar (${url}). Bitte den Server starten.`
+        : `LM Studio ist nicht erreichbar (${url}). Bitte LM Studio starten und den lokalen Server aktivieren.`)
     }
     return chatViaOpenAiCompatible('lmstudio', messages, opts)
   }

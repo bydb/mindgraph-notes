@@ -118,7 +118,7 @@ describe('parseLlamaCppIdentity', () => {
   })
 })
 
-import { llamaCppServesModel, compatModulesForBackend, ollamaModulesWithoutOwnModel, agentOverrideCountsForRam } from './localServer'
+import { llamaCppServesModel, serverRuntimeFromSettings, effectiveModuleModel, localServerBaseUrl } from './localServer'
 
 describe('llamaCppServesModel (agy F01)', () => {
   const identity = { modelPath: '/Users/x/models/Qwen4-35B-A3B-UD-IQ4_XS.gguf', modelAlias: 'qwen4-35b-a3b' }
@@ -139,52 +139,45 @@ describe('llamaCppServesModel (agy F01)', () => {
   })
 })
 
-describe('compatModulesForBackend', () => {
-  const all = ['brain', 'task-extraction', 'mail-summary', 'dashboard-snapshot', 'note-agent', 'project-status'] as const
-  it('zeigt für Ollama alle Module', () => {
-    expect(compatModulesForBackend('ollama', all)).toEqual([...all])
-    expect(compatModulesForBackend(undefined, all)).toEqual([...all])
-  })
-  it('begrenzt lokale OpenAI-Server (llama.cpp, LM Studio, PolyStrata) auf den Notiz-Agenten', () => {
-    expect(compatModulesForBackend('lm-studio', all)).toEqual(['note-agent'])
-    expect(compatModulesForBackend('lmstudio', all)).toEqual(['note-agent'])
+describe('localServerBaseUrl', () => {
+  it('nimmt nur ganzzahlige Ports und fällt sonst auf die Vorgabe', () => {
+    expect(localServerBaseUrl(8080)).toBe('http://127.0.0.1:8080')
+    expect(localServerBaseUrl('80@evil.example')).toBe('http://127.0.0.1:1234')
+    expect(localServerBaseUrl(0)).toBe('http://127.0.0.1:1234')
+    expect(localServerBaseUrl(70000)).toBe('http://127.0.0.1:1234')
+    expect(localServerBaseUrl(undefined)).toBe('http://127.0.0.1:1234')
   })
 })
 
-describe('ollamaModulesWithoutOwnModel', () => {
-  const base = { backend: 'lm-studio', serverModel: 'qwen4-35b-a3b', overrides: {} }
-  it('ist bei Ollama als Laufzeit und ohne Servermodell leer', () => {
-    expect(ollamaModulesWithoutOwnModel({ ...base, backend: 'ollama' })).toEqual([])
-    expect(ollamaModulesWithoutOwnModel({ ...base, backend: undefined })).toEqual([])
-    expect(ollamaModulesWithoutOwnModel({ ...base, serverModel: '' })).toEqual([])
+describe('serverRuntimeFromSettings', () => {
+  it('ist bei Ollama, fehlenden oder kaputten Einstellungen null', () => {
+    expect(serverRuntimeFromSettings({ ollama: { backend: 'ollama', selectedModel: 'qwen3.8:27b-mlx' } })).toBeNull()
+    expect(serverRuntimeFromSettings({})).toBeNull()
+    expect(serverRuntimeFromSettings(null)).toBeNull()
+    expect(serverRuntimeFromSettings({ ollama: 'x' })).toBeNull()
   })
-  it('nennt bei einem lokalen Server jede Ollama-Funktion ohne eigene Vorgabe', () => {
-    expect(ollamaModulesWithoutOwnModel(base)).toEqual(['brain', 'task-extraction', 'project-status'])
-    expect(ollamaModulesWithoutOwnModel({ ...base, overrides: { brain: 'qwen3.8:27b-mlx', 'project-status': '  ' } }))
-      .toEqual(['task-extraction', 'project-status'])
+  it('liest Art, Adresse und Standardmodell des lokalen Servers', () => {
+    expect(serverRuntimeFromSettings({ ollama: { backend: 'lm-studio', localServer: 'llamacpp', lmStudioPort: 8080, selectedModel: ' qwen4-35b-a3b ' } }))
+      .toEqual({ kind: 'llamacpp', name: 'llama.cpp', port: 8080, url: 'http://127.0.0.1:8080', model: 'qwen4-35b-a3b' })
+    expect(serverRuntimeFromSettings({ ollama: { backend: 'lm-studio', localServer: 'polystrata', lmStudioPort: 8080, selectedModel: 'm' } })?.kind).toBe('polystrata')
   })
-  it('wertet eine Vorgabe mit dem Servermodell nicht als Lösung (agy R01)', () => {
-    expect(ollamaModulesWithoutOwnModel({ ...base, overrides: { brain: 'qwen4-35b-a3b', 'task-extraction': 'a', 'project-status': 'b' } }))
-      .toEqual(['brain'])
+  it('behandelt eine fehlende oder unbekannte Art als LM Studio und einen kaputten Port als Vorgabe', () => {
+    const rt = serverRuntimeFromSettings({ ollama: { backend: 'lm-studio', localServer: 'irgendwas', lmStudioPort: '80@evil.example', selectedModel: 'm' } })
+    expect(rt).toEqual({ kind: 'lmstudio', name: 'LM Studio', port: 1234, url: 'http://127.0.0.1:1234', model: 'm' })
   })
-  it('schweigt, wenn Ollama das Servermodell selbst führt (agy R02)', () => {
-    expect(ollamaModulesWithoutOwnModel({ ...base, ollamaModels: ['bge-m3', 'qwen4-35b-a3b'] })).toEqual([])
-    expect(ollamaModulesWithoutOwnModel({ ...base, ollamaModels: ['bge-m3'] })).toHaveLength(3)
-    expect(ollamaModulesWithoutOwnModel({ ...base, ollamaModels: ['qwen4-35b-a3b:latest'] })).toEqual([])
-  })
-  it('prüft die Mail-Analyse nur bei eingeschalteter Mail; lokales Mail-Modell zählt, Cloud-Platzhalter nicht', () => {
-    const o = { brain: 'a', 'project-status': 'b' }
-    expect(ollamaModulesWithoutOwnModel({ ...base, overrides: o, emailEnabled: false })).toEqual([])
-    expect(ollamaModulesWithoutOwnModel({ ...base, overrides: o, emailEnabled: true, emailAnalysisModel: 'qwen3.5:4b' })).toEqual([])
-    expect(ollamaModulesWithoutOwnModel({ ...base, overrides: o, emailEnabled: true, emailAnalysisModel: '__openrouter__' })).toEqual(['task-extraction'])
+  it('meldet einen gewählten Server ohne Modell mit leerem Modell, nicht als Ollama', () => {
+    expect(serverRuntimeFromSettings({ ollama: { backend: 'lm-studio', localServer: 'llamacpp', lmStudioPort: 8080 } })?.model).toBe('')
   })
 })
 
-describe('agentOverrideCountsForRam', () => {
-  it('zählt die Agent-Vorgabe nur bei Ollama als Laufzeit (agy R04)', () => {
-    expect(agentOverrideCountsForRam('ollama')).toBe(true)
-    expect(agentOverrideCountsForRam(undefined)).toBe(true)
-    expect(agentOverrideCountsForRam('lm-studio')).toBe(false)
-    expect(agentOverrideCountsForRam('lmstudio')).toBe(false)
+describe('effectiveModuleModel', () => {
+  it('folgt bei Ollama der Reihenfolge Tab-Modell, Modul-Vorgabe, Standardmodell', () => {
+    expect(effectiveModuleModel({ backend: 'ollama', selected: 'a', override: 'b', tabModel: 'c' })).toBe('c')
+    expect(effectiveModuleModel({ backend: 'ollama', selected: 'a', override: 'b' })).toBe('b')
+    expect(effectiveModuleModel({ backend: undefined, selected: 'a', override: '  ' })).toBe('a')
+  })
+  it('nimmt bei einem lokalen Server immer dessen Standardmodell', () => {
+    expect(effectiveModuleModel({ backend: 'lm-studio', selected: 'qwen4-35b-a3b', override: 'qwen3.8:27b-mlx', tabModel: 'qwen3.5:4b' })).toBe('qwen4-35b-a3b')
+    expect(effectiveModuleModel({ backend: 'lm-studio', selected: '', override: 'qwen3.8:27b-mlx' })).toBe('')
   })
 })

@@ -24,7 +24,7 @@ paths:
 
 ## Anbindung: derselbe Weg wie LM Studio
 - **Kein viertes Backend.** PolyStrata läuft über `ollama.backend: 'lm-studio'` mit `lmStudioPort: 8080`; `ollama.localServer: 'polystrata'` unterscheidet nur Name und Port-Vorgabe in Einstellungen → KI (dreiteilige Auswahl Ollama / LM Studio / PolyStrata). Alle Stellen, die `'lm-studio'` prüfen, gelten damit unverändert.
-- **Bekannte Lücken:** Fehlermeldungen und der Wegname im Agent-Tab sagen weiter „LM Studio“. Mail-Analyse, Projektstatus und Vault-Chat sind lokal fest auf Ollama verdrahtet und nutzen PolyStrata NICHT; Brain bleibt ohnehin bei `localhost:11434`. Einbettungen (Smart Connections) brauchen weiter Ollama.
+- **Seit 12.12.2026 trägt PolyStrata alle KI-Funktionen im Main** (Gehirn, Mail-Analyse, Projekt-Status, Aufgaben-Tags, Lernkarten, Workflows …) — Regeln in `local-servers.md`, Abschnitt „Gewählte Laufzeit macht alles“. **Auf Windows mit PolyStrata noch nicht gelaufen.** Weiter Ollama nötig: Einbettungen (Smart Connections, Notizen-Index), Bild-/Texterkennung, Fragen an Notizen/Projekt (`vault-rag-answer`, `project-rag-answer`). Fehlermeldungen der alten Direktwege (Chat) sagen teils noch „LM Studio“.
 - PolyStrata prüft den Modellnamen der Anfrage nicht und meldet eigene IDs — die Kompatibilitäts-Matrix kennt sie nicht (`untested`), der Hard-Lock greift dort also nicht.
 
 ## Geführte Einrichtung (nur `win32`)

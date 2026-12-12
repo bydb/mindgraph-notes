@@ -10,6 +10,7 @@ import { IconClock, IconPlus, IconCalendar, IconSparkle } from '../Shared/Icons'
 import { cloudProviderForSentinel } from '../../../shared/llmBackend'
 import { isTaskPathExcluded } from '../../../shared/taskFolderFilter'
 import { taskDisplayText } from '../../../shared/taskExtractor'
+import { effectiveModuleModel } from '../../../shared/localServer'
 
 interface TaskEntry extends ExtractedTask {
   noteId: string
@@ -431,7 +432,8 @@ export const OverduePanel: React.FC<OverduePanelProps> = ({ onClose }) => {
   // '__openrouter__' ist ein Cloud-Sentinel (kein Ollama-Modellname) — fürs lokale Task-Tagging
   // strippen, sonst landet er roh als Modell bei Ollama → 404 'model not found'.
   const emailLocalModel = cloudProviderForSentinel(email.analysisModel) ? '' : email.analysisModel
-  const taggingModel = emailLocalModel || ollama.moduleModelOverrides?.['task-extraction'] || ollama.selectedModel || ''
+  // Bei einem lokalen Server zählt nur dessen Standardmodell (Vorgaben ruhen).
+  const taggingModel = effectiveModuleModel({ backend: ollama.backend, selected: ollama.selectedModel, override: ollama.moduleModelOverrides?.['task-extraction'], tabModel: emailLocalModel })
 
   // Alle im Vault bekannten Tags einmal aggregieren (für Autocomplete)
   const availableTags = useMemo(() => {
