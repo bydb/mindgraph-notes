@@ -8,7 +8,11 @@
 //
 // Drei Stufen, keine vierte: Was nicht nachweislich lokal ist, ist nicht „lokal“. LM Studio
 // wird über Loopback angesprochen, aber `/v1/models` beweist nicht, wo das Modell rechnet —
-// deshalb „nicht geprüft“, nie „lokal“.
+// deshalb „nicht geprüft“, nie „lokal“. Ausnahme seit 12.12.2026: ein llama.cpp-Server, der
+// sich über `/props` ausweist und dessen Modelldatei auf diesem Rechner liegt (der Main prüft
+// das, `verifyLlamaCppLocal`). Anlass: Die Einstellungen empfahlen Qwen 4 über llama.cpp als
+// „bleibt vollständig lokal“, Chat und Auftrag warnten beim selben Modell, Vault-Inhalte
+// könnten den Modellweg verlassen.
 
 import { canUseCloudForFeature, type CloudProviderSettings } from './llmBackend'
 
@@ -42,12 +46,17 @@ const CLOUD_LABELS: Record<'openrouter' | 'llmbase', string> = {
 export function classifyRoute(
   backend: ChatBackendForRoute,
   model: string,
-  ollamaCheck?: { ok: true } | { ok: false; reason: LocalResolveFailure }
+  ollamaCheck?: { ok: true } | { ok: false; reason: LocalResolveFailure },
+  /** Nur für `lmstudio`: Ergebnis der Prüfung im Main. Ohne Angabe gilt „nicht geprüft“. */
+  localServer?: { llamaCppVerified: boolean }
 ): AgentRoute {
   if (backend === 'openrouter' || backend === 'llmbase') {
     return { kind: 'cloud', provider: backend, providerLabel: CLOUD_LABELS[backend], model }
   }
   if (backend === 'lmstudio') {
+    if (localServer?.llamaCppVerified === true) {
+      return { kind: 'local', provider: 'lmstudio', providerLabel: 'llama.cpp', model }
+    }
     return { kind: 'unverified', provider: 'lmstudio', providerLabel: 'LM Studio', model, reason: 'lmstudio' }
   }
   // Ollama: ohne Prüfergebnis gilt nichts als lokal (fail-closed für die Aussage).

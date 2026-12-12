@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react'
+import { localServerName } from '../../../shared/localServer'
 import { sanitizeHtml } from '../../utils/sanitize'
 import { useNotesStore, createNoteFromFile } from '../../stores/notesStore'
 import { useUIStore } from '../../stores/uiStore'
@@ -127,14 +128,26 @@ export const NotesChat: React.FC<NotesChatProps> = ({ onClose, modeRequest }) =>
   // Modellweg aus dem Main, wie im Petrol-Chat: auch ein Ollama-Modell kann bei ollama.com
   // rechnen (`:cloud`-Tag oder `remote_host`), obwohl es über den lokalen Port läuft. Dann geht
   // der Notizkontext hinaus — das muss hier stehen (Codex F18, chat-verlauf-notizen-bilder.md).
-  const routeKey = `${llmSettings.backend}|${selectedModel}|${activeCloudRoute ? `${activeCloudRoute.provider}:${activeCloudRoute.model}` : ''}`
+  const routeKey = `${llmSettings.backend}|${llmSettings.lmStudioPort ?? ''}|${selectedModel}|${activeCloudRoute ? `${activeCloudRoute.provider}:${activeCloudRoute.model}` : ''}`
   const [modelRoute, setModelRoute] = useState<{ key: string; route: AgentRoute | null } | null>(null)
+  // Wie im Petrol-Chat: nach Einstellungen und beim Zurückkehren neu prüfen (agy F26).
+  const [routeTick, setRouteTick] = useState(0)
+  useEffect(() => {
+    const again = () => setRouteTick(n => n + 1)
+    window.addEventListener('focus', again)
+    window.addEventListener('mindgraph:settingsClosed', again)
+    return () => {
+      window.removeEventListener('focus', again)
+      window.removeEventListener('mindgraph:settingsClosed', again)
+    }
+  }, [])
   useEffect(() => {
     if (!activeCloudRoute && !selectedModel) return
     let cancelled = false
     window.electronAPI.noteAgentRoutePreflight({
       model: selectedModel,
       localBackend: llmSettings.backend === 'lm-studio' ? 'lmstudio' : 'ollama',
+      lmStudioPort: llmSettings.lmStudioPort,
       cloud: activeCloudRoute ? { model: activeCloudRoute.model, provider: activeCloudRoute.provider } : null
     }).then(r => {
       if (!cancelled) setModelRoute({ key: routeKey, route: r.success && r.route ? r.route : null })
@@ -143,7 +156,7 @@ export const NotesChat: React.FC<NotesChatProps> = ({ onClose, modeRequest }) =>
     })
     return () => { cancelled = true }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [routeKey])
+  }, [routeKey, routeTick])
   const routeSettled = modelRoute?.key === routeKey
   const cloudRoute = routeSettled && modelRoute.route?.kind === 'cloud' ? modelRoute.route : null
   const [selectedFolder, setSelectedFolder] = useState<string>('')
@@ -1236,7 +1249,7 @@ export const NotesChat: React.FC<NotesChatProps> = ({ onClose, modeRequest }) =>
               cloudRoute ? <div className="notes-chat-route is-out">{t('agentCard.routeCloud', { provider: cloudRoute.providerLabel })}</div>
               : !routeSettled ? <div className="notes-chat-route">{t('agentCard.routeChecking')}</div>
               : !modelRoute.route ? <div className="notes-chat-route is-out">{t('notesChat.routeUnknown')}</div>
-              : modelRoute.route.kind === 'unverified' ? <div className="notes-chat-route">{modelRoute.route.provider === 'lmstudio' ? t('agentCard.routeLmStudio') : t('agentCard.routeLocal', { runtime: 'Ollama' })}</div>
+              : modelRoute.route.kind === 'unverified' ? <div className="notes-chat-route">{modelRoute.route.provider === 'lmstudio' ? t('agentCard.routeLmStudio', { runtime: localServerName(llmSettings.localServer) }) : t('agentCard.routeLocal', { runtime: 'Ollama' })}</div>
               : null
             )}
 

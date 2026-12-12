@@ -258,7 +258,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     /** Externe Werkzeuge (MCP): nur Server-Kennungen. */
     mcpServers?: string[]
   }) => ipcRenderer.invoke('note-agent-run', params),
-  noteAgentRoutePreflight: (params: { model: string; localBackend?: 'ollama' | 'lmstudio'; cloud?: { model: string; provider?: 'openrouter' | 'llmbase' } | null }) =>
+  noteAgentRoutePreflight: (params: { model: string; localBackend?: 'ollama' | 'lmstudio'; lmStudioPort?: number; cloud?: { model: string; provider?: 'openrouter' | 'llmbase' } | null }) =>
     ipcRenderer.invoke('note-agent-route-preflight', params),
   noteAgentContextInfo: (params: { model: string }) => ipcRenderer.invoke('note-agent-context-info', params),
   noteAgentMemoryPicture: (params: { model: string }) => ipcRenderer.invoke('note-agent-memory-picture', params),

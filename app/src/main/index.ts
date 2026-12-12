@@ -160,7 +160,7 @@ import { OnceShared } from './petrolChats/onceShared'
 import { normalizeRetention, sanitizeChatTitle } from '../shared/petrolChatStored'
 import { measureWithFollowUpRoom, parseFollowUpRequest, resolveFollowUp } from './llm/petrolWebFollowUp'
 import { readTelemetryRange, readTelemetryOldestAt } from './llm/telemetryLedger'
-import { fromOllamaResponse, moduleForAiAction, type OllamaTimings } from '../shared/llmTelemetry'
+import { fromOllamaResponse, fromLocalServerResponse, moduleForAiAction, type OllamaTimings } from '../shared/llmTelemetry'
 import { parseLooseJsonObject } from '../shared/looseJson'
 import { explainSwiftFailure, explainKnownSwiftProblem } from './calendar/swiftFailure'
 import { reminderMinutesFor, buildIcs, icsFileName, normalizeDraft, extractMeetingUrl, localDateTimeToIso, localDateToAllDayIso, allDayRange, daysBetween, isTimeStatedInText, isDateStatedInText, hasDurationEvidence, type CalendarEventDraft, type DraftProblem } from '../shared/calendarEvent'
@@ -5729,6 +5729,8 @@ async function streamPetrolWebModel(
     let firstTokenMs: number | undefined
     const response = await fetch(url, {
       method: 'POST',
+      // Lokaler Server: eine Weiterleitung trüge die Anfrage woandershin — Fehler statt Folgen (agy F01).
+      redirect: 'error',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ model: webModel, messages, stream: true, ...(!isLmStudio && numCtx ? { options: { num_ctx: numCtx } } : {}), ...(!isLmStudio && noThink ? { think: false } : {}) }),
       signal: controller.signal
@@ -5738,10 +5740,13 @@ async function streamPetrolWebModel(
     const decoder = new TextDecoder()
     let full = ''
     let buffer = ''
+    // Zeiten des lokalen Servers: nur der letzte Stand zählt, erfasst wird einmal nach dem Strom
+    // (ein Server, der sie mehrfach schickt, ergäbe sonst mehrere Läufe — agy F04).
+    let lastTimings: { timings?: unknown; usage?: unknown } | null = null
     for (;;) {
       const { done, value } = await reader.read()
-      if (done) break
-      buffer += decoder.decode(value, { stream: true })
+      // Am Ende auch den Rest ohne Zeilenende auswerten — dort können die Zeiten stehen.
+      buffer += done ? '\n' : decoder.decode(value, { stream: true })
       const lines = buffer.split('\n')
       buffer = lines.pop() || ''
       for (const line of lines) {
@@ -5750,8 +5755,15 @@ async function streamPetrolWebModel(
         try {
           if (isLmStudio) {
             if (!t.startsWith('data: ') || t === 'data: [DONE]') continue
-            const delta = JSON.parse(t.slice(6))?.choices?.[0]?.delta?.content
-            if (delta) { full += delta; onDelta(delta) }
+            const json = JSON.parse(t.slice(6))
+            const delta = json?.choices?.[0]?.delta?.content
+            if (delta) {
+              if (firstTokenMs === undefined) firstTokenMs = Date.now() - startedAt
+              full += delta
+              onDelta(delta)
+            }
+            // llama.cpp legt dem letzten Chunk die Zeiten bei; LM Studio nicht (dann kein Eintrag).
+            if (json?.timings) lastTimings = json
           } else {
             const json = JSON.parse(t)
             if (json.message?.content) {
@@ -5767,7 +5779,10 @@ async function streamPetrolWebModel(
           // ungültige Zeile ignorieren
         }
       }
+      if (done) break
     }
+    const localRun = lastTimings ? fromLocalServerResponse(lastTimings, { module: 'chat', model: params.model, wallMs: Date.now() - startedAt, at: startedAt, firstTokenMs }) : null
+    if (localRun) recordLlmRun(localRun)
     return full
   } finally {
     clearTimeout(timeout)
@@ -5896,7 +5911,7 @@ async function runPetrolWeb(event: IpcMainInvokeEvent, params: PetrolWebParams) 
 
     // Modellweg neu einstufen — die Provenienz der Antwort nennt den tatsächlichen Weg (F11).
     const backend = params.cloud?.model ? (params.cloud.provider === 'llmbase' ? 'llmbase' : 'openrouter') : (params.backend === 'lmstudio' ? 'lmstudio' : 'ollama')
-    const route = await classifyAgentRoute(backend, params.cloud?.model ?? params.model ?? '')
+    const route = await classifyAgentRoute(backend, params.cloud?.model ?? params.model ?? '', backend === 'lmstudio' ? getLMStudioUrl(params.lmStudioPort) : undefined)
     provenance.route = route.kind
     provenance.routeLabel = route.providerLabel
     // Cloud nur mit der gespeicherten Freigabe für den Chat und genau dem dort gewählten
@@ -6335,8 +6350,9 @@ async function runPetrolRoute(i: RouteRunInput): Promise<RouteRunResult> {
       return resolveRoute(null, i.question, i.verify)
     }
     const backend = i.cloud?.model ? (i.cloud.provider === 'llmbase' ? 'llmbase' : 'openrouter') : i.backend
-    const route = await classifyAgentRoute(backend, i.cloud?.model ?? i.model)
-    const local = backend === 'ollama' && route.provider !== 'ollama-cloud'
+    // Nur Ollama braucht hier die Einstufung (Vordergrund-Anmeldung); für den lokalen Server
+    // wäre sie ein überflüssiger Abruf gegen den gespeicherten Port (agy F03).
+    const local = backend === 'ollama' && (await classifyAgentRoute(backend, i.model)).provider !== 'ollama-cloud'
     const messages = buildRouteMessages({
       question: i.question, history: i.history, topics: i.topics, today: localDateString(),
       sanitize: sanitizeUntrustedText, verify: i.verify
@@ -7056,8 +7072,10 @@ ipcMain.handle('lmstudio-generate', async (event, request: LMStudioRequest) => {
         event.sender.send('ai-action-progress', { action: request.action, current: i + 1, total: chunks.length })
       }
       const { net } = await import('electron')
+      const chunkStartedAt = Date.now()
       const response = await net.fetch(`${getLMStudioUrl(port)}/v1/chat/completions`, {
         method: 'POST',
+        redirect: 'error',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           model: request.model,
@@ -7082,6 +7100,8 @@ ipcMain.handle('lmstudio-generate', async (event, request: LMStudioRequest) => {
 
       const data = await response.json()
       const result = data.choices?.[0]?.message?.content || ''
+      const localRun = fromLocalServerResponse(data, { module: moduleForAiAction(request.action), model: request.model, wallMs: Date.now() - chunkStartedAt, at: chunkStartedAt })
+      if (localRun) recordLlmRun(localRun)
       console.log('[LM Studio] Response received:', {
         chunk: `${i + 1}/${chunks.length}`,
         hasResponse: !!result,
@@ -7196,8 +7216,11 @@ Stelle EINE Prüf-Frage zum Text — oder reagiere als Prüfer auf die letzte An
     const allMessages = [systemMessage, ...messages]
 
     // LM Studio unterstützt auch Streaming
+    const streamStartedAt = Date.now()
+    let firstTokenMs: number | undefined
     const response = await fetch(`${getLMStudioUrl(port)}/v1/chat/completions`, {
       method: 'POST',
+      redirect: 'error',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         model,
@@ -7220,13 +7243,13 @@ Stelle EINE Prüf-Frage zum Text — oder reagiere als Prüfer auf die letzte An
     const decoder = new TextDecoder()
     let fullResponse = ''
     let buffer = ''
+    // Nur der letzte Stand der Zeiten zählt; erfasst wird einmal nach dem Strom (agy F04).
+    let lastTimings: { timings?: unknown; usage?: unknown } | null = null
 
     while (true) {
       const { done, value } = await reader.read()
-      if (done) break
-
-      const chunk = decoder.decode(value, { stream: true })
-      buffer += chunk
+      // Am Ende auch den Rest ohne Zeilenende auswerten — dort können die Zeiten stehen.
+      buffer += done ? '\n' : decoder.decode(value, { stream: true })
 
       // Verarbeite SSE Zeilen
       const lines = buffer.split('\n')
@@ -7242,10 +7265,13 @@ Stelle EINE Prüf-Frage zum Text — oder reagiere als Prüfer auf die letzte An
           const json = JSON.parse(jsonStr)
           const content = json.choices?.[0]?.delta?.content
           if (content) {
+            if (firstTokenMs === undefined) firstTokenMs = Date.now() - streamStartedAt
             fullResponse += content
             // Sende Chunk an Renderer (verwende gleichen Event-Namen wie Ollama)
             sendChunk(content)
           }
+          // llama.cpp legt dem letzten Chunk die Zeiten bei; LM Studio nicht (dann kein Eintrag).
+          if (json.timings) lastTimings = json
           if (json.choices?.[0]?.finish_reason === 'stop') {
             event.sender.send(doneChannel)
           }
@@ -7253,7 +7279,10 @@ Stelle EINE Prüf-Frage zum Text — oder reagiere als Prüfer auf die letzte An
           // Ignoriere ungültige JSON-Zeilen
         }
       }
+      if (done) break
     }
+    const localRun = lastTimings ? fromLocalServerResponse(lastTimings, { module: 'chat', model, wallMs: Date.now() - streamStartedAt, at: streamStartedAt, firstTokenMs }) : null
+    if (localRun) recordLlmRun(localRun)
 
     return {
       success: true,
@@ -7286,6 +7315,7 @@ ipcMain.handle('lmstudio-embeddings', async (_event, model: string, text: string
 
     const response = await fetch(`${getLMStudioUrl(port)}/v1/embeddings`, {
       method: 'POST',
+      redirect: 'error',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         model,

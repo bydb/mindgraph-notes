@@ -991,7 +991,7 @@ export interface ElectronAPI {
     /** Externe Werkzeuge (MCP): nur Server-Kennungen, alles andere liest der Main selbst. */
     mcpServers?: string[];
   }) => Promise<{ success: boolean; runId?: string; error?: string; code?: 'optin' | 'consent'; route?: import('./agentRoute').AgentRoute }>;
-  noteAgentRoutePreflight: (params: { model: string; localBackend?: 'ollama' | 'lmstudio'; cloud?: { model: string; provider?: 'openrouter' | 'llmbase' } | null }) => Promise<{
+  noteAgentRoutePreflight: (params: { model: string; localBackend?: 'ollama' | 'lmstudio'; lmStudioPort?: number; cloud?: { model: string; provider?: 'openrouter' | 'llmbase' } | null }) => Promise<{
     success: boolean;
     route?: import('./agentRoute').AgentRoute;
     gate?: { ok: true } | { ok: false; code: 'optin' | 'consent'; error: string };

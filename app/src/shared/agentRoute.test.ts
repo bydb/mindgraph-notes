@@ -29,6 +29,14 @@ describe('classifyRoute — lokal, Cloud oder nicht geprüft', () => {
 
   it('LM Studio ist nie „lokal“ — erreichbar ist kein Nachweis des Ausführungsorts', () => {
     expect(classifyRoute('lmstudio', 'qwen/qwen3.5-4b')).toMatchObject({ kind: 'unverified', providerLabel: 'LM Studio' })
+    // Ohne bestandene Prüfung im Main bleibt es dabei — auch bei ausdrücklichem „nein“.
+    expect(classifyRoute('lmstudio', 'm', undefined, { llamaCppVerified: false }).kind).toBe('unverified')
+    // Ein llama.cpp-Server mit nachgewiesener lokaler Modelldatei gilt als lokal, bleibt aber als eigener Weg erkennbar.
+    expect(classifyRoute('lmstudio', 'qwen4-35b-a3b', undefined, { llamaCppVerified: true }))
+      .toEqual({ kind: 'local', provider: 'lmstudio', providerLabel: 'llama.cpp', model: 'qwen4-35b-a3b' })
+    // Die Angabe wirkt nur auf diesem Weg.
+    expect(classifyRoute('ollama', 'm', undefined, { llamaCppVerified: true }).kind).toBe('unverified')
+    expect(classifyRoute('llmbase', 'm', undefined, { llamaCppVerified: true }).kind).toBe('cloud')
   })
 })
 

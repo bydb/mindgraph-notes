@@ -126,7 +126,11 @@ export function outputTokensPerSecond(run: LlmRunMetrics): number | null {
  */
 export function promptTokensPerSecond(run: LlmRunMetrics): number | null {
   if (!run.promptTokens || !run.promptEvalMs || run.promptEvalMs <= 0) return null
-  return (run.promptTokens / run.promptEvalMs) * 1000
+  // Aus dem Zwischenspeicher übernommene Token wurden nicht gelesen (llama.cpp meldet
+  // sie getrennt) — mitgezählt sähe das Lesen um ein Vielfaches schneller aus, als es ist.
+  const read = run.promptTokens - (run.cachedTokens ?? 0)
+  if (read <= 0) return null
+  return (read / run.promptEvalMs) * 1000
 }
 
 /** Ollama meldet Nanosekunden. undefined bleibt undefined (nicht 0 — das hieße „gemessen: null"). */
@@ -164,6 +168,67 @@ export function fromOllamaResponse(
     loadMs: nsToMs(timings.load_duration),
     firstTokenMs: meta.firstTokenMs,
     hiddenThinking: meta.hiddenThinking,
+  }
+}
+
+/** Zeitangaben von llama.cpp (`timings` neben `usage`, auch im letzten Chunk eines Stroms). Millisekunden. */
+export interface LlamaCppTimings {
+  cache_n?: number        // aus dem Zwischenspeicher übernommene Prompt-Token (nicht gelesen)
+  prompt_n?: number       // tatsächlich gelesene Prompt-Token
+  prompt_ms?: number
+  predicted_n?: number    // geschriebene Token, Denk-Anteil eingeschlossen
+  predicted_ms?: number
+}
+
+function countOf(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined
+}
+
+/**
+ * Antwort eines lokalen OpenAI-kompatiblen Servers → Kennzahlen.
+ *
+ * llama.cpp legt jeder Antwort `timings` bei (geprüft 12.12.2026, b12977: im Körper
+ * wie im letzten Chunk eines Stroms, auch ohne `stream_options`). LM Studio tut das
+ * auf diesem Weg nicht — dann gibt es null und der Aufruf wird NICHT erfasst: ein
+ * Eintrag ohne Zeiten wäre keine Messung. Kein `loadMs` (wird nicht gemeldet) und
+ * kein `hiddenThinking`: `predicted_n` zählt den Denk-Anteil mit.
+ */
+export function fromLocalServerResponse(
+  body: { timings?: unknown; usage?: unknown } | null | undefined,
+  meta: { module: LlmModuleId; model: string; wallMs: number; at: number; firstTokenMs?: number; executionProfile?: string; runId?: string }
+): LlmRunMetrics | null {
+  const t = body?.timings
+  if (!t || typeof t !== 'object') return null
+  const timings = t as LlamaCppTimings
+  const outputTokens = countOf(timings.predicted_n)
+  const evalMs = countOf(timings.predicted_ms)
+  if (!outputTokens || !evalMs) return null
+  const read = countOf(timings.prompt_n)
+  const cachedReported = countOf(timings.cache_n)
+  const usage = body?.usage && typeof body.usage === 'object' ? body.usage as { prompt_tokens?: unknown } : null
+  const usagePrompt = countOf(usage?.prompt_tokens)
+  // Maßgeblich ist, was der Server als GELESEN meldet (`prompt_n`): Prompt = gelesen + aus dem
+  // Zwischenspeicher. Fehlt `cache_n`, ergibt es sich aus der Prompt-Größe. So rechnet die
+  // Lesegeschwindigkeit immer mit `prompt_n`, nie mit dem ganzen Prompt (agy F04).
+  const cached = read !== undefined
+    ? (cachedReported ?? (usagePrompt !== undefined && usagePrompt > read ? usagePrompt - read : 0))
+    : undefined
+  const promptTokens = read !== undefined ? read + (cached ?? 0) : usagePrompt
+  return {
+    at: meta.at,
+    module: meta.module,
+    ...(meta.runId ? { runId: meta.runId } : {}),
+    model: meta.model,
+    backend: 'lmstudio',
+    executionProfile: meta.executionProfile,
+    wallMs: meta.wallMs,
+    promptTokens,
+    outputTokens,
+    promptEvalMs: countOf(timings.prompt_ms),
+    evalMs,
+    firstTokenMs: meta.firstTokenMs,
+    // Nur setzen, wenn etwas aus dem Zwischenspeicher kam (gemeldet oder aus der Prompt-Größe abgeleitet).
+    ...(cached ? { cachedTokens: cached } : {}),
   }
 }
 

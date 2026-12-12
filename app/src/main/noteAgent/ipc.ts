@@ -63,9 +63,25 @@ import { resolveLocalModel, LocalModelError } from '../rag/localModel'
 import { classifyRoute, evaluateCloudGate, type AgentRoute } from '../../shared/agentRoute'
 import { probeImageView, AGENT_IMAGE_VIEW_BUDGET } from './describeImage'
 import { isLocalOnlyInSettings } from '../llm/localOnlyGuard'
+import { verifyLlamaCppLocal } from '../llm/localServerProps'
 
 
-export async function classifyAgentRoute(backend: 'ollama' | 'lmstudio' | 'openrouter' | 'llmbase', model: string): Promise<AgentRoute> {
+// Adresse des lokalen OpenAI-kompatiblen Servers aus den Einstellungen; gesetzt beim Anmelden der
+// Handler. Solange sie fehlt, bleibt dieser Weg „nicht geprüft“.
+let localServerUrl: (() => Promise<string>) | null = null
+
+/** `lmstudioUrl`: die Adresse, an die der Aufruf wirklich geht. Fehlt sie, gilt die aus den Einstellungen. */
+export async function classifyAgentRoute(backend: 'ollama' | 'lmstudio' | 'openrouter' | 'llmbase', model: string, lmstudioUrl?: string): Promise<AgentRoute> {
+  if (backend === 'lmstudio') {
+    let llamaCppVerified = false
+    try {
+      const url = lmstudioUrl ?? (localServerUrl ? await localServerUrl() : undefined)
+      llamaCppVerified = await verifyLlamaCppLocal(url, model)
+    } catch {
+      llamaCppVerified = false
+    }
+    return classifyRoute('lmstudio', model, undefined, { llamaCppVerified })
+  }
   if (backend !== 'ollama') return classifyRoute(backend, model)
   try {
     await resolveLocalModel(model)
@@ -112,6 +128,7 @@ export function registerNoteAgentIpc(deps: NoteAgentIpcDeps): void {
     loadUISettings, assertSafePath, assertApprovedVault, findApprovedRootForPath, getApprovedVaultRoots,
     resolveCloudChatOptions, writeFileSafe, ollamaCapabilityResolver, getVaultRagManager, getLMStudioUrl
   } = deps
+  localServerUrl = async () => getLMStudioUrl(((await loadUISettings()).ollama as { lmStudioPort?: unknown } | undefined)?.lmStudioPort)
 
   /**
    * Hängt eine gemessene Arbeitssitzung an einen Vergleichsfall.
@@ -319,12 +336,13 @@ export function registerNoteAgentIpc(deps: NoteAgentIpcDeps): void {
   }
 
   // Vorabprüfung für die Karte. Keine Schlüssel, kein Lauf — nur Weg, Freigabe und Zustimmung.
-  ipcMain.handle('note-agent-route-preflight', async (event, params: { model: string; localBackend?: 'ollama' | 'lmstudio'; cloud?: { model: string; provider?: 'openrouter' | 'llmbase' } | null }) => {
+  ipcMain.handle('note-agent-route-preflight', async (event, params: { model: string; localBackend?: 'ollama' | 'lmstudio'; lmStudioPort?: number; cloud?: { model: string; provider?: 'openrouter' | 'llmbase' } | null }) => {
     if (!isTrustedSender(event)) return { success: false, error: 'Nicht autorisierter Aufrufer' }
     try {
       const backend = params.cloud?.model ? (params.cloud.provider === 'llmbase' ? 'llmbase' : 'openrouter') : (params.localBackend === 'lmstudio' ? 'lmstudio' : 'ollama')
       const model = params.cloud?.model ?? params.model ?? ''
-      const route = await classifyAgentRoute(backend, model)
+      // Geprüft wird der Port, den das Fenster gerade benutzt — nicht der zuletzt gespeicherte (agy F02).
+      const route = await classifyAgentRoute(backend, model, backend === 'lmstudio' && params.lmStudioPort !== undefined ? getLMStudioUrl(params.lmStudioPort) : undefined)
       const gate = await checkNoteAgentCloudGate(route, params.cloud?.model)
       // Katalog vorwärmen (Preise + Kontextfenster): sonst bekommt die erste Webfrage der Sitzung
       // den kleinen Rahmen, weil der kalte Katalogabruf länger als die 3 s Wartezeit dauert
@@ -550,7 +568,8 @@ export function registerNoteAgentIpc(deps: NoteAgentIpcDeps): void {
       // haben). Ergebnis bleibt am Lauf; die Karte zeigt während des Laufs nur diesen Befund.
       const route = await classifyAgentRoute(
         chatOptions.backend as 'ollama' | 'lmstudio' | 'openrouter' | 'llmbase',
-        params.cloud?.model ?? params.model
+        params.cloud?.model ?? params.model,
+        chatOptions.backend === 'lmstudio' ? chatOptions.lmstudioUrl : undefined
       )
       const gate = await checkNoteAgentCloudGate(route, params.cloud?.model)
       if (!gate.ok) return { success: false, error: gate.error, code: gate.code, route }
@@ -623,7 +642,7 @@ export function registerNoteAgentIpc(deps: NoteAgentIpcDeps): void {
         }
         const apiKey = KEY_PROVIDERS.includes(webConfig.provider) ? await loadProviderKey(webConfig.provider) : null
         if (KEY_PROVIDERS.includes(webConfig.provider) && !apiKey) {
-          return { success: false, error: 'Webrecherche gewählt, aber kein API-Key hinterlegt (Einstellungen → Integrationen → Webrecherche).' }
+          return { success: false, error: 'Webrecherche gewählt, aber kein API-Key hinterlegt (Einstellungen → KI & Modelle → Webrecherche).' }
         }
         web = {
           config: webConfig,

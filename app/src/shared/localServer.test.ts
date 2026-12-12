@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { localServerName, localRuntimeName, parseLlamaCppProps, classifyModelsResponse, embeddingsOverOllama, resolveAgentModel } from './localServer'
+import { localServerName, localRuntimeName, parseLlamaCppProps, parseLlamaCppIdentity, classifyModelsResponse, embeddingsOverOllama, resolveAgentModel } from './localServer'
 import { resolveContextWindow, ASSUMED_CONTEXT_WINDOW } from './contextBudget'
 
 describe('localServerName', () => {
@@ -95,5 +95,46 @@ describe('resolveAgentModel', () => {
     expect(resolveAgentModel({ ...base, tabModel: 'x', backend: 'lm-studio', available: ['y'] })).toEqual({ model: 'x', skippedOverride: null })
     expect(resolveAgentModel({ selected: 'a', backend: 'lm-studio', available: ['a'] })).toEqual({ model: 'a', skippedOverride: null })
     expect(resolveAgentModel({})).toEqual({ model: '', skippedOverride: null })
+  })
+})
+
+describe('parseLlamaCppIdentity', () => {
+  const props = { default_generation_settings: { n_ctx: 32768 }, model_path: '/Users/x/.cache/huggingface/hub/m/Qwen4-00001-of-00002.gguf', build_info: 'b12977-1579b0254' }
+  it('erkennt llama.cpp mit lokaler Modelldatei', () => {
+    expect(parseLlamaCppIdentity(props)).toEqual({ modelPath: props.model_path, build: 'b12977-1579b0254' })
+    expect(parseLlamaCppIdentity({ ...props, model_path: 'C:\\Modelle\\qwen.GGUF' })?.modelPath).toBe('C:\\Modelle\\qwen.GGUF')
+  })
+  it('weist alles andere ab', () => {
+    expect(parseLlamaCppIdentity({ error: { message: 'Unexpected endpoint' } })).toBeNull()           // LM Studio
+    expect(parseLlamaCppIdentity({ model_path: props.model_path, build_info: 'b1' })).toBeNull()      // kein Kontextfenster
+    expect(parseLlamaCppIdentity({ ...props, build_info: undefined })).toBeNull()
+    expect(parseLlamaCppIdentity({ ...props, build_info: '  ' })).toBeNull()
+    expect(parseLlamaCppIdentity({ ...props, model_path: 'modelle/qwen.gguf' })).toBeNull()           // nicht absolut
+    expect(parseLlamaCppIdentity({ ...props, model_path: 'https://beispiel.de/qwen.gguf' })).toBeNull()
+    expect(parseLlamaCppIdentity({ ...props, model_path: '/srv/x/https://a/qwen.gguf' })).toBeNull()
+    expect(parseLlamaCppIdentity({ ...props, model_path: '/Users/x/modell.bin' })).toBeNull()
+    expect(parseLlamaCppIdentity({ ...props, model_path: 42 })).toBeNull()
+    expect(parseLlamaCppIdentity(null)).toBeNull()
+  })
+})
+
+import { llamaCppServesModel } from './localServer'
+
+describe('llamaCppServesModel (agy F01)', () => {
+  const identity = { modelPath: '/Users/x/models/Qwen4-35B-A3B-UD-IQ4_XS.gguf', modelAlias: 'qwen4-35b-a3b' }
+  it('erkennt Alias, Pfad und Dateinamen', () => {
+    expect(llamaCppServesModel(identity, 'qwen4-35b-a3b')).toBe(true)
+    expect(llamaCppServesModel(identity, identity.modelPath)).toBe(true)
+    expect(llamaCppServesModel(identity, 'Qwen4-35B-A3B-UD-IQ4_XS.gguf')).toBe(true)
+    expect(llamaCppServesModel(identity, 'Qwen4-35B-A3B-UD-IQ4_XS')).toBe(true)
+  })
+  it('lehnt ein anderes oder leeres Modell ab', () => {
+    expect(llamaCppServesModel(identity, 'anderes-modell')).toBe(false)
+    expect(llamaCppServesModel(identity, '')).toBe(false)
+    expect(llamaCppServesModel({ modelPath: 'C:\\m\\a.gguf' }, 'a')).toBe(true)
+  })
+  it('liest den Alias aus /props', () => {
+    const props = { default_generation_settings: { n_ctx: 32768 }, model_path: '/m/a.gguf', build_info: 'b1', model_alias: ' alias ' }
+    expect(parseLlamaCppIdentity(props)?.modelAlias).toBe('alias')
   })
 })

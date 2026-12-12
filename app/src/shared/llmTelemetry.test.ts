@@ -4,6 +4,7 @@ import {
   expect } from 'vitest'
 import {
   fromOllamaResponse,
+  fromLocalServerResponse,
   outputTokensPerSecond,
   promptTokensPerSecond,
   isColdStart,
@@ -80,6 +81,45 @@ describe('fromOllamaResponse', () => {
     )
     expect(m.hiddenThinking).toBe(true)
     expect(m.executionProfile).toBe('agent-test-v1')
+  })
+})
+
+describe('fromLocalServerResponse', () => {
+  const meta = { module: 'note-agent' as const, model: 'qwen4-35b-a3b', wallMs: 1500, at: 7, runId: 'run-1' }
+  // Wortlaut einer echten Antwort von llama.cpp b12977 (letzter Chunk eines Stroms).
+  const body = {
+    usage: { completion_tokens: 40, prompt_tokens: 27, total_tokens: 67, prompt_tokens_details: { cached_tokens: 23 } },
+    timings: { cache_n: 23, prompt_n: 4, prompt_ms: 102.039, predicted_n: 40, predicted_ms: 617.023, predicted_per_second: 63.2 }
+  }
+  it('rechnet die Zeiten von llama.cpp um', () => {
+    const m = fromLocalServerResponse(body, meta)!
+    expect(m).toMatchObject({ backend: 'lmstudio', module: 'note-agent', runId: 'run-1', promptTokens: 27, outputTokens: 40, cachedTokens: 23, evalMs: 617.023 })
+    expect(outputTokensPerSecond(m)).toBeCloseTo(64.8, 1)
+    expect(m.loadMs).toBeUndefined()
+    expect(m.costUsd).toBeUndefined()
+    expect(isColdStart(m)).toBe(false)
+  })
+  it('zählt beim Lesen nur die wirklich gelesenen Token', () => {
+    const m = fromLocalServerResponse(body, meta)!
+    // 4 gelesene Token in 102 ms — nicht 27.
+    expect(promptTokensPerSecond(m)).toBeCloseTo(39.2, 1)
+  })
+  it('kommt ohne usage aus', () => {
+    const m = fromLocalServerResponse({ timings: body.timings }, meta)!
+    expect(m.promptTokens).toBe(27)
+    expect(m.cachedTokens).toBe(23)
+  })
+  it('erfasst nichts, wenn der Server keine Zeiten meldet (LM Studio)', () => {
+    expect(fromLocalServerResponse({ usage: body.usage }, meta)).toBeNull()
+    expect(fromLocalServerResponse(null, meta)).toBeNull()
+    expect(fromLocalServerResponse({ timings: 'x' }, meta)).toBeNull()
+    expect(fromLocalServerResponse({ timings: { predicted_n: 0, predicted_ms: 0 } }, meta)).toBeNull()
+    expect(fromLocalServerResponse({ timings: { predicted_n: 12, predicted_ms: Number.NaN } }, meta)).toBeNull()
+  })
+  it('lässt die Lesegeschwindigkeit offen, wenn alles aus dem Zwischenspeicher kam', () => {
+    const m = fromLocalServerResponse({ timings: { cache_n: 27, prompt_n: 0, prompt_ms: 0.4, predicted_n: 10, predicted_ms: 200 } }, meta)!
+    expect(promptTokensPerSecond(m)).toBeNull()
+    expect(outputTokensPerSecond(m)).toBeCloseTo(50)
   })
 })
 
@@ -396,5 +436,19 @@ describe('Modulkatalog', () => {
   it('lehnt einen Eintrag mit fremdem Modul beim Lesen ab', () => {
     expect(isLlmRunMetrics({ at: 1, module: 'chat', model: 'm', backend: 'ollama', wallMs: 5 })).toBe(true)
     expect(isLlmRunMetrics({ at: 1, module: 'erfunden', model: 'm', backend: 'ollama', wallMs: 5 })).toBe(false)
+  })
+})
+
+describe('fromLocalServerResponse — gelesen und zwischengespeichert (agy F04)', () => {
+  const meta = { module: 'chat' as const, model: 'm', wallMs: 1000, at: 1 }
+  it('leitet den Zwischenspeicher aus der Prompt-Größe ab, wenn cache_n fehlt', () => {
+    const m = fromLocalServerResponse({ timings: { prompt_n: 100, prompt_ms: 1000, predicted_n: 10, predicted_ms: 500 }, usage: { prompt_tokens: 5100 } }, meta)!
+    expect(m.promptTokens).toBe(5100)
+    expect(m.cachedTokens).toBe(5000)
+    expect(promptTokensPerSecond(m)).toBeCloseTo(100)
+  })
+  it('rechnet mit prompt_n, auch wenn cache_n größer ist als die gemeldete Prompt-Größe', () => {
+    const m = fromLocalServerResponse({ timings: { prompt_n: 100, cache_n: 9000, prompt_ms: 1000, predicted_n: 10, predicted_ms: 500 }, usage: { prompt_tokens: 500 } }, meta)!
+    expect(promptTokensPerSecond(m)).toBeCloseTo(100)
   })
 })

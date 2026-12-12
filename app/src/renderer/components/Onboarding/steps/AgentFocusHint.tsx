@@ -21,16 +21,17 @@ export const AgentFocusHint: React.FC = () => {
   const model = ollama.enabled ? agentDefaultModel(ollama) : ''
   const localBackend: 'ollama' | 'lmstudio' = ollama.backend === 'lm-studio' ? 'lmstudio' : 'ollama'
   const [route, setRoute] = useState<{ key: string; route: AgentRoute } | null>(null)
-  const key = `${localBackend}|${model}`
+  const lmStudioPort = useUIStore(s => s.ollama.lmStudioPort)
+  const key = `${localBackend}|${lmStudioPort ?? ''}|${model}`
 
   useEffect(() => {
     if (!model) return
     let alive = true
-    window.electronAPI.noteAgentRoutePreflight({ model, localBackend, cloud: null })
+    window.electronAPI.noteAgentRoutePreflight({ model, localBackend, lmStudioPort, cloud: null })
       .then(r => { if (alive && r.success && r.route) setRoute({ key, route: r.route }) })
       .catch(() => { /* ohne Befund kein Satz */ })
     return () => { alive = false }
-  }, [key, model, localBackend])
+  }, [key, model, localBackend, lmStudioPort])
 
   let text: string | null = null
   if (!model) {

@@ -365,16 +365,29 @@ export function PetrolChat({ tabId, onSwitchToTask }: Props) {
 
   // Modellweg aus dem Main — dieselbe Einstufung wie auf der Auftragskarte (lokal nur
   // nach Prüfung der Ollama-Metadaten). Das Zustimmungs-Gate des Agenten gilt hier nicht.
-  const routeKey = `${ollama.backend}|${model}|${activeCloudRoute ? `${activeCloudRoute.provider}:${activeCloudRoute.model}` : ''}`
+  const routeKey = `${ollama.backend}|${ollama.lmStudioPort ?? ''}|${model}|${activeCloudRoute ? `${activeCloudRoute.provider}:${activeCloudRoute.model}` : ''}`
   // route: null = Prüfung gescheitert (Ollama nicht erreichbar o. Ä.) — eigener Hinweis statt
   // dauerhaft „wird geprüft“ (Codex F33).
   const [route, setRoute] = useState<{ key: string; route: AgentRoute | null } | null>(null)
+  // Nach dem Schließen der Einstellungen und beim Zurückkehren ins Fenster neu prüfen: der
+  // Server auf dem Port kann inzwischen ein anderer sein (agy F02).
+  const [routeTick, setRouteTick] = useState(0)
+  useEffect(() => {
+    const again = () => setRouteTick(n => n + 1)
+    window.addEventListener('focus', again)
+    window.addEventListener('mindgraph:settingsClosed', again)
+    return () => {
+      window.removeEventListener('focus', again)
+      window.removeEventListener('mindgraph:settingsClosed', again)
+    }
+  }, [])
   useEffect(() => {
     if (!hasModel) return
     let cancelled = false
     window.electronAPI.noteAgentRoutePreflight({
       model,
       localBackend: ollama.backend === 'lm-studio' ? 'lmstudio' : 'ollama',
+      lmStudioPort: ollama.lmStudioPort,
       cloud: activeCloudRoute ? { model: activeCloudRoute.model, provider: activeCloudRoute.provider } : null
     }).then(r => {
       if (!cancelled) setRoute({ key: routeKey, route: r.success && r.route ? r.route : null })
@@ -383,14 +396,14 @@ export function PetrolChat({ tabId, onSwitchToTask }: Props) {
     })
     return () => { cancelled = true }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [routeKey, hasModel])
+  }, [routeKey, hasModel, routeTick])
   const routeSettled = route?.key === routeKey
   const currentRoute = routeSettled ? route.route : null
   const runtime = localRuntimeName(ollama.backend, ollama.localServer)
   const selectedRouteText = !routeSettled ? t('agentCard.routeChecking')
     : !currentRoute ? t('petrolChat.routeFailed')
     : currentRoute.kind === 'cloud' ? t('agentCard.routeCloud', { provider: currentRoute.providerLabel })
-    : currentRoute.kind === 'local' ? t('agentCard.routeVerified', { runtime })
+    : currentRoute.kind === 'local' ? t('agentCard.routeVerified', { runtime: currentRoute.provider === 'lmstudio' ? currentRoute.providerLabel : runtime })
     : currentRoute.provider === 'lmstudio' ? t('agentCard.routeLmStudio', { runtime: localServerName(ollama.localServer) })
     : t('agentCard.routeLocal', { runtime })
   const selectedRouteKind = !routeSettled ? 'checking' : currentRoute?.kind ?? 'unverified'

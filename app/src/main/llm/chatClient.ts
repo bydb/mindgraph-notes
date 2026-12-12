@@ -16,7 +16,7 @@
 // (isCloudProviderReady / canUseCloudForFeature) und den Email-Picker (analysisModel).
 // Das Brain-Modul nutzt diesen Client NICHT — es ist hardcoded localhost.
 
-import { fromOllamaResponse, fromCloudResponse, type OllamaTimings , type LlmModuleId } from '../../shared/llmTelemetry'
+import { fromOllamaResponse, fromCloudResponse, fromLocalServerResponse, type OllamaTimings , type LlmModuleId } from '../../shared/llmTelemetry'
 import {
   resolveOllamaExecutionProfile,
   type LlmExecutionProfile
@@ -306,13 +306,24 @@ export interface ChatFetchDeadline {
   noRetry?: boolean
 }
 
+function isLoopbackUrl(url: string): boolean {
+  try {
+    return ['127.0.0.1', 'localhost', '[::1]'].includes(new URL(url).hostname)
+  } catch {
+    return false
+  }
+}
+
 async function chatFetch(url: string, init: Omit<RequestInit, 'signal'>, deadline: ChatFetchDeadline): Promise<Response> {
   const { net } = await import('electron')
   // Pro Versuch ein frisches Zeitfenster. Genau hier lag der Fehler der ersten Fassung:
   // ein bereits verbrauchtes Timeout hätte den Wiederholungsversuch sofort erstickt.
+  // Ein Server auf diesem Rechner leitet nicht weiter. Täte er es, ginge die ganze Anfrage an
+  // eine andere Adresse, während die Oberfläche „lokal“ sagt — also Fehler statt Folgen (agy F01).
+  const loopback = isLoopbackUrl(url)
   const attempt = async () => {
     await deadline.beforeEachSend?.()
-    return net.fetch(url, { ...init, signal: requestSignal(deadline.timeoutMs, deadline.userSignal) })
+    return net.fetch(url, { ...init, ...(loopback ? { redirect: 'error' as const } : {}), signal: requestSignal(deadline.timeoutMs, deadline.userSignal) })
   }
 
   if (deadline.noRetry) return attempt()
@@ -622,16 +633,27 @@ function cloudRequestPolicy(backend: ChatBackend, opts: ChatOptions): Record<str
  *
  * Läuft bewusst nach der Antwort und schluckt eigene Fehler: Eine misslungene
  * Kostenerfassung darf niemals den Aufruf scheitern lassen, dessen Kosten sie
- * erfassen soll. Für LM Studio wird nichts erfasst — das läuft lokal und kostet
- * nichts; ein Eintrag mit 0 wäre dort keine Messung, sondern eine Behauptung.
+ * erfassen soll. Ein lokaler Server kostet nichts — dort wird nie ein Betrag
+ * erfasst (ein Eintrag mit 0 wäre keine Messung, sondern eine Behauptung), wohl
+ * aber die Geschwindigkeit, wenn er sie meldet (llama.cpp: `timings`).
  */
 async function recordCloudCall(
   target: Pick<OpenAiCompatibleTarget, 'model' | 'pricingLookup'>,
   rawUsage: unknown,
-  meta: { module: LlmModuleId; runId?: string; wallMs: number; at: number; firstTokenMs?: number }
+  meta: { module: LlmModuleId; runId?: string; wallMs: number; at: number; firstTokenMs?: number; timings?: unknown }
 ): Promise<void> {
   const lookup = target.pricingLookup
-  if (!lookup) return
+  if (!lookup) {
+    try {
+      const run = fromLocalServerResponse({ timings: meta.timings, usage: rawUsage }, {
+        module: meta.module, runId: meta.runId, model: target.model, wallMs: meta.wallMs, at: meta.at, firstTokenMs: meta.firstTokenMs
+      })
+      if (run) recordLlmRun(run)
+    } catch {
+      // Beiwerk, wie unten.
+    }
+    return
+  }
   try {
     const usage = parseCallUsage(rawUsage)
     // Preis nur holen, wenn wir ihn brauchen: OpenRouter meldet den Betrag selbst.
@@ -677,7 +699,7 @@ async function chatViaOpenAiCompatible(
   if (!res.ok) {
     throw new Error(target.friendlyError(res.status, await res.text()))
   }
-  const json = await res.json() as { choices?: OpenAIChatChoice[]; usage?: unknown }
+  const json = await res.json() as { choices?: OpenAIChatChoice[]; usage?: unknown; timings?: unknown }
   const bodyError = errorInOkBody(json)
   if (bodyError) {
     // Meldet der Anbieter trotz Fehler einen Verbrauch, gehört er in die Kostenbilanz (Codex F16).
@@ -692,7 +714,8 @@ async function chatViaOpenAiCompatible(
     module: opts.telemetryModule,
     runId: opts.telemetryRunId,
     wallMs: Date.now() - startedAt,
-    at: startedAt
+    at: startedAt,
+    timings: json.timings
   }))
   return { text: openrouterMessageText(json.choices?.[0]?.message), backend }
 }
@@ -1250,7 +1273,8 @@ async function chatWithToolsViaOpenAiCompatible(
     module: opts.telemetryModule,
     runId: opts.telemetryRunId,
     wallMs: Date.now() - startedAt,
-    at: startedAt
+    at: startedAt,
+    timings: (json as { timings?: unknown }).timings
   }))
   const msg = json.choices?.[0]?.message
   const rawCalls = msg?.tool_calls ?? []

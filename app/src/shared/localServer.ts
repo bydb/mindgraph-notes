@@ -44,6 +44,40 @@ export function parseLlamaCppProps(data: unknown): number | null {
 }
 
 /**
+ * Weist sich die Antwort von `GET /props` als llama.cpp-Server mit lokaler Modelldatei aus?
+ *
+ * llama.cpp nennt dort den Pfad der geladenen GGUF-Datei und seinen Build-Stand. LM Studio
+ * antwortet auf `/props` mit einem Fehlerobjekt, ein fremder Dienst gar nicht in dieser Form —
+ * beides ergibt null. Ob die Datei wirklich auf diesem Rechner liegt, prüft der Aufrufer im Main
+ * (`verifyLlamaCppLocal`); hier steht nur die Formprüfung (pur, getestet).
+ */
+export function parseLlamaCppIdentity(data: unknown): { modelPath: string; build: string; modelAlias?: string } | null {
+  if (parseLlamaCppProps(data) === null) return null
+  const d = data as { model_path?: unknown; build_info?: unknown; model_alias?: unknown }
+  if (typeof d.model_path !== 'string' || typeof d.build_info !== 'string') return null
+  const modelPath = d.model_path
+  // Absoluter Pfad (POSIX oder Windows-Laufwerk) auf eine GGUF-Datei, keine Adresse.
+  const absolute = modelPath.startsWith('/') || /^[A-Za-z]:[\\/]/.test(modelPath)
+  if (!absolute || modelPath.includes('://') || !/\.gguf$/i.test(modelPath) || modelPath.length > 4096) return null
+  if (!d.build_info.trim() || d.build_info.length > 200) return null
+  const modelAlias = typeof d.model_alias === 'string' && d.model_alias.trim() ? d.model_alias.trim() : undefined
+  return { modelPath, build: d.build_info, ...(modelAlias ? { modelAlias } : {}) }
+}
+
+/**
+ * Ist `model` das Modell, das der llama.cpp-Server nach eigener Auskunft geladen hat?
+ * Verglichen wird mit dem Aliasnamen, dem ganzen Pfad und dem Dateinamen (mit und ohne Endung).
+ * Ein anderer Name heißt: Auf dem Port könnte ein Verteiler mit mehreren Modellen stehen, über
+ * dessen übrige Modelle `/props` nichts sagt — dann gilt der Weg nicht als geprüft (agy F01).
+ */
+export function llamaCppServesModel(identity: { modelPath: string; modelAlias?: string }, model: string): boolean {
+  const wanted = model.trim()
+  if (!wanted) return false
+  const file = identity.modelPath.split(/[\\/]/).pop() ?? ''
+  return [identity.modelAlias, identity.modelPath, file, file.replace(/\.gguf$/i, '')].some(n => !!n && n === wanted)
+}
+
+/**
  * Zustand der Modellliste eines lokalen OpenAI-kompatiblen Servers.
  *
  * `unreachable` (Server läuft nicht, antwortet mit Fehler oder lädt sein Modell noch — llama.cpp
