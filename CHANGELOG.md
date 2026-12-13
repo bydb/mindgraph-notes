@@ -2,6 +2,19 @@
 
 Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert.
 
+## [1.4.31] - 2026-12-13
+
+**Fragen an die eigenen Notizen und an ein Projekt beantwortet jetzt auch ein lokaler Modellserver – und bei llama.cpp lässt sich das Kontextfenster auf bis zu 65 536 Token anheben.** Wer llama.cpp, PolyStrata oder LM Studio als Laufzeit gewählt hat, braucht für diese Fragen kein zusätzliches Chat-Modell in Ollama mehr. Mit dem größeren Fenster liest der Agent in einem Auftrag etwa doppelt so viel Text am Stück. Wer Ollama als Laufzeit gewählt hat, merkt keinen Unterschied.
+
+### Hintergrund
+
+- **Auslöser:** Mit llama.cpp als Laufzeit meldete der Schalter „Notizen“ im Chat, Fragen an die Notizen liefen nur mit einem Ollama-Modell. Außerdem rechnete der Agent fest mit 32 768 Token, auch wenn der Server mehr bot.
+- **Fragen an Notizen und Projekte:** Der Schalter „Notizen“ im Chat, der Notiz-Chat über den ganzen Vault und die Fragen an ein Projekt antworten über das Modell des gewählten Servers. Die Suche in den Notizen läuft weiter über das Suchmodell in Ollama. Die Anzeige nennt Modell und Server.
+- **Kein stilles Ausweichen:** Ist der Server nicht erreichbar, sagt die Meldung das und nennt den nächsten Schritt. Wird die Laufzeit während einer Frage umgestellt, bricht die Frage ab, statt über einen anderen Weg zu antworten.
+- **Kontextfenster bei llama.cpp:** llama.cpp legt das Fenster beim Start des Servers fest. Unter Einstellungen → KI & Modelle wählst du 32 768, 49 152 oder 65 536 Token; die Karte zeigt, mit welchem Fenster der Server gerade läuft, und bietet den Neustart an. Die App beendet dabei nur den Server, den sie selbst gestartet hat.
+- **Gilt für alles über llama.cpp:** Das Fenster gilt für alle KI-Funktionen über den Server. Der Agent rechnet mit dem Fenster des Servers bis zu dem Wert, der am Regler eingestellt ist. Der Standard bleibt bei 32 768 Token.
+- **Grenzen:** Gemessen ist das größere Fenster auf einem Mac mit 32 GB Arbeitsspeicher; ein volles Fenster braucht knapp zwei Minuten zum Einlesen und etwa 1 GB mehr Speicher. Größere Werte sind gesperrt, weil dort jede Anfrage am Grafikspeicher scheiterte. Den Neustart des Servers bietet die App bisher nur unter macOS an. Mit PolyStrata unter Windows und mit LM Studio sind die Fragen an die Notizen noch nicht am Bildschirm erprobt.
+
 ## [1.4.30] - 2026-12-12
 
 **Ein lokaler Modellserver übernimmt jetzt alle KI-Funktionen: Mit llama.cpp, PolyStrata oder LM Studio als Laufzeit laufen auch das Gehirn, die Mail-Analyse und der Projekt-Status über das dort geladene Modell.** Bisher brauchten diese Funktionen zusätzlich ein Modell in Ollama, also zwei große Modelle gleichzeitig im Speicher. Jetzt genügt eines. Wer Ollama als Laufzeit gewählt hat, merkt keinen Unterschied.
