@@ -121,7 +121,8 @@ import { localOcrModel, ocrImageLocal } from './ocr/localOcr'
 import { CHAT_IMAGE_MAX_PER_MESSAGE, checkChatImagesWire } from '../shared/chatImages'
 import { ollamaNumCtxForImages } from '../shared/chatImageGate'
 import { assertCloudAllowed, assertLocalOllamaModel, configureLocalOnlyGuard } from './llm/localOnlyGuard'
-import { configureLocalRuntime, activeServerRoute, selectedServerRuntime, serverComplete, THINKING_RESERVE_TOKENS, type ServerRoute } from './llm/localRuntime'
+import { fetchLocalServerContext } from './llm/localServerProps'
+import { configureLocalRuntime, activeServerRoute, assertRuntimeUnchanged, selectedServerRuntime, serverComplete, serverStream, THINKING_RESERVE_TOKENS, type ServerRoute } from './llm/localRuntime'
 import { starterVaultSources } from './starterVaultSources'
 import { listCloudModels, chat as llmChat, chatWithTools, streamCloudChat, catalogContextLength, catalogImageInput, type ChatOptions as LlmChatOptions, type CloudChatBackend, type ChatMessage } from './llm/chatClient'
 import { resolveContextWindow } from '../shared/contextBudget'
@@ -6525,16 +6526,23 @@ async function runPetrolVault(event: IpcMainInvokeEvent, i: VaultRunInput): Prom
         questionTime: (vault, question, language, ignoreTimeScope) => resolveQuestionTime(vault, question, language, { ignoreTimeScope }, vaultTimeDeps(mgr)),
         // Zusammenfassung eines Zeitraums: Notizanfänge, nur innerhalb des Vaults gelesen. Der Aufrufer nutzt das nur auf dem lokalen Weg.
         // Das Budget richtet sich nach dem Kontextfenster des lokalen Modells (agy F38).
-        readOverviewHits: async (vault, overview, model) => readOverviewHits(vault, overview, {
+        readOverviewHits: async (vault, overview, local) => readOverviewHits(vault, overview, {
           readCanonical: async (v, rel) => {
             const real = await resolveOverviewNote(await overviewVaultReal(v), rel)
             if (!real) throw new Error('Keine lesbare Notiz im Vault')
             return readCanonicalFile(await assertSafePath(real, 'petrol-vault-overview'))
           }
-        }, overviewBudgetFor(await ollamaContextLength(model), WEB_CHAT_CHARS_PER_TOKEN, WEB_CHAT_ANSWER_TOKENS)),
+          // Lokaler Server: Fenster aus `/props` (llama.cpp); PolyStrata und LM Studio melden keines → kleinstes Budget.
+        }, overviewBudgetFor(local.server ? await fetchLocalServerContext(local.server.runtime.url) : await ollamaContextLength(local.model), WEB_CHAT_CHARS_PER_TOKEN, WEB_CHAT_ANSWER_TOKENS)),
         // Jedes Mal frisch von der Platte: die Freigabe kann zwischen Suche und Versand entzogen werden.
         cloudAllowed: petrolVaultCloudAllowedNow,
-        resolveLocal: async model => (await resolveLocalModel(model, { fresh: true })).name,
+        // Gewählte Laufzeit macht alles (12.12.2026): ist ein lokaler Server gewählt, antwortet
+        // dessen Modell; das Modell der Anfrage (ein Ollama-Name) ruht. Sonst Ollama wie bisher.
+        resolveLocal: async model => {
+          const server = await activeServerRoute('Fragen an die Notizen')
+          if (server) return { model: server.model, server }
+          return { model: (await resolveLocalModel(model, { fresh: true })).name }
+        },
         describeError: describeLocalModelError,
         stream: async (route, messages, signal, onDelta) => {
           if (route.kind === 'cloud') {
@@ -6548,6 +6556,9 @@ async function runPetrolVault(event: IpcMainInvokeEvent, i: VaultRunInput): Prom
               send: resolved => streamCloudChat(messages, { backend: resolved.backend, apiKey: resolved.key, model: resolved.model, signal: AbortSignal.any([signal, AbortSignal.timeout(300_000)]), telemetryModule: 'chat', disableMiddleOut: true }, onDelta)
             })
           }
+          if (route.server) {
+            return withOllamaActivity('petrol-vault-chat', () => serverStream(route.server!, messages, { signal, onDelta, telemetryModule: 'chat' }))
+          }
           // Ollama bekommt immer num_ctx: ohne schneidet es einen langen Prompt still VORNE ab —
           // dort stehen die Regeln. Derselbe Wert wie bei Webantworten (mindestens 8192).
           const totalChars = messages.reduce((n, m) => n + m.content.length, 0)
@@ -6557,7 +6568,7 @@ async function runPetrolVault(event: IpcMainInvokeEvent, i: VaultRunInput): Prom
         },
         routeLabel: route => route.kind === 'cloud'
           ? `${CLOUD_PROVIDER_META[route.cloud.provider].label} · ${shortenCloudModelId(route.cloud.model)}`
-          : route.model,
+          : route.server ? `${route.model} · ${route.server.runtime.name}` : route.model,
         sanitize: sanitizeUntrustedText,
         language: async () => currentLanguage,
         log: msg => console.warn(msg)
@@ -8040,32 +8051,56 @@ ipcMain.handle('project-rag-query', async (_event, vaultPath: string, projectFol
 // Antwort-Streaming — spiegelt 'ollama-chat', aber mit eigenen Channels und einem
 // '-sources'-Event (die zitierten Chunks für die Quellen-UI).
 ipcMain.handle('project-rag-answer', wrapIpcWithOllamaActivity('project-rag-answer', async (event, vaultPath: string, projectFolderRel: string, query: string, embedModel: string, chatModel: string, language: 'de' | 'en' = 'de') => {
+  // Fenster zu → Lauf beenden; nie an einen zerstörten Absender senden (agy H02). Das gilt für den
+  // Server- wie für den Ollama-Weg.
+  const controller = new AbortController()
+  const onDestroyed = () => controller.abort()
+  event.sender.once('destroyed', onDestroyed)
+  const send = (channel: string, ...args: unknown[]) => { if (!event.sender.isDestroyed()) send(channel, ...args) }
+  let timeout: ReturnType<typeof setTimeout> | undefined
   try {
     assertApprovedVault(vaultPath, 'project-rag-answer')
+    // Gewählte Laufzeit macht alles (12.12.2026): ist ein lokaler Server gewählt, antwortet dessen
+    // Modell auf fest 127.0.0.1; `chatModel` aus dem Fenster (ein Ollama-Name) ruht dann. Die
+    // Einbettung bleibt bei Ollama. Einmal entschieden, vor dem Senden erneut geprüft.
+    const server = await activeServerRoute('Fragen an das Projekt')
     // Privacy: das Antwortmodell muss nachweislich lokal sein (Name UND Remote-
     // Metadaten). Das Embedding-Modell prüft embed.ts an der gemeinsamen Grenze.
     try {
-      await resolveLocalModel(chatModel)
+      if (!server) await resolveLocalModel(chatModel)
     } catch (err) {
-      event.sender.send('project-rag-answer-done')
+      send('project-rag-answer-done')
       return { success: false, error: describeLocalModelError(err) }
     }
     const index = await ragEnsureIndex(vaultPath, projectFolderRel, embedModel, assertSafePath)
     const chunks = await ragRetrieve(index, query, embedModel)
-    event.sender.send('project-rag-answer-sources', chunks)
+    send('project-rag-answer-sources', chunks)
     const systemPrompt = buildRagPrompt(query, chunks, language)
 
     // Direkt vor dem Senden erneut frisch prüfen (Codex F35): zwischen der Prüfung oben
     // und hier kann ensureIndex lange laufen.
     try {
-      await resolveLocalModel(chatModel, { fresh: true })
+      await assertRuntimeUnchanged(server, 'Fragen an das Projekt')
+      if (!server) await resolveLocalModel(chatModel, { fresh: true })
     } catch (err) {
-      event.sender.send('project-rag-answer-done')
+      send('project-rag-answer-done')
       return { success: false, error: describeLocalModelError(err) }
     }
 
-    const controller = new AbortController()
-    const timeout = setTimeout(() => controller.abort(), 300000) // 5 min
+    if (server) {
+      try {
+        const full = await serverStream(server, [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: query }
+        ], { signal: controller.signal, telemetryModule: 'project-rag', onDelta: delta => send('project-rag-answer-chunk', delta) })
+        send('project-rag-answer-done')
+        return { success: true, response: full, sources: chunks }
+      } catch (err) {
+        send('project-rag-answer-done')
+        return { success: false, error: controller.signal.aborted ? 'Abgebrochen.' : err instanceof Error ? err.message : String(err), sources: chunks }
+      }
+    }
+    timeout = setTimeout(() => controller.abort(), 300000) // 5 min
     const ragStartedAt = Date.now()
     let ragFirstTokenMs: number | undefined
     const response = await fetch(`${OLLAMA_API_URL}/api/chat`, {
@@ -8087,8 +8122,7 @@ ipcMain.handle('project-rag-answer', wrapIpcWithOllamaActivity('project-rag-answ
     })
 
     if (!response.ok || !response.body) {
-      clearTimeout(timeout)
-      event.sender.send('project-rag-answer-done')
+      send('project-rag-answer-done')
       return { success: false, error: friendlyOllamaError(response.status, await response.text().catch(() => ''), chatModel), sources: chunks }
     }
 
@@ -8110,7 +8144,7 @@ ipcMain.handle('project-rag-answer', wrapIpcWithOllamaActivity('project-rag-answ
           if (json.message?.content) {
             if (ragFirstTokenMs === undefined) ragFirstTokenMs = Date.now() - ragStartedAt
             full += json.message.content
-            event.sender.send('project-rag-answer-chunk', json.message.content)
+            send('project-rag-answer-chunk', json.message.content)
           }
           if (json.done) {
             recordLlmRun(fromOllamaResponse(json, {
@@ -8122,12 +8156,16 @@ ipcMain.handle('project-rag-answer', wrapIpcWithOllamaActivity('project-rag-answ
         }
       }
     }
-    clearTimeout(timeout)
-    event.sender.send('project-rag-answer-done')
+    send('project-rag-answer-done')
+    // Eine leere Antwort ist ein Fehler, kein stiller Erfolg (agy H04).
+    if (!full.trim()) return { success: false, error: `Das Modell „${chatModel}“ hat keine Antwort geliefert.`, sources: chunks }
     return { success: true, response: full, sources: chunks }
   } catch (error) {
-    event.sender.send('project-rag-answer-done')
+    send('project-rag-answer-done')
     return { success: false, error: error instanceof Error ? error.message : 'Unbekannter Fehler' }
+  } finally {
+    if (timeout) clearTimeout(timeout)
+    if (!event.sender.isDestroyed()) event.sender.removeListener('destroyed', onDestroyed)
   }
 }))
 
@@ -9489,7 +9527,7 @@ registerUpdateIpc({ getMainWindow: () => mainWindow })
 // PolyStrata: geführte Einrichtung unter Windows (main/polystrata/ipc.ts).
 registerPolystrataIpc({ isTrustedSender, getMainWindow: () => mainWindow })
 // llama.cpp: Empfehlung für diesen Rechner und Ein-Klick-Einrichtung unter macOS (main/llamacpp/ipc.ts).
-registerLlamaCppIpc({ isTrustedSender })
+registerLlamaCppIpc({ isTrustedSender, loadUISettings: readUISettingsOrThrow })
 
 ipcMain.handle('open-external', async (event, url: unknown) => {
   // Nur eigene App-Fenster, nur deren Hauptrahmen (wie die übrigen Webrecherche-Handler, Codex F21) —

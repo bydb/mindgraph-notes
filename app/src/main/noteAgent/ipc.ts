@@ -22,6 +22,8 @@ import { agentContextInfo, ollamaModelContextMax } from './localContext'
 import { readMemoryPicture } from './memoryPicture'
 import { quitAppsForRelief, reopenAppsAfterRelief } from './memoryRelief'
 import { chooseAgentContext, agentContextNote } from '../../shared/agentContext'
+import { llamacppContextFor } from '../../shared/llamacppSetup'
+import { serverRuntimeFromSettings } from '../../shared/localServer'
 import { normalizeAgentCostLimit } from '../../shared/agentCostLimit'
 import { type CloudProviderSettings } from '../../shared/llmBackend'
 import { petrolCloudAllowed } from '../../shared/webChat'
@@ -590,6 +592,16 @@ export function registerNoteAgentIpc(deps: NoteAgentIpcDeps): void {
         }
       }
 
+      // llama.cpp: das Fenster steht beim Serverstart fest. Der Lauf rechnet mit dem vom Server
+      // gemeldeten Fenster, aber nur bis zu dem Wert, den der Nutzer am Regler eingestellt hat
+      // (auf die gemessene Obergrenze begrenzt). Nur wenn llama.cpp die gewählte Laufzeit ist —
+      // gelesen aus den gespeicherten Einstellungen, nicht aus der Anfrage.
+      let serverContextAllowance: number | undefined
+      if (chatOptions.backend === 'lmstudio') {
+        const ui = await loadUISettings().catch(() => ({} as Record<string, unknown>))
+        if (serverRuntimeFromSettings(ui)?.kind === 'llamacpp') serverContextAllowance = llamacppContextFor(ui.noteAgentLocalContextTokens)
+      }
+
       // Cloud-Läufe: Ausgabegrenze setzen und OpenRouter pro Request auf Zero Data
       // Retention festlegen. In einem Praxistest endete ein Cloud-Lauf mitten im
       // letzten Abschnitt, weil ohne max_tokens der Anbieter-Default greift.
@@ -888,6 +900,7 @@ export function registerNoteAgentIpc(deps: NoteAgentIpcDeps): void {
             agentMemory,
             chatOptions,
             contextNote: contextNote ?? undefined,
+            serverContextAllowance,
             costLimitUsd,
             continuation: continuation ? { priorMessages: continuation.priorMessages, answer: continuation.answer, priorTokens: continuation.priorTokens } : undefined,
             onStep: (seq, skill, summary) => {

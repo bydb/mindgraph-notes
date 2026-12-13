@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { execFileSync } from 'child_process'
-import { recommendLocalSetup, llamacppServeArgs, llamacppStartScript, llamacppSetupStep, classifyLlamaCppProbe, shellQuote, LLAMACPP_MODEL_ALIAS } from './llamacppSetup'
+import { recommendLocalSetup, llamacppServeArgs, llamacppStartScript, llamacppSetupStep, classifyLlamaCppProbe, shellQuote, LLAMACPP_MODEL_ALIAS, LLAMACPP_CONTEXT_MAX, llamacppContextFor, llamacppContextSteps, llamacppCommandLine, isOwnLlamaCppProcess, isOwnLlamaCppScript } from './llamacppSetup'
 
 const GB = 1024 ** 3
 const mac = (gb: number) => recommendLocalSetup({ platform: 'darwin', arch: 'arm64', totalRamBytes: gb * GB })
@@ -113,5 +113,60 @@ describe('Startskript: Altbestand und Paketprüfung (agy F20)', () => {
   it('legt ein Paket ohne Programm nicht ab', () => {
     expect(script.indexOf('find "$TMP" -name llama-server')).toBeGreaterThan(0)
     expect(script.indexOf('find "$TMP" -name llama-server')).toBeLessThan(script.indexOf('mv "$TMP" "$LOCAL"'))
+  })
+})
+
+// Kontextfenster über den Regler (13.12.2026): feste Stufen, gemessene Obergrenze, nur der eigene Server.
+describe('Kontextfenster des llama.cpp-Servers', () => {
+  const plan = { variant: 'UD-IQ4_XS' as const, downloadGb: 32, measured: true }
+  const ctxOf = (args: string[]) => args[args.indexOf('-c') + 1]
+
+  it('ohne Angabe bleibt es beim Standard von 32 768', () => {
+    expect(ctxOf(llamacppServeArgs(plan))).toBe('32768')
+    expect(llamacppStartScript(plan)).toContain(' -c 32768 ')
+  })
+
+  it('die Einstellung landet als feste Stufe im Start', () => {
+    expect(ctxOf(llamacppServeArgs(plan, 65_536))).toBe('65536')
+    expect(llamacppStartScript(plan, 65_536)).toContain(' -c 65536 ')
+    expect(llamacppCommandLine(plan, 49_152)).toContain(' -c 49152 ')
+    // Zwischenwerte rasten auf die Stufe darunter.
+    expect(llamacppContextFor(60_000)).toBe(49_152)
+  })
+
+  it('nie über der gemessenen Obergrenze — 131 072 scheiterte an jeder Anfrage', () => {
+    expect(LLAMACPP_CONTEXT_MAX).toBe(65_536)
+    expect(llamacppContextFor(131_072)).toBe(65_536)
+    expect(llamacppContextFor(262_144)).toBe(65_536)
+    expect(llamacppContextSteps()).toEqual([32_768, 49_152, 65_536])
+  })
+
+  it('Unbrauchbares wird zum Standard, nichts davon erreicht die Befehlszeile', () => {
+    for (const bad of [undefined, null, 'viel', -5, 0, NaN, Infinity, '65536; rm -rf ~', { n: 1 }]) {
+      expect(llamacppContextFor(bad)).toBe(32_768)
+      expect(ctxOf(llamacppServeArgs(plan, bad))).toBe('32768')
+    }
+  })
+})
+
+describe('nur der eigene Server wird für einen Neustart beendet', () => {
+  it('erkennt den von der App gestarteten Server', () => {
+    expect(isOwnLlamaCppProcess('/opt/homebrew/bin/llama-server -hf unsloth/Qwen4-35B-A3B-GGUF:UD-IQ4_XS --alias qwen4-35b-a3b --load-mode mmap -c 32768 --port 8080')).toBe(true)
+    expect(isOwnLlamaCppProcess('/Users/x/Library/Application Support/MindGraph Notes/llamacpp/llama/b12977/bin/llama-server -hf a:b --alias qwen4-35b-a3b')).toBe(true) // von der App geladenes Programm, Pfad mit Leerzeichen
+    expect(isOwnLlamaCppProcess('llama-server --alias qwen4-35b-a3b')).toBe(true)
+  })
+
+  it('lässt fremde Programme und fremde llama-server in Ruhe', () => {
+    expect(isOwnLlamaCppProcess('/opt/homebrew/bin/llama-server -m /models/anderes.gguf --port 8080')).toBe(false)
+    expect(isOwnLlamaCppProcess('/opt/homebrew/bin/llama-server --alias anderes-modell')).toBe(false)
+    expect(isOwnLlamaCppProcess('python -m polystrata serve --alias qwen4-35b-a3b')).toBe(false)
+    expect(isOwnLlamaCppProcess('/usr/bin/nicht-llama-server-x --alias qwen4-35b-a3b')).toBe(false)
+    expect(isOwnLlamaCppProcess('')).toBe(false)
+  })
+
+  it('erkennt das eigene Startskript, das den Server sonst neu startet', () => {
+    expect(isOwnLlamaCppScript('/bin/bash /Users/x/Library/Application Support/MindGraph Notes/llamacpp/MindGraph-llama-cpp-starten.command')).toBe(true)
+    expect(isOwnLlamaCppScript('/bin/bash /Users/x/anderes.command')).toBe(false)
+    expect(isOwnLlamaCppScript('-zsh')).toBe(false)
   })
 })

@@ -10,6 +10,7 @@ import type { VaultQueryFilters } from '../../shared/rag/vaultIndex'
 import { friendlyOllamaError } from '../../shared/ollamaError'
 import { fromOllamaResponse, type OllamaTimings } from '../../shared/llmTelemetry'
 import { recordLlmRun } from '../llm/telemetry'
+import { activeServerRoute, assertRuntimeUnchanged, serverStream } from '../llm/localRuntime'
 
 // Vault-Index: Einstellungen, Aufbau, Abfrage und Antwort (Notiz-Chat, Modus „Vault“).
 // Aus main/index.ts ausgelagert (index.ts wird bereichsweise zerlegt, siehe CLAUDE.md).
@@ -147,9 +148,17 @@ export function registerVaultRagIpc(deps: VaultRagIpcDeps): void {
         sendDone({ kind: 'error', error: 'Leere Frage' })
         return { success: false, requestId, error: 'Leere Frage' }
       }
+      // Gewählte Laufzeit macht alles (12.12.2026): ist ein lokaler Server gewählt, antwortet dessen
+      // Modell auf fest 127.0.0.1; die Modul-Vorgabe `vault-rag` (ein Ollama-Name) ruht dann. Die
+      // Einbettung der Frage bleibt bei Ollama. Einmal entschieden, vor dem Senden erneut geprüft.
       let chatModel: string
+      let server: Awaited<ReturnType<typeof activeServerRoute>> = null
+      // Was die Einstellungen zu Beginn als Ollama-Modell nannten — vor dem Senden erneut gelesen (agy H03).
+      let wantedModel = ''
       try {
-        chatModel = (await resolveLocalModel(await resolveVaultChatModel())).name
+        server = await activeServerRoute('Fragen an die Notizen')
+        if (!server) wantedModel = await resolveVaultChatModel()
+        chatModel = server ? server.model : (await resolveLocalModel(wantedModel)).name
       } catch (err) {
         const error = describeLocalModelError(err)
         sendDone({ kind: 'error', error })
@@ -177,6 +186,17 @@ export function registerVaultRagIpc(deps: VaultRagIpcDeps): void {
           sanitize: sanitizeUntrustedText,
           complete: async (messages, signal) => {
             // Frisch prüfen unmittelbar vor dem Senden (Codex F35), nicht nur vor dem Retrieval.
+            await assertRuntimeUnchanged(server, 'Fragen an die Notizen')
+            if (server) {
+              return serverStream(server, messages, {
+                signal,
+                telemetryModule: 'vault-rag',
+                onDelta: chunk => { if (!event.sender.isDestroyed()) event.sender.send('vault-rag-answer-chunk', { requestId, chunk }) }
+              })
+            }
+            if ((await resolveVaultChatModel()) !== wantedModel) {
+              throw new Error('Das Modell wurde während der Frage gewechselt. Es wurde nichts gesendet — bitte die Frage noch einmal stellen.')
+            }
             await resolveLocalModel(chatModel, { fresh: true })
             const timeout = setTimeout(() => controller.abort(), 300000)
             const startedAt = Date.now()
@@ -233,6 +253,12 @@ export function registerVaultRagIpc(deps: VaultRagIpcDeps): void {
         if (outcome.kind === 'no-fresh-source') {
           sendDone({ kind: 'no-fresh-source', staleFiles: outcome.staleFiles, excludeMismatch: outcome.excludeMismatch, model: chatModel, ...timeInfo })
           return { success: true, requestId, kind: 'no-fresh-source' }
+        }
+        // Eine leere Antwort ist ein Fehler, kein stiller Erfolg mit leerem Prüfbericht (agy H04).
+        if (!outcome.answer.trim()) {
+          const error = `Das Modell „${chatModel}“ hat keine Antwort geliefert.`
+          sendDone({ kind: 'error', error })
+          return { success: false, requestId, error }
         }
         // Je Quelle der Grund, aus dem sie im Zeitraum liegt — die Daten zeigt die Quellenliste
         // der App, nicht der Prompt.

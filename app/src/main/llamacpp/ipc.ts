@@ -9,22 +9,56 @@
 // - Das Skript läuft in einem SICHTBAREN Terminal-Fenster: der Nutzer sieht, was installiert und
 //   geladen wird, und beendet den Server, indem er das Fenster schließt.
 // - Der Server lauscht nur auf 127.0.0.1.
+// - Neustart mit anderem Kontextfenster (13.12.2026): Das Fenster kommt aus den gespeicherten
+//   Einstellungen und wird auf feste, gemessene Stufen gebracht (`llamacppContextFor`). Beendet
+//   wird nur der Prozess, der auf unserem Port lauscht UND sich als unser Server ausweist
+//   (`isOwnLlamaCppProcess`) — nie ein fremdes Programm.
 //
 // Handler werden erst in registerLlamaCppIpc() angemeldet, nicht beim Import.
 import { app, ipcMain, shell, type IpcMainInvokeEvent } from 'electron'
 import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
+import { execFile } from 'child_process'
 import {
-  classifyLlamaCppProbe, llamacppCommandLine, llamacppLegacyLayoutValid, llamacppSetupStep, llamacppStartScript, recommendLocalSetup,
-  LLAMACPP_BINARY_PLACES, LLAMACPP_LOCAL_BUILD_DIR, LLAMACPP_LOCAL_DIR,
-  type LlamaCppActionResult, type LlamaCppProbeResult, type LocalSetupFacts
+  classifyLlamaCppProbe, isOwnLlamaCppProcess, isOwnLlamaCppScript, llamacppCommandLine, llamacppContextFor, llamacppLegacyLayoutValid, llamacppSetupStep, llamacppStartScript, recommendLocalSetup,
+  LLAMACPP_BINARY_PLACES, LLAMACPP_LOCAL_BUILD_DIR, LLAMACPP_LOCAL_DIR, LLAMACPP_SCRIPT_NAME,
+  type LlamaCppActionResult, type LlamaCppPlan, type LlamaCppProbeResult, type LocalSetupFacts
 } from '../../shared/llamacppSetup'
-import { LLAMACPP_DEFAULT_PORT } from '../../shared/localServer'
+import { LLAMACPP_DEFAULT_PORT, localServerBaseUrl } from '../../shared/localServer'
+import { fetchLocalServerContext } from '../llm/localServerProps'
 
 export interface LlamaCppIpcDeps {
   isTrustedSender: (event: IpcMainInvokeEvent) => boolean
+  /** Gespeicherte Einstellungen; darf werfen — dann gilt das Standardfenster. */
+  loadUISettings: () => Promise<Record<string, unknown>>
 }
+
+/** Programm ohne Shell ausführen; Fehler und Zeitüberschreitung heißen „nichts gefunden“. */
+function run(file: string, args: string[]): Promise<string> {
+  return new Promise(resolve => {
+    execFile(file, args, { timeout: 5000 }, (err, stdout) => resolve(err ? '' : String(stdout)))
+  })
+}
+
+const commandOf = async (pid: number): Promise<string> => (await run('/bin/ps', ['-o', 'args=', '-p', String(pid)])).trim()
+
+/** Unser Server auf unserem Port: PID des Servers und — falls er aus unserem Startskript läuft — die des Skripts. */
+async function findOwnServer(): Promise<{ pid: number; scriptPid: number | null } | null> {
+  const out = await run('/usr/sbin/lsof', ['-nP', `-iTCP@127.0.0.1:${LLAMACPP_DEFAULT_PORT}`, '-sTCP:LISTEN', '-t'])
+  for (const line of out.split('\n')) {
+    const pid = Number(line.trim())
+    if (!Number.isInteger(pid) || pid <= 1) continue
+    if (!isOwnLlamaCppProcess(await commandOf(pid))) continue
+    const parent = Number((await run('/bin/ps', ['-o', 'ppid=', '-p', String(pid)])).trim())
+    const scriptPid = Number.isInteger(parent) && parent > 1 && isOwnLlamaCppScript(await commandOf(parent)) ? parent : null
+    return { pid, scriptPid }
+  }
+  return null
+}
+
+const portFree = async (): Promise<boolean> => (await run('/usr/sbin/lsof', ['-nP', `-iTCP:${LLAMACPP_DEFAULT_PORT}`, '-sTCP:LISTEN', '-t'])).trim() === ''
+const wait = (ms: number): Promise<void> => new Promise(r => setTimeout(r, ms))
 
 const scriptDir = (): string => path.join(app.getPath('userData'), 'llamacpp')
 
@@ -77,11 +111,45 @@ let starting = false
 let lastStartAt = 0
 
 export function registerLlamaCppIpc(deps: LlamaCppIpcDeps): void {
+  /** Fenster laut Einstellung; unlesbare Einstellungen → Standard. */
+  const wantedContext = async (): Promise<number> => {
+    try {
+      return llamacppContextFor((await deps.loadUISettings()).noteAgentLocalContextTokens)
+    } catch {
+      return llamacppContextFor(undefined)
+    }
+  }
+
+  /** Skript mit dem gewünschten Fenster schreiben und im Terminal öffnen. */
+  const openStartScript = async (plan: LlamaCppPlan, contextTokens: number): Promise<LlamaCppActionResult> => {
+    if (starting || Date.now() - lastStartAt < START_GUARD_MS) {
+      return { ok: false, error: 'Das Server-Fenster wurde gerade erst geöffnet. Ist es nicht mehr offen, bitte in einer halben Minute erneut starten.' }
+    }
+    starting = true
+    try {
+      const dir = scriptDir()
+      await fs.promises.mkdir(dir, { recursive: true })
+      const script = path.join(dir, LLAMACPP_SCRIPT_NAME)
+      await fs.promises.writeFile(script, llamacppStartScript(plan, contextTokens), { mode: 0o755 })
+      await fs.promises.chmod(script, 0o755)
+      const failure = await shell.openPath(script)
+      if (failure) return { ok: false, error: failure }
+      lastStartAt = Date.now()
+      return { ok: true }
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    } finally {
+      starting = false
+    }
+  }
+
   ipcMain.handle('llamacpp-probe', async (event): Promise<LlamaCppProbeResult | null> => {
     if (!deps.isTrustedSender(event)) return null
     const facts = readFacts()
     const recommendation = recommendLocalSetup(facts)
-    const [freeDiskBytes, server] = await Promise.all([freeDisk(), readServer()])
+    const [freeDiskBytes, server, contextWanted] = await Promise.all([freeDisk(), readServer(), wantedContext()])
+    // Nur bei unserem laufenden Server nachfragen — sonst hieße ein fremdes `/props` „unser Fenster“.
+    const contextRunning = llamacppSetupStep(server) === 'connected' ? await fetchLocalServerContext(localServerBaseUrl(LLAMACPP_DEFAULT_PORT)) : null
     return {
       facts,
       recommendation,
@@ -89,7 +157,9 @@ export function registerLlamaCppIpc(deps: LlamaCppIpcDeps): void {
       installed: isInstalled(),
       port: LLAMACPP_DEFAULT_PORT,
       server,
-      command: recommendation.runtime === 'llamacpp' ? llamacppCommandLine(recommendation.plan) : null
+      command: recommendation.runtime === 'llamacpp' ? llamacppCommandLine(recommendation.plan, contextWanted) : null,
+      contextRunning,
+      contextWanted
     }
   })
 
@@ -105,24 +175,34 @@ export function registerLlamaCppIpc(deps: LlamaCppIpcDeps): void {
       return { ok: false, error: `Auf Port ${LLAMACPP_DEFAULT_PORT} antwortet bereits ein anderes Programm. Bitte dieses beenden und erneut einrichten.` }
     }
     if (step !== 'start') return { ok: true }
-    if (starting || Date.now() - lastStartAt < START_GUARD_MS) {
-      return { ok: false, error: 'Das Server-Fenster wurde gerade erst geöffnet. Ist es nicht mehr offen, bitte in einer halben Minute erneut starten.' }
+    return openStartScript(recommendation.plan, await wantedContext())
+  })
+
+  // Neustart mit dem Kontextfenster aus den Einstellungen. llama.cpp legt das Fenster beim Start
+  // fest; ohne Neustart bleibt der Regler wirkungslos. Beendet wird nur unser eigener Server —
+  // und vorher unser Startskript, das ihn sonst nach 15 Sekunden mit den alten Angaben neu startet.
+  ipcMain.handle('llamacpp-restart', async (event): Promise<LlamaCppActionResult> => {
+    if (!deps.isTrustedSender(event)) return { ok: false, error: 'Nicht erlaubt.' }
+    if (process.platform !== 'darwin') return { ok: false, error: 'Den llama.cpp-Server kann die App bisher nur unter macOS neu starten.' }
+    const recommendation = recommendLocalSetup(readFacts())
+    if (recommendation.runtime !== 'llamacpp') return { ok: false, error: 'Für diesen Rechner wird llama.cpp nicht empfohlen.' }
+    const step = llamacppSetupStep(await readServer())
+    if (step === 'foreign') return { ok: false, error: `Auf Port ${LLAMACPP_DEFAULT_PORT} antwortet ein anderes Programm, nicht der Server von MindGraph. Es wurde nichts beendet.` }
+    if (step === 'loading') return { ok: false, error: 'Der Server lädt gerade sein Modell. Bitte warten, bis er bereit ist, und dann neu starten.' }
+    const contextTokens = await wantedContext()
+    if (step === 'connected') {
+      const own = await findOwnServer()
+      if (!own) return { ok: false, error: 'Der laufende Server ließ sich nicht als der von MindGraph gestartete erkennen. Es wurde nichts beendet — bitte das Server-Fenster selbst schließen und dann „Server starten“ wählen.' }
+      try {
+        if (own.scriptPid) process.kill(own.scriptPid, 'SIGTERM')
+        process.kill(own.pid, 'SIGTERM')
+      } catch (err) {
+        return { ok: false, error: `Der Server ließ sich nicht beenden: ${err instanceof Error ? err.message : String(err)}` }
+      }
+      let free = false
+      for (let i = 0; i < 30 && !free; i++) { await wait(500); free = await portFree() }
+      if (!free) return { ok: false, error: 'Der Server hat sich nach 15 Sekunden nicht beendet. Bitte das Server-Fenster selbst schließen und dann „Server starten“ wählen.' }
     }
-    starting = true
-    try {
-      const dir = scriptDir()
-      await fs.promises.mkdir(dir, { recursive: true })
-      const script = path.join(dir, 'MindGraph-llama-cpp-starten.command')
-      await fs.promises.writeFile(script, llamacppStartScript(recommendation.plan), { mode: 0o755 })
-      await fs.promises.chmod(script, 0o755)
-      const failure = await shell.openPath(script)
-      if (failure) return { ok: false, error: failure }
-      lastStartAt = Date.now()
-      return { ok: true }
-    } catch (err) {
-      return { ok: false, error: err instanceof Error ? err.message : String(err) }
-    } finally {
-      starting = false
-    }
+    return openStartScript(recommendation.plan, contextTokens)
   })
 }

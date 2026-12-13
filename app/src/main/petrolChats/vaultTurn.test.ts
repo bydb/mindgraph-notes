@@ -35,7 +35,7 @@ beforeEach(() => {
     isQueryable: async () => true,
     query: async (_v, q) => { queries.push(q); return found() },
     cloudAllowed: async () => { cloudChecks++; return allowCloud() },
-    resolveLocal: async m => { localChecks++; return `${m}:latest` },
+    resolveLocal: async m => { localChecks++; return { model: m.endsWith(':latest') ? m : `${m}:latest` } },
     describeError: e => (e instanceof Error ? e.message : String(e)),
     stream: async (route, messages, _s, onDelta) => { streamed.push({ route, messages }); onDelta('Am 12. März [1].'); return 'Am 12. März [1].' },
     routeLabel: r => (r.kind === 'cloud' ? `OpenRouter · ${r.cloud.model}` : r.model),
@@ -80,16 +80,49 @@ describe('lokaler Weg', () => {
 
   it('wird das Modell zwischen Suche und Versand umgebogen, geht nichts hinaus', async () => {
     let n = 0
-    deps.resolveLocal = async m => { if (++n === 2) throw new Error('jetzt entfernt'); return m }
+    deps.resolveLocal = async m => { if (++n === 2) throw new Error('jetzt entfernt'); return { model: m } }
     const r = await run()
     expect(r).toMatchObject({ success: false, error: 'jetzt entfernt' })
     expect(streamed).toHaveLength(0)
   })
 
-  it('LM Studio bleibt draußen: „lokal“ ist dort nur über den Port belegt (F10)', async () => {
+  // Gewählte Laufzeit macht alles (Nutzerentscheidung 12.12.2026): der lokale Server trägt die
+  // Notiz-Fragen mit. Welche Laufzeit gilt, sagt `resolveLocal` (im Main: gespeicherte
+  // Einstellungen) — die Angabe `backend` aus dem Fenster entscheidet nichts.
+  const server = (model = 'qwen4-35b-a3b', port = 8080) => ({
+    runtime: { kind: 'llamacpp' as const, name: 'llama.cpp', port, url: `http://127.0.0.1:${port}`, model },
+    model,
+    chatOptions: {}
+  })
+
+  it('lokaler Server: die Antwort läuft über dessen Modell, das Modell der Anfrage ruht', async () => {
+    deps.resolveLocal = async () => { localChecks++; return { model: 'qwen4-35b-a3b', server: server() } }
+    deps.routeLabel = r => (r.kind === 'local' && r.server ? `${r.model} · ${r.server.runtime.name}` : 'anders')
     const r = await run({ ...INPUT, backend: 'lm-studio' })
-    expect(r).toEqual({ success: false, error: VAULT_TURN_ERRORS.lmStudio })
-    expect(queries).toHaveLength(0)
+    expect(r.result).toMatchObject({ kind: 'answer', route: 'local', routeLabel: 'qwen4-35b-a3b · llama.cpp' })
+    expect(localChecks).toBe(2)
+    expect(streamed).toHaveLength(1)
+    expect(streamed[0].route).toMatchObject({ kind: 'local', model: 'qwen4-35b-a3b', server: { runtime: { kind: 'llamacpp' } } })
+  })
+
+  it('die Angabe des Fensters entscheidet nichts: „lm-studio“ gemeldet, Ollama gewählt → Ollama', async () => {
+    const r = await run({ ...INPUT, backend: 'lm-studio' })
+    expect(r.result).toMatchObject({ kind: 'answer', route: 'local', routeLabel: 'qwen:latest' })
+    expect(streamed[0].route).not.toHaveProperty('server')
+  })
+
+  it.each([
+    ['von Ollama zum Server', [{ model: 'qwen:latest' }, { model: 'qwen4-35b-a3b', server: server() }]],
+    ['vom Server zu Ollama', [{ model: 'qwen4-35b-a3b', server: server() }, { model: 'qwen4-35b-a3b' }]],
+    ['anderes Modell am Server', [{ model: 'qwen4-35b-a3b', server: server() }, { model: 'inkling', server: server('inkling') }]],
+    ['anderer Port', [{ model: 'qwen4-35b-a3b', server: server() }, { model: 'qwen4-35b-a3b', server: server('qwen4-35b-a3b', 1234) }]]
+  ])('Laufzeit zwischen Suche und Senden gewechselt (%s): nichts wird gesendet', async (_name, targets) => {
+    let n = 0
+    deps.resolveLocal = async () => targets[Math.min(n++, 1)]
+    const r = await run()
+    expect(r).toMatchObject({ success: false, error: VAULT_TURN_ERRORS.runtimeChanged })
+    expect(queries.length).toBeGreaterThan(0)
+    expect(streamed).toHaveLength(0)
   })
 })
 
@@ -206,6 +239,17 @@ describe('Folgefragen (Stufe 3)', () => {
     expect(streamed).toHaveLength(2)
     expect(streamed[1].messages[1].content).toBe('Woher kommt die Lieferung?')
     expect(r.result).toMatchObject({ kind: 'answer', query: 'Woher kommt die Lieferung?' })
+  })
+
+  it('vor dem Umschreiben wird die Laufzeit erneut gelesen; nach einem Wechsel geht nichts an ein Modell (agy H03)', async () => {
+    twoCalls('Woher kommt die Lieferung?')
+    let n = 0
+    const server = { runtime: { kind: 'llamacpp' as const, name: 'llama.cpp', port: 8080, url: 'http://127.0.0.1:8080', model: 'qwen4' }, model: 'qwen4', chatOptions: {} }
+    deps.resolveLocal = async () => (++n === 1 ? { model: 'qwen:latest' } : { model: 'qwen4', server })
+    const r = await run({ ...INPUT, question: 'Und woher?', history: HISTORY })
+    expect(r).toEqual({ success: false, error: VAULT_TURN_ERRORS.runtimeChanged })
+    expect(streamed).toHaveLength(0)
+    expect(queries).toHaveLength(0)
   })
 
   it('der Umschreib-Aufruf sieht nur frühere Fragen, gerahmt, und die neue Frage', async () => {
@@ -440,7 +484,7 @@ describe('Zeitbezug (notizen-chat-zeitbezug.md, Rev. 3)', () => {
     it('das Modell des lokalen Wegs reist zum Leser mit (Budget nach Kontextfenster, agy F38)', async () => {
       withOverview()
       const models: string[] = []
-      deps.readOverviewHits = async (_v, _o, model) => { models.push(model); return { hits: [], read: 0, total: 2 } }
+      deps.readOverviewHits = async (_v, _o, local) => { models.push(local.model); return { hits: [], read: 0, total: 2 } }
       await run({ ...INPUT, question: SUMMARY_Q })
       expect(models).toHaveLength(1)
       expect(models[0]).toBeTruthy()
@@ -471,7 +515,7 @@ describe('Zeitbezug (notizen-chat-zeitbezug.md, Rev. 3)', () => {
     it('wird das Modell vor dem Senden zu einem Cloud-Modell, geht nichts hinaus', async () => {
       withOverview()
       let n = 0
-      deps.resolveLocal = async m => { if (++n === 2) throw new Error('„qwen:cloud" ist ein Ollama-Cloud-Modell'); return m }
+      deps.resolveLocal = async m => { if (++n === 2) throw new Error('„qwen:cloud" ist ein Ollama-Cloud-Modell'); return { model: m } }
       const r = await run({ ...INPUT, question: SUMMARY_Q })
       expect(r.success).toBe(false)
       expect(streamed).toHaveLength(0)

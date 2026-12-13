@@ -24,9 +24,11 @@
 //
 // Die Einstellungen kommen über `configureLocalRuntime` aus index.ts (nicht importierbar). Ohne
 // Konfiguration (Tests, sehr früher Start) gilt Ollama.
-import { chat, type ChatCallOptions, type ChatMessage, type ChatOptions } from './chatClient'
+import { chat, friendlyLmStudioError, type ChatCallOptions, type ChatMessage, type ChatOptions } from './chatClient'
 import { serverRuntimeFromSettings, type ServerRuntime } from '../../shared/localServer'
-import { stripStrayThink } from '../../shared/webChat'
+import { createThinkStreamFilter, stripStrayThink } from '../../shared/webChat'
+import { fromLocalServerResponse, type LlmModuleId } from '../../shared/llmTelemetry'
+import { recordLlmRun } from './telemetry'
 
 export class LocalRuntimeError extends Error {
   constructor(message: string) {
@@ -129,4 +131,127 @@ export async function serverComplete(
   const text = stripStrayThink(res.text || '')
   if (!text) throw new Error(`${route.runtime.name} lieferte eine leere Antwort („${route.model}“).`)
   return text
+}
+
+/** Meinen zwei Entscheidungen denselben Weg? Beide `null` = beide Ollama. Server, Port und Modell müssen übereinstimmen. */
+export function sameServerRoute(a: ServerRoute | null | undefined, b: ServerRoute | null | undefined): boolean {
+  if (!a || !b) return !a && !b
+  return a.runtime.kind === b.runtime.kind && a.runtime.url === b.runtime.url && a.model === b.model
+}
+
+/**
+ * Prüft unmittelbar vor dem Senden, ob die gewählte Laufzeit noch dieselbe ist wie zu Beginn der
+ * Frage (`decided`: Serverweg oder `null` für Ollama). Zwischen Entscheidung und Versand liegen
+ * Suche und Einbettung; wer in der Zeit die Laufzeit wechselt, bekommt eine Meldung statt einer
+ * Antwort von einem anderen Modell als angezeigt.
+ */
+export async function assertRuntimeUnchanged(decided: ServerRoute | null, what: string): Promise<void> {
+  if (!sameServerRoute(decided, await activeServerRoute(what))) {
+    throw new LocalRuntimeError(`${what}: Die Laufzeit oder das Modell wurde während der Frage gewechselt. Es wurde nichts gesendet — bitte die Frage noch einmal stellen.`)
+  }
+}
+
+/**
+ * Antwort als Textstrom über den Serverweg (Fragen an die Notizen und an ein Projekt). Gleiche
+ * Grenzen wie `serverComplete`: Adresse aus der Route (fest 127.0.0.1), Weiterleitung ist ein
+ * Fehler. Das Nachdenken wird abgestellt, wo der Server es versteht (`SERVER_ABILITIES`); eine
+ * Ausgabegrenze wird nicht gesetzt.
+ *
+ * Nach der Prüfung durch agy (H01, H02, H04, 13.12.2026):
+ *   - Denktext (`<think>…</think>`) wird schon im Strom zurückgehalten (`createThinkStreamFilter`),
+ *     der Rückgabewert läuft zusätzlich durch `stripStrayThink`.
+ *   - Eine leere Antwort (auch: nur Denktext) wirft, wie bei `serverComplete`.
+ *   - Ist der Server nicht erreichbar, nennt die Meldung Server und Port statt „fetch failed“.
+ *   - Der Strom wird in jedem Fall beendet (Abbruch, Fehler im Aufrufer, Zeitgrenze).
+ */
+export async function serverStream(
+  route: ServerRoute,
+  messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>,
+  opts: { signal: AbortSignal; onDelta: (delta: string) => void; telemetryModule: LlmModuleId; timeoutMs?: number }
+): Promise<string> {
+  const base = (route.chatOptions.lmstudioUrl ?? route.runtime.url).replace(/\/+$/, '')
+  const startedAt = Date.now()
+  const timeoutMs = opts.timeoutMs ?? 300_000
+  // Eigener Abbruch: beendet die Verbindung auch dann, wenn der Aufrufer mitten im Strom wirft.
+  const own = new AbortController()
+  const timeout = AbortSignal.timeout(timeoutMs)
+  const signal = AbortSignal.any([opts.signal, timeout, own.signal])
+  let firstTokenMs: number | undefined
+  let reader: ReadableStreamDefaultReader<Uint8Array> | null = null
+  try {
+    let response: Response
+    try {
+      response = await fetch(`${base}/v1/chat/completions`, {
+        method: 'POST',
+        redirect: 'error',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: route.model,
+          messages,
+          stream: true,
+          ...(route.chatOptions.lmstudioNoThink ? { chat_template_kwargs: { enable_thinking: false } } : {})
+        }),
+        signal
+      })
+    } catch (err) {
+      if (opts.signal.aborted) throw err
+      if (timeout.aborted) throw new LocalRuntimeError(`${route.runtime.name} hat nach ${Math.round(timeoutMs / 1000)} Sekunden nicht geantwortet („${route.model}“).`)
+      throw new LocalRuntimeError(`${route.runtime.name} ist auf diesem Rechner nicht erreichbar (Port ${route.runtime.port}). Bitte den Server starten und die Frage noch einmal stellen. Es wurde nicht auf Ollama ausgewichen.`)
+    }
+    if (!response.ok || !response.body) {
+      throw new Error(friendlyLmStudioError(response.status, await response.text().catch(() => ''), route.model, route.runtime.name))
+    }
+    reader = response.body.getReader()
+    const decoder = new TextDecoder()
+    const think = createThinkStreamFilter()
+    const emit = (text: string) => {
+      if (!text) return
+      if (firstTokenMs === undefined) firstTokenMs = Date.now() - startedAt
+      opts.onDelta(text)
+    }
+    let full = ''
+    let buffer = ''
+    // Zeiten: nur der letzte Stand zählt, erfasst wird einmal nach dem Strom.
+    let lastTimings: { timings?: unknown; usage?: unknown } | null = null
+    for (;;) {
+      let chunk: ReadableStreamReadResult<Uint8Array>
+      try {
+        chunk = await reader.read()
+      } catch (err) {
+        if (!opts.signal.aborted && timeout.aborted) throw new LocalRuntimeError(`${route.runtime.name} hat die Antwort nach ${Math.round(timeoutMs / 1000)} Sekunden nicht beendet („${route.model}“).`)
+        throw err
+      }
+      const { done, value } = chunk
+      // Am Ende auch den Rest ohne Zeilenende auswerten — dort können die Zeiten stehen.
+      buffer += done ? '\n' : decoder.decode(value, { stream: true })
+      const lines = buffer.split('\n')
+      buffer = lines.pop() || ''
+      for (const line of lines) {
+        const t = line.trim()
+        if (!t.startsWith('data: ') || t === 'data: [DONE]') continue
+        let json: { choices?: Array<{ delta?: { content?: unknown } }>; timings?: unknown; usage?: unknown }
+        try {
+          json = JSON.parse(t.slice(6))
+        } catch {
+          continue // ungültige Zeile ignorieren
+        }
+        const delta = json.choices?.[0]?.delta?.content
+        if (typeof delta === 'string' && delta) {
+          full += delta
+          emit(think.push(delta))
+        }
+        if (json.timings) lastTimings = json
+      }
+      if (done) break
+    }
+    emit(think.end())
+    const run = lastTimings ? fromLocalServerResponse(lastTimings, { module: opts.telemetryModule, model: route.model, wallMs: Date.now() - startedAt, at: startedAt, firstTokenMs }) : null
+    if (run) recordLlmRun(run)
+    const text = stripStrayThink(full)
+    if (!text) throw new Error(`${route.runtime.name} lieferte eine leere Antwort („${route.model}“).`)
+    return text
+  } finally {
+    own.abort()
+    if (reader) void reader.cancel().catch(() => undefined)
+  }
 }

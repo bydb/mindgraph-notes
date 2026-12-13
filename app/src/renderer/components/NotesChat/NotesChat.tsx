@@ -711,12 +711,13 @@ export const NotesChat: React.FC<NotesChatProps> = ({ onClose, modeRequest }) =>
         role: 'assistant',
         content,
         question: lastUserQuestion.current,
-        model: selectedModel,
+        // Fragen an ein Projekt beantwortet bei gewähltem lokalen Server dessen Standardmodell (agy H05).
+        model: contextMode === 'project' && llmSettings.backend === 'lm-studio' ? (llmSettings.selectedModel || selectedModel) : selectedModel,
         timestamp: new Date()
       }])
       setStreamingContent('')
     }
-  }, [isStreaming, streamingContent, selectedModel, lang])
+  }, [isStreaming, streamingContent, selectedModel, lang, contextMode, llmSettings.backend, llmSettings.selectedModel])
 
   // Kontext-Text basierend auf Modus generieren
   const getContextText = useCallback(async (): Promise<string> => {
@@ -1193,7 +1194,7 @@ export const NotesChat: React.FC<NotesChatProps> = ({ onClose, modeRequest }) =>
       {isLoading ? (
         <div className="notes-chat-loading">
           <div className="notes-chat-spinner"></div>
-          <p>Prüfe {llmSettings.backend === 'lm-studio' ? 'LM Studio' : 'Ollama'}...</p>
+          <p>Prüfe {llmSettings.backend === 'lm-studio' ? localServerName(llmSettings.localServer) : 'Ollama'}...</p>
         </div>
       ) : !isBackendAvailable && cloudRoutes.length === 0 ? (
         <div className="notes-chat-unavailable">
@@ -1202,10 +1203,10 @@ export const NotesChat: React.FC<NotesChatProps> = ({ onClose, modeRequest }) =>
             <line x1="12" y1="8" x2="12" y2="12"/>
             <line x1="12" y1="16" x2="12.01" y2="16"/>
           </svg>
-          <p>{llmSettings.backend === 'lm-studio' ? 'LM Studio' : 'Ollama'} nicht verfügbar</p>
+          <p>{llmSettings.backend === 'lm-studio' ? localServerName(llmSettings.localServer) : 'Ollama'} nicht verfügbar</p>
           <span>
             {llmSettings.backend === 'lm-studio'
-              ? 'Starte LM Studio und lade ein Modell'
+              ? (llmSettings.localServer === 'llamacpp' || llmSettings.localServer === 'polystrata' ? `Starte ${localServerName(llmSettings.localServer)} (Einstellungen → KI & Modelle)` : 'Starte LM Studio und lade ein Modell')
               : 'Starte Ollama für den Chat mit deinen Notizen'}
           </span>
         </div>
@@ -1219,7 +1220,7 @@ export const NotesChat: React.FC<NotesChatProps> = ({ onClose, modeRequest }) =>
           <p>Kein Chat-Modell</p>
           <span>
             {llmSettings.backend === 'lm-studio'
-              ? 'Lade ein Modell in LM Studio'
+              ? `Lade ein Modell in ${localServerName(llmSettings.localServer)}`
               : 'Installiere z.B.: ollama pull llama3.2'}
           </span>
         </div>

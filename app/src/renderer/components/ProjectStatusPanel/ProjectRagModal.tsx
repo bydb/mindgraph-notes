@@ -9,6 +9,8 @@
 import React, { useEffect, useRef, useState } from 'react'
 import type { DiscoveredProject } from '../../../shared/types'
 import type { RagIndexStatus, RetrievedChunk } from '../../../shared/rag/types'
+import { useUIStore } from '../../stores/uiStore'
+import { localServerName } from '../../../shared/localServer'
 
 const baseName = (fileRel: string) => (fileRel.split('/').pop() || fileRel).replace(/\.md$/i, '')
 
@@ -83,6 +85,8 @@ export const ProjectRagModal: React.FC<ProjectRagModalProps> = ({
   onOpenSource
 }) => {
   const de = lang === 'de'
+  // Wer die Antwort schreibt: bei gewähltem lokalen Server dessen Modell, sonst Ollama. Die Einbettung bleibt bei Ollama.
+  const answerServer = useUIStore(s => (s.ollama.backend === 'lm-studio' ? localServerName(s.ollama.localServer) : null))
   const [status, setStatus] = useState<RagIndexStatus | null>(null)
   const [indexing, setIndexing] = useState(false)
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null)
@@ -151,10 +155,14 @@ export const ProjectRagModal: React.FC<ProjectRagModalProps> = ({
       if (!res.success) {
         setError(res.error || (de ? 'Antwort fehlgeschlagen' : 'Answer failed'))
         setStreaming(false)
-      } else if (!streamDone) {
-        setAnswer((prev) => prev || res.response || '')
-        if (res.sources) setSources(res.sources)
-        setStreaming(false)
+      } else {
+        // Der Main liefert am Ende den bereinigten Text (ohne Denktext) — er gilt, nicht die
+        // eingesammelten Stücke (agy H01).
+        if (res.response) setAnswer(res.response)
+        if (!streamDone) {
+          if (res.sources) setSources(res.sources)
+          setStreaming(false)
+        }
       }
       await refreshStatus()
     } catch (e) {
@@ -213,7 +221,9 @@ export const ProjectRagModal: React.FC<ProjectRagModalProps> = ({
           </div>
 
           <p className="psw-rag-privacy">
-            🔒 {de ? 'Embedding & Antwort laufen lokal über Ollama.' : 'Embedding & answer run locally via Ollama.'}
+            🔒 {answerServer
+              ? (de ? `Die Suche (Embedding) läuft lokal über Ollama, die Antwort schreibt ${answerServer} auf diesem Rechner.` : `The search (embedding) runs locally via Ollama, the answer is written by ${answerServer} on this computer.`)
+              : (de ? 'Embedding & Antwort laufen lokal über Ollama.' : 'Embedding & answer run locally via Ollama.')}
           </p>
 
           <div className="psw-rag-ask">

@@ -5,6 +5,7 @@ import { Card, Row, Note } from './SettingsUI'
 import { AGENT_CONTEXT_DEFAULT, availableAgentContextSteps, normalizeAgentContextSetting } from '../../../shared/agentContext'
 import { AGENT_ASSUMED_WINDOW, contextMismatch } from '../../../shared/polystrataStatus'
 import { usePolystrataStatus } from '../../utils/polystrataStatusClient'
+import { LLAMACPP_CONTEXT_MAX, llamacppContextFor, llamacppContextSteps } from '../../../shared/llamacppSetup'
 
 type Info =
   | { state: 'loading' }
@@ -16,7 +17,100 @@ type Info =
 // zeigt dieselbe Grenze, entscheidet sie aber nicht.
 export function AgentContextCard() {
   const isPoly = useUIStore(s => s.ollama.backend === 'lm-studio' && s.ollama.localServer === 'polystrata')
-  return isPoly ? <PolystrataContextCard /> : <OllamaContextCard />
+  const isLlamaCpp = useUIStore(s => s.ollama.backend === 'lm-studio' && s.ollama.localServer === 'llamacpp')
+  return isPoly ? <PolystrataContextCard /> : isLlamaCpp ? <LlamaCppContextCard /> : <OllamaContextCard />
+}
+
+// llama.cpp legt das Fenster beim Start fest (`-c`). Der Regler speichert denselben Wert wie bei
+// Ollama; wirksam wird er über einen Neustart des Servers (`llamacpp-restart`), den der Nutzer hier
+// ausdrücklich auslöst. Obergrenze und Messwerte: shared/llamacppSetup.ts (`LLAMACPP_CONTEXT_MAX`).
+function LlamaCppContextCard() {
+  const { t, language } = useTranslation()
+  const stored = useUIStore(s => s.noteAgentLocalContextTokens)
+  const setStored = useUIStore(s => s.setNoteAgentLocalContextTokens)
+  // undefined = noch nicht gefragt, null = Server läuft nicht (oder nennt kein Fenster).
+  const [running, setRunning] = useState<number | null | undefined>(undefined)
+  const [restarting, setRestarting] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [saveFailed, setSaveFailed] = useState(false)
+  const fmt = (n: number): string => n.toLocaleString(language === 'en' ? 'en-US' : 'de-DE')
+  const steps = llamacppContextSteps()
+  const wanted = llamacppContextFor(stored)
+  const index = Math.max(0, steps.indexOf(wanted))
+
+  const probe = async (): Promise<number | null> => {
+    const res = await window.electronAPI.llamacppProbe().catch(() => null)
+    const now = res?.contextRunning ?? null
+    setRunning(now)
+    return now
+  }
+  useEffect(() => { void probe() }, [])
+  // Nach dem Neustart lädt der Server das Modell: nachfragen, bis er mit dem neuen Fenster antwortet.
+  useEffect(() => {
+    if (!restarting) return
+    let alive = true
+    let tries = 0
+    const timer = setInterval(() => {
+      tries++
+      void probe().then(now => {
+        if (!alive) return
+        if (now === wanted) setRestarting(false)
+        else if (tries >= 60) { setRestarting(false); setError(t('settings.agentContext.llama.restartTimeout')) }
+      })
+    }, 5000)
+    return () => { alive = false; clearInterval(timer) }
+  }, [restarting, wanted])
+
+  const change = async (next: number): Promise<void> => {
+    const before = stored
+    setStored(next)
+    setSaveFailed(false)
+    setError(null)
+    // Sofort schreiben: der Main liest den Wert beim Serverstart aus ui-settings.json.
+    const ok = await flushUISettings()
+    if (!ok) { setStored(before); setSaveFailed(true) }
+  }
+  const restart = async (): Promise<void> => {
+    setError(null)
+    setRestarting(true)
+    const res = await window.electronAPI.llamacppRestart().catch(e => ({ ok: false as const, error: e instanceof Error ? e.message : String(e) }))
+    if (!res.ok) { setRestarting(false); setError(res.error) }
+  }
+
+  return (
+    <Card>
+      <Row label={t('settings.agentContext.llama.label')} hint={t('settings.agentContext.llama.hint')} stacked>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+          <input
+            type="range"
+            className="sui-range"
+            aria-label={t('settings.agentContext.llama.label')}
+            min={0}
+            max={Math.max(1, steps.length - 1)}
+            step={1}
+            value={index}
+            disabled={restarting}
+            onChange={e => { void change(steps[Number(e.target.value)] ?? AGENT_CONTEXT_DEFAULT) }}
+          />
+          <span style={{ whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
+            {t('settings.agentContext.value', { n: fmt(wanted) })}{wanted === AGENT_CONTEXT_DEFAULT ? ` · ${t('settings.agentContext.default')}` : ''}
+          </span>
+        </div>
+      </Row>
+      {restarting
+        ? <Note tone="muted">{t('settings.agentContext.llama.restarting', { n: fmt(wanted) })}</Note>
+        : running === undefined ? null
+        : running === null
+          ? <Note tone="muted">{t('settings.agentContext.llama.notRunning', { n: fmt(wanted) })}</Note>
+          : running === wanted
+            ? <Note tone="muted">{t('settings.agentContext.llama.running', { n: fmt(running) })}</Note>
+            : <Note tone="warn" action={t('settings.agentContext.llama.restart')} onAction={() => { void restart() }}>{t('settings.agentContext.llama.restartNeeded', { n: fmt(wanted), running: fmt(running) })}</Note>}
+      {normalizeAgentContextSetting(stored) > LLAMACPP_CONTEXT_MAX && <Note tone="muted">{t('settings.agentContext.llama.clamped', { n: fmt(normalizeAgentContextSetting(stored)), max: fmt(LLAMACPP_CONTEXT_MAX) })}</Note>}
+      <Note tone="muted">{t('settings.agentContext.llama.measured', { max: fmt(LLAMACPP_CONTEXT_MAX) })}</Note>
+      {error && <Note tone="danger">{error}</Note>}
+      {saveFailed && <Note tone="danger">{t('settings.agentContext.saveFailed')}</Note>}
+    </Card>
+  )
 }
 
 // PolyStrata legt das Fenster beim Start fest — kein Regler, nur ablesen und bei Abweichung warnen

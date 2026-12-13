@@ -563,6 +563,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // PolyStrata: geführte Einrichtung unter Windows
   llamacppProbe: () => ipcRenderer.invoke('llamacpp-probe'),
   llamacppSetup: () => ipcRenderer.invoke('llamacpp-setup'),
+  llamacppRestart: () => ipcRenderer.invoke('llamacpp-restart'),
   polystrataProbe: () => ipcRenderer.invoke('polystrata-probe'),
   polystrataInstall: () => ipcRenderer.invoke('polystrata-install'),
   polystrataStart: () => ipcRenderer.invoke('polystrata-start'),

@@ -5,12 +5,15 @@
 // einfrieren → Modell antwortet NUR aus den Auszügen, ohne Werkzeuge → Satzprüfung. Hier liegen
 // die Grenzen dieses einen Weges:
 //
-// - **Modellweg.** Lokal nur Ollama mit `resolveLocalModel` (Cloud-Endung, `remote_host`,
-//   fehlendes Modell → abgelehnt), zweimal geprüft: vor der Suche und unmittelbar vor dem Senden.
-//   LM Studio ist nur über den Port als „lokal“ belegt, nicht über das Modell, und bleibt draußen
-//   (Codex F10). Cloud nur mit der eigenen Freigabe 'petrol-vault' für genau diesen Anbieter und
-//   dieses Modell — frisch aus den gespeicherten Einstellungen gelesen, ebenfalls zweimal
-//   (Codex F09). Die Chat-Freigabe 'notes-chat' genügt nicht.
+// - **Modellweg.** Lokal über die gewählte Laufzeit (Nutzerentscheidung 12.12.2026, „die gewählte
+//   Laufzeit macht alles“): Ollama mit `resolveLocalModel` (Cloud-Endung, `remote_host`,
+//   fehlendes Modell → abgelehnt) oder der gewählte lokale Server (llama.cpp, PolyStrata,
+//   LM Studio) auf fest 127.0.0.1. Welcher von beiden, liest der Main aus den gespeicherten
+//   Einstellungen — nie aus der Anfrage. Zweimal geprüft: vor der Suche und unmittelbar vor dem
+//   Senden; wechselt die Laufzeit dazwischen, wird nichts gesendet. Bis 12.12.2026 blieb jeder
+//   lokale Server draußen (Codex F10). Cloud nur mit der eigenen Freigabe 'petrol-vault' für
+//   genau diesen Anbieter und dieses Modell — frisch aus den gespeicherten Einstellungen
+//   gelesen, ebenfalls zweimal (Codex F09). Die Chat-Freigabe 'notes-chat' genügt nicht.
 // - **Drei Ausgänge ohne Modellaufruf** (F08): nichts gefunden, keine frische Quelle, Index nicht
 //   abfragbar. Keiner wird still zu einer Antwort aus Modellwissen.
 // - **Keine Werkzeuge, kein Verlauf.** Jede Frage steht für sich. Ein präparierter Auszug (Mail
@@ -29,12 +32,14 @@ import { asksForChanges, asksForOverview, prepareVaultQuestion, topicWordCount }
 import { scopeReasonFor, type VaultQuestionTime } from '../rag/vaultTimeFilter'
 import type { OverviewHits } from '../rag/overviewHits'
 import type { VaultTimeOverview } from '../../shared/rag/timeOverview'
+import type { ServerRoute } from '../llm/localRuntime'
 
 export interface VaultTurnInput {
   /** Kanonischer Vault des Gesprächs — vom Main, nie aus der Anfrage. */
   vault: string
   question: string
   model: string
+  /** Angabe des Fensters, nur noch zur Auskunft: die Laufzeit liest der Main selbst (`resolveLocal`). */
   backend: 'ollama' | 'lm-studio'
   cloud: { model: string; provider: 'openrouter' | 'llmbase' } | null
   /**
@@ -52,8 +57,14 @@ export interface VaultTurnResult {
   error?: string
 }
 
+/** Lokales Ziel einer Notiz-Frage: Ollama-Modell, oder mit `server` der gewählte lokale Server. */
+export interface VaultLocalTarget {
+  model: string
+  server?: ServerRoute
+}
+
 export type VaultTurnRoute =
-  | { kind: 'local'; model: string }
+  | ({ kind: 'local' } & VaultLocalTarget)
   | { kind: 'cloud'; cloud: { model: string; provider: 'openrouter' | 'llmbase' } }
 
 export interface VaultTurnDeps {
@@ -72,11 +83,15 @@ export interface VaultTurnDeps {
    * geht nie an einen Cloud-Anbieter (Nutzerentscheidung 10.12.2026). Fehlt die Funktion, bleibt
    * es bei der Liste.
    */
-  readOverviewHits?(vault: string, overview: VaultTimeOverview, model: string): Promise<OverviewHits>
+  readOverviewHits?(vault: string, overview: VaultTimeOverview, local: VaultLocalTarget): Promise<OverviewHits>
   /** Freigabe 'petrol-vault' — bei JEDEM Aufruf frisch aus den gespeicherten Einstellungen. */
   cloudAllowed(cloud: { model: string; provider: 'openrouter' | 'llmbase' }): Promise<boolean>
-  /** Nachweislich lokales Ollama-Modell oder Fehler (`resolveLocalModel`, frisch). Liefert den Namen. */
-  resolveLocal(model: string): Promise<string>
+  /**
+   * Lokales Ziel oder Fehler, bei JEDEM Aufruf frisch: ist ein lokaler Server die gewählte Laufzeit,
+   * dessen Weg (das Modell der Anfrage ruht dann); sonst das nachweislich lokale Ollama-Modell
+   * (`resolveLocalModel`).
+   */
+  resolveLocal(model: string): Promise<VaultLocalTarget>
   /** Fehlertext für einen Fehler aus `resolveLocal`. */
   describeError(err: unknown): string
   /** Der eigentliche Modellaufruf; Textstücke über `onDelta`. */
@@ -91,7 +106,7 @@ export interface VaultTurnDeps {
 }
 
 export const VAULT_TURN_ERRORS = {
-  lmStudio: 'Fragen an die Notizen laufen derzeit nur mit einem Ollama-Modell oder einem freigegebenen Cloud-Anbieter. Bitte in der Modellauswahl wechseln oder „Notizen“ ausschalten.',
+  runtimeChanged: 'Die Laufzeit oder das Modell wurde während der Frage gewechselt. Es wurde nichts gesendet — bitte die Frage noch einmal stellen.',
   cloudNotAllowed: 'Fragen an die Notizen sind für diesen Cloud-Anbieter oder dieses Modell nicht (mehr) freigegeben (Einstellungen → KI & Modelle → Cloud-Anbieter → „Notizen im Chat“). Es wurde nichts gesendet.',
   notQueryable: 'Der Vault-Index ist für diesen Vault nicht eingerichtet oder nicht abfragbar (Einstellungen → KI & Modelle → Vault-Index).',
   empty: 'Das Modell hat keine Antwort geliefert.'
@@ -150,6 +165,11 @@ export function preferTypedQuestion(
   return (typed.bestScore ?? 0) >= (rewritten.bestScore ?? 0)
 }
 
+/** Woran zwei lokale Ziele als derselbe Weg gelten: Ollama, oder Server + Adresse + Modell. */
+function localTargetKey(t: VaultLocalTarget): string {
+  return t.server ? `${t.server.runtime.kind}|${t.server.runtime.url}|${t.server.model}` : 'ollama'
+}
+
 /** Fehler der Suche — getrennt von Modellfehlern, damit er als „Index nicht abfragbar“ endet. */
 class VaultQueryError extends Error {}
 
@@ -164,11 +184,9 @@ export async function runVaultTurn(
   if (input.cloud) {
     if (!(await deps.cloudAllowed(input.cloud))) return { success: false, error: VAULT_TURN_ERRORS.cloudNotAllowed }
     route = { kind: 'cloud', cloud: input.cloud }
-  } else if (input.backend === 'lm-studio') {
-    return { success: false, error: VAULT_TURN_ERRORS.lmStudio }
   } else {
     try {
-      route = { kind: 'local', model: await deps.resolveLocal(input.model) }
+      route = { kind: 'local', ...(await deps.resolveLocal(input.model)) }
     } catch (err) {
       return { success: false, error: deps.describeError(err) }
     }
@@ -210,6 +228,18 @@ export async function runVaultTurn(
   let rewritten: string | undefined
   if (input.history?.length && !explicitOverview) {
     deps.onPhase?.('rewrite')
+    // Auch dieser Aufruf geht an ein Modell: lokal vorher erneut lesen, wie vor der Antwort (agy
+    // H03). Der Cloud-Weg prüft seine Freigabe in `stream` selbst.
+    if (route.kind === 'local') {
+      try {
+        const fresh = await deps.resolveLocal(route.model)
+        if (localTargetKey(fresh) !== localTargetKey(route)) return { success: false, error: VAULT_TURN_ERRORS.runtimeChanged }
+        route = { kind: 'local', ...fresh }
+      } catch (err) {
+        return { success: false, error: deps.describeError(err) }
+      }
+      if (signal.aborted) return { success: false, error: 'Abgebrochen.' }
+    }
     try {
       const reply = await deps.stream(route, buildVaultFollowUpMessages(input.question, input.history, deps.sanitize), AbortSignal.any([signal, AbortSignal.timeout(REWRITE_TIMEOUT_MS)]), () => undefined)
       const parsed = parseVaultFollowUpReply(stripStrayThink(reply), input.question)
@@ -287,7 +317,7 @@ export async function runVaultTurn(
   let summary: { read: number; total: number } | null = null
   if (overview && answerTime && route.kind === 'local' && deps.readOverviewHits) {
     try {
-      const got = await deps.readOverviewHits(input.vault, overview, route.model)
+      const got = await deps.readOverviewHits(input.vault, overview, { model: route.model, ...(route.server ? { server: route.server } : {}) })
       if (signal.aborted) return { success: false, error: 'Abgebrochen.' }
       if (got.hits.length > 0) {
         prepared = { hits: got.hits, belowFloor: false, noFreshSource: false, bestScore: null, candidatesConsidered: got.hits.length, staleFiles: [], identity: { model: '', digest: '' }, excludeMismatch: false }
@@ -315,7 +345,9 @@ export async function runVaultTurn(
         if (route.kind === 'cloud') {
           if (!(await deps.cloudAllowed(route.cloud))) throw new Error(VAULT_TURN_ERRORS.cloudNotAllowed)
         } else {
-          route = { kind: 'local', model: await deps.resolveLocal(route.model) }
+          const fresh = await deps.resolveLocal(route.model)
+          if (localTargetKey(fresh) !== localTargetKey(route)) throw new Error(VAULT_TURN_ERRORS.runtimeChanged)
+          route = { kind: 'local', ...fresh }
         }
         if (s.aborted) throw new Error('Abgebrochen.')
         return stripStrayThink(await deps.stream(route, messages, s, onDelta))

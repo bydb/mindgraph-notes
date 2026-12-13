@@ -33,6 +33,22 @@ describe('estimateTokens', () => {
 })
 
 describe('resolveContextWindow', () => {
+  // llama.cpp mit vom Nutzer angehobenem Fenster (13.12.2026): vorher blieb der Lauf bei 32 768,
+  // obwohl der Server ausdrücklich mit 65 536 gestartet war.
+  it('Serverfenster zählt nach oben nur bis zur Einstellung des Nutzers', () => {
+    expect(resolveContextWindow('lmstudio', undefined, null, 65_536)).toEqual({ tokens: ASSUMED_CONTEXT_WINDOW, source: 'server' })
+    expect(resolveContextWindow('lmstudio', undefined, null, 65_536, 65_536)).toEqual({ tokens: 65_536, source: 'server' })
+    expect(resolveContextWindow('lmstudio', undefined, null, 65_536, 49_152)).toEqual({ tokens: 49_152, source: 'server' })
+    // Eingestellt ist mehr, als der Server hat: es gilt der Server.
+    expect(resolveContextWindow('lmstudio', undefined, null, 32_768, 65_536)).toEqual({ tokens: 32_768, source: 'server' })
+    // Nach unten gilt der Server immer; eine unbrauchbare Einstellung ändert nichts.
+    expect(resolveContextWindow('lmstudio', undefined, null, 8_192, 65_536)).toEqual({ tokens: 8_192, source: 'server' })
+    expect(resolveContextWindow('lmstudio', undefined, null, 65_536, Number.NaN).tokens).toBe(ASSUMED_CONTEXT_WINDOW)
+    expect(resolveContextWindow('lmstudio', undefined, null, 65_536, 1_000).tokens).toBe(ASSUMED_CONTEXT_WINDOW)
+    // Ohne gemeldetes Fenster (LM Studio, PolyStrata) hilft die Einstellung nicht.
+    expect(resolveContextWindow('lmstudio', undefined, null, null, 65_536)).toEqual({ tokens: ASSUMED_CONTEXT_WINDOW, source: 'assumed' })
+  })
+
   it('Ollama: das selbst gesetzte num_ctx', () => {
     expect(resolveContextWindow('ollama', 65_536)).toEqual({ tokens: 65_536, source: 'num_ctx' })
     expect(resolveContextWindow(undefined, 32_768)).toEqual({ tokens: 32_768, source: 'num_ctx' })

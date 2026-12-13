@@ -242,6 +242,27 @@ describe('Stopp und spätes Ergebnis (F06)', () => {
     expect(JSON.stringify(late.messages)).not.toContain('ZX-4471')
   })
 
+  it('Stopp mit Teiltext: Nachdenk-Marken stehen nicht im gespeicherten Bruchstück (agy H01)', async () => {
+    const { id } = created()
+    const gate = deferred<VaultRunResult>()
+    vaultImpl = (_i, tap) => { tap.chunk('<think>intern</think>'); tap.chunk('Die Nummer lautet'); return gate.promise }
+    const sending = convs.send(SENDER, VAULT, id, REQ({ question: 'Notiz-Frage', kind: 'vault' }))
+    await Promise.resolve()
+    const stopped = await convs.stop(SENDER, VAULT, id)
+    if (!stopped.ok) throw new Error(stopped.error)
+    expect(stopped.messages.at(-1)).toMatchObject({ role: 'assistant', content: 'Die Nummer lautet', stopped: true, origin: 'vault' })
+    gate.resolve({ success: true, result: vaultAnswer() })
+    await sending
+  })
+
+  it('die Antwort nennt das Modell, das der Main lokal genutzt hat — nicht das der Anfrage (agy H05)', async () => {
+    const { id } = created()
+    vaultImpl = async () => ({ success: true, result: { ...vaultAnswer(), route: 'local', routeLabel: 'qwen4-35b-a3b · llama.cpp' } })
+    const r = await convs.send(SENDER, VAULT, id, REQ({ question: 'Notiz-Frage', kind: 'vault', model: 'altes-tab-modell', backend: 'lm-studio' }))
+    if (!r.ok) throw new Error(r.error)
+    expect(r.messages.at(-1)).toMatchObject({ role: 'assistant', origin: 'vault', model: 'qwen4-35b-a3b · llama.cpp' })
+  })
+
   it('Stopp mit Teiltext: das Bruchstück trägt origin vault, nicht web', async () => {
     const { id } = created()
     const gate = deferred<VaultRunResult>()

@@ -41,6 +41,7 @@ import {
   type ChatImageWire
 } from '../../shared/chatImages'
 import type { WebChatResult, WebFetchFailure, WebSource } from '../../shared/webChat'
+import { stripStrayThink } from '../../shared/webChat'
 import { isQueryTooLong } from '../../shared/webResearch'
 import { buildStoredChat, CHAT_ID_RE, isStoredImageId, restoreMessage, type StoredChatHeader } from '../../shared/petrolChatStored'
 import type { PetrolChatStorage } from './storage'
@@ -581,7 +582,9 @@ export class PetrolConversations {
     const next: PetrolChatMessage = !vres.success || !r
       ? { role: 'assistant', content: vres.error || '', error: true, origin: 'vault', at: this.now() }
       : r.kind === 'answer'
-        ? { role: 'assistant', content: r.answer ?? '', model: label, origin: 'vault', vault: r, at: this.now() }
+        // Lokal nennt die Antwort das Modell, das der Main wirklich genutzt hat — bei einem lokalen
+        // Server dessen Standardmodell, nicht das Modell der Anfrage (agy H05).
+        ? { role: 'assistant', content: r.answer ?? '', model: r.route === 'local' && r.routeLabel ? r.routeLabel : label, origin: 'vault', vault: r, at: this.now() }
         // Nichts gefunden, keine frische Quelle, Index nicht abfragbar: feste Meldung der App,
         // kein Modell — und keine stille Antwort aus Modellwissen (F08).
         : { role: 'assistant', content: '', origin: 'vault', vault: r, at: this.now() }
@@ -602,7 +605,8 @@ export class PetrolConversations {
     turn.done = true
     conv.turn = null
     this.deps.abort(senderId, turn.requestId)
-    const kept = turn.text
+    // Notiz-Wechsel: verirrte Nachdenk-Marken auch aus dem gestoppten Bruchstück räumen (agy H01).
+    const kept = turn.kind === 'vault' ? stripStrayThink(turn.text) : turn.text
     const idx = conv.messages.findIndex(m => m.role === 'user' && m.at === turn.questionAt)
     const q = idx >= 0 ? conv.messages[idx] : null
     const sent = turn.progress.queries

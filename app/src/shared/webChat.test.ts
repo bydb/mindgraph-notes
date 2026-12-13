@@ -27,6 +27,7 @@ import {
   looksConversational,
   skipCategoryForHost,
   stripStrayThink,
+  createThinkStreamFilter,
   splitSkippedHits,
   type QueueEntry,
   type WebChatCandidate,
@@ -740,6 +741,33 @@ describe('Messung 25.10.2026: Sperrliste und verirrtes </think>', () => {
     const draft = 'Entwurf: Der Beitrag liegt bei 18,36 Euro [1].'
     const final = 'Der Rundfunkbeitrag liegt bei 18,36 Euro pro Haushalt [1].'
     expect(stripStrayThink(`${draft}\n</think>\n\n${final}`)).toBe(final)
+  })
+
+  // Dasselbe im Strom (agy H01): Denktext darf weder in die Anzeige noch in ein gestopptes Bruchstück.
+  const streamed = (...deltas: string[]) => {
+    const f = createThinkStreamFilter()
+    const shown = deltas.map(d => f.push(d))
+    return { shown, text: shown.join('') + f.end() }
+  }
+
+  it('Stromfilter: hält einen Nachdenkblock zurück, auch wenn die Marken über Stücke verteilt sind', () => {
+    expect(streamed('<think>intern</think>Antwort [1].').text).toBe('Antwort [1].')
+    const cut = streamed('Vorab <th', 'ink>geh', 'eim</th', 'ink> Antwort', ' [1].')
+    expect(cut.text).toBe('Vorab  Antwort [1].')
+    expect(cut.shown.join('')).not.toContain('geheim')
+    expect(streamed('<THINK>x</Think>ok').text).toBe('ok')
+  })
+
+  it('Stromfilter: ein nie geschlossener Block zeigt nichts davon (Stopp mitten im Nachdenken)', () => {
+    const r = streamed('<think>noch am Überlegen', ' und weiter')
+    expect(r.shown.join('')).toBe('')
+    expect(r.text).toBe('')
+  })
+
+  it('Stromfilter: normaler Text läuft unverändert durch, auch mit spitzen Klammern', () => {
+    expect(streamed('a < b und <b>fett</b>', ' sowie x <', ' y').text).toBe('a < b und <b>fett</b> sowie x < y')
+    expect(streamed('Ende mit <thi').text).toBe('Ende mit <thi')
+    expect(streamed('Antwort [1].\n</think>\n').text).toBe('Antwort [1].\n\n')
   })
 
   it('behält den Text, wenn nach </think> nichts mehr kommt', () => {

@@ -53,7 +53,7 @@ beforeEach(() => {
     isQueryable: async () => true,
     query: async () => found([hit(EXCERPT, 'Projekte/Umzug Serverraum.md')]),
     cloudAllowed: async () => allowed,
-    resolveLocal: async m => m,
+    resolveLocal: async m => ({ model: m }),
     describeError: e => (e instanceof Error ? e.message : String(e)),
     // Dieselbe Verdrahtung wie in main/index.ts (runPetrolVault), nur der Schlüssel ist ein Testwert.
     stream: (route, messages, signal, onDelta) => {

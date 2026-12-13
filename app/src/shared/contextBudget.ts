@@ -206,20 +206,26 @@ const CATALOG_BACKENDS = new Set(['openrouter', 'llmbase'])
  * Annahme: ein Katalog mit 8k-Modell verkleinert das Budget nicht unter den alten Stand.
  *
  * `serverTokens` ist das Fenster, das ein lokaler OpenAI-kompatibler Server selbst meldet
- * (llama.cpp `/props`, siehe shared/localServer.ts). Es gilt nur NACH UNTEN: ein Server mit 8k
- * verkleinert das Budget, damit der Lauf nicht still überläuft; ein größeres Fenster bleibt bei
- * 32 768 gedeckelt, bis ein größeres Budget auf diesem Weg im Kontext-Harness gemessen ist
- * (Projektregel: erst messen, dann anheben — wie beim angehobenen Ollama-Fenster, Codex F18).
+ * (llama.cpp `/props`, siehe shared/localServer.ts). Nach UNTEN gilt es immer: ein Server mit 8k
+ * verkleinert das Budget, damit der Lauf nicht still überläuft. Nach OBEN gilt es nur so weit,
+ * wie der Nutzer das Fenster selbst eingestellt hat (`serverAllowance`, aus dem Regler
+ * „Kontextfenster“, für llama.cpp auf dessen gemessene Obergrenze begrenzt — 13.12.2026): ohne
+ * Einstellung bleibt es bei 32 768, der Standard ändert sich nicht (Projektregel: erst messen,
+ * dann anheben, Codex F18). Vorher galt die Deckelung auch dann, wenn der Nutzer den Server
+ * ausdrücklich mit 65 536 gestartet hatte — der Lauf meldete „Server meldet 65 536, gerechnet
+ * wird vorsichtig mit 32 768“ und wurde bei halbem Fenster eng (Nutzerbefund 13.12.2026).
  */
 export function resolveContextWindow(
   backend: string | undefined,
   numCtx: number | undefined,
   catalogTokens?: number | null,
-  serverTokens?: number | null
+  serverTokens?: number | null,
+  serverAllowance?: number | null
 ): ContextWindow {
   if ((backend ?? 'ollama') === 'ollama' && numCtx && numCtx > 0) return { tokens: numCtx, source: 'num_ctx' }
   if (backend === 'lmstudio' && typeof serverTokens === 'number' && Number.isFinite(serverTokens) && serverTokens > 0) {
-    return { tokens: Math.min(Math.floor(serverTokens), ASSUMED_CONTEXT_WINDOW), source: 'server' }
+    const allowed = typeof serverAllowance === 'number' && Number.isFinite(serverAllowance) ? Math.max(ASSUMED_CONTEXT_WINDOW, Math.floor(serverAllowance)) : ASSUMED_CONTEXT_WINDOW
+    return { tokens: Math.min(Math.floor(serverTokens), allowed), source: 'server' }
   }
   if (backend && CATALOG_BACKENDS.has(backend) && typeof catalogTokens === 'number' && Number.isFinite(catalogTokens)) {
     const tokens = Math.min(CATALOG_WINDOW_MAX, Math.floor(catalogTokens * CATALOG_WINDOW_SHARE))

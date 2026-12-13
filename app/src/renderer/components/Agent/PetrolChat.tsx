@@ -448,15 +448,21 @@ export function PetrolChat({ tabId, onSwitchToTask }: Props) {
 
   // Notizen an: was vor dem Senden fehlt. Der Main prüft alles erneut — das hier ist die Anzeige,
   // damit niemand eine Frage abschickt, die dann nur abgelehnt wird.
-  const vaultRouteLabel = activeCloudRoute ? activeCloudRoute.label : t('petrolChat.vaultRouteLocalShort', { model })
+  // Lokaler Server: der Main nimmt für Notiz-Fragen dessen Standardmodell aus den Einstellungen,
+  // nicht ein im Tab gewähltes Modell — Anzeige, Sperre und Anfrage richten sich danach (agy H05).
+  const vaultServer = !activeCloudRoute && ollama.backend === 'lm-studio'
+  const vaultModel = vaultServer ? (ollama.selectedModel || '').trim() : model
+  const vaultRouteLabel = activeCloudRoute ? activeCloudRoute.label
+    : t('petrolChat.vaultRouteLocalShort', { model: vaultServer ? `${vaultModel} · ${localServerName(ollama.localServer)}` : vaultModel })
   const vaultCloudOk = !activeCloudRoute || canUseCloudForFeature('petrol-vault', ollama[activeCloudRoute.provider])
   const vaultFollowUpSaving = useUIStore(s => s.petrolVaultFollowUpSaving)
-  const vaultBlock: 'setup' | 'lmstudio' | 'consent' | 'saving' | null = !vaultOn ? null
+  const vaultBlock: 'setup' | 'consent' | 'saving' | 'nomodel' | null = !vaultOn ? null
     // Der Schalter für Folgefragen wird gerade gespeichert: bis dahin keine Frage an die Notizen —
     // der Main läse sonst noch den alten Stand (Codex F17).
     : vaultFollowUpSaving ? 'saving'
     : vaultReady === false ? 'setup'
-    : !activeCloudRoute && ollama.backend === 'lm-studio' ? 'lmstudio'
+    // Ein lokaler Server (llama.cpp, PolyStrata, LM Studio) trägt die Notiz-Fragen seit 13.12.2026 mit.
+    : vaultServer && !vaultModel ? 'nomodel'
     : !vaultCloudOk ? 'consent' : null
   const toggleVault = () => {
     if (vaultOn) {
@@ -487,12 +493,15 @@ export function PetrolChat({ tabId, onSwitchToTask }: Props) {
     if (el && stickToBottom.current) el.scrollTop = el.scrollHeight
   }, [messages.length, streaming])
 
+  // Notiz-Frage an einen lokalen Server: das Modell, das der Main nutzt (`vaultModel`), steht auch
+  // in der Anfrage und am Lauf — nicht ein früher im Tab gewähltes (agy H05).
+  const sendModel = vaultOn && vaultServer ? vaultModel : model
   const sendOpts = (): Omit<PetrolSendOptions, 'vaultPath'> => ({
-    model,
+    model: sendModel,
     backend: ollama.backend === 'lm-studio' ? 'lm-studio' : 'ollama',
     lmStudioPort: ollama.lmStudioPort,
     cloud: activeCloudRoute ? { model: activeCloudRoute.model, provider: activeCloudRoute.provider } : null,
-    run: { label: activeCloudRoute ? activeCloudRoute.label : model, routeText: selectedRouteText, routeKind: selectedRouteKind, routeKey }
+    run: { label: activeCloudRoute ? activeCloudRoute.label : sendModel, routeText: selectedRouteText, routeKind: selectedRouteKind, routeKey }
   })
   // „Im Web prüfen“ unter einer Antwort ohne Websuche: die App sucht zu den Angaben der letzten
   // Antwort (Suche erzwungen, Recherche-Schleife bzw. gründlich) und bestätigt oder korrigiert sie.
@@ -1320,8 +1329,11 @@ export function PetrolChat({ tabId, onSwitchToTask }: Props) {
               </>
             ) : vaultBlock === 'saving' ? (
               <span>{t('petrolChat.vaultSettingSaving')}</span>
-            ) : vaultBlock === 'lmstudio' ? (
-              <span className="petrol-web-line-warn">{t('petrolChat.vaultNoLmStudio')}</span>
+            ) : vaultBlock === 'nomodel' ? (
+              <>
+                <span className="petrol-web-line-warn">{t('petrolChat.vaultNoServerModel', { server: localServerName(ollama.localServer) })}</span>
+                <button type="button" className="agent-card-link-btn is-strong" onClick={() => openSettingsAt('ai', 'ai-default-model')}>{t('petrolChat.vaultNoServerModelGo')}</button>
+              </>
             ) : vaultBlock === 'consent' && activeCloudRoute ? (
               <>
                 <span>{t('petrolChat.vaultConsentAsk', { provider: CLOUD_LABELS[activeCloudRoute.provider] ?? activeCloudRoute.label })}</span>

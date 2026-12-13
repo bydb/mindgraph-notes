@@ -1,9 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 const chat = vi.fn()
-vi.mock('./chatClient', () => ({ chat: (...a: unknown[]) => chat(...a) }))
+vi.mock('./chatClient', () => ({ chat: (...a: unknown[]) => chat(...a), friendlyLmStudioError: (status: number, _b: string, model: string, name: string) => `${name} ${status} ${model}` }))
 
-import { activeServerRoute, selectedServerRuntime, configureLocalRuntime, serverComplete, LocalRuntimeError } from './localRuntime'
+import { activeServerRoute, selectedServerRuntime, configureLocalRuntime, serverComplete, serverStream, sameServerRoute, assertRuntimeUnchanged, LocalRuntimeError } from './localRuntime'
 
 const llamacpp = { ollama: { backend: 'lm-studio', localServer: 'llamacpp', lmStudioPort: 8080, selectedModel: 'qwen4-35b-a3b' } }
 const lmstudio = { ollama: { backend: 'lm-studio', localServer: 'lmstudio', lmStudioPort: 1234, selectedModel: 'qwen/qwen3.5-4b' } }
@@ -73,5 +73,106 @@ describe('serverComplete', () => {
     await expect(serverComplete(route, [{ role: 'user', content: 'x' }], { telemetryModule: 'brain' })).rejects.toThrow(/leere Antwort/)
     chat.mockResolvedValue({ text: '   ', backend: 'lmstudio' })
     await expect(serverComplete(route, [{ role: 'user', content: 'x' }], { telemetryModule: 'brain' })).rejects.toThrow(/leere Antwort/)
+  })
+})
+
+// Fragen an die Notizen und an ein Projekt (13.12.2026): Antwort als Textstrom über den Serverweg.
+describe('serverStream', () => {
+  const sse = (...lines: string[]) => new Response(lines.map(l => `data: ${l}\n\n`).join(''), { status: 200 })
+  afterEach(() => { vi.unstubAllGlobals() })
+
+  it('sendet an 127.0.0.1 ohne Weiterleitung, stellt das Nachdenken ab und liefert die Textstücke', async () => {
+    const fetchMock = vi.fn(async () => sse('{"choices":[{"delta":{"reasoning_content":"denke"}}]}', '{"choices":[{"delta":{"content":"Am 12. "}}]}', '{"choices":[{"delta":{"content":"März [1]."}}]}', '[DONE]'))
+    vi.stubGlobal('fetch', fetchMock)
+    configureLocalRuntime(async () => llamacpp)
+    const route = (await activeServerRoute('Fragen an die Notizen'))!
+    const deltas: string[] = []
+    const text = await serverStream(route, [{ role: 'user', content: 'Wann?' }], { signal: new AbortController().signal, onDelta: d => deltas.push(d), telemetryModule: 'vault-rag' })
+    expect(text).toBe('Am 12. März [1].')
+    expect(deltas).toEqual(['Am 12. ', 'März [1].'])
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
+    expect(url).toBe('http://127.0.0.1:8080/v1/chat/completions')
+    expect(init.redirect).toBe('error')
+    expect(JSON.parse(String(init.body))).toMatchObject({ model: 'qwen4-35b-a3b', stream: true, chat_template_kwargs: { enable_thinking: false } })
+  })
+
+  it('schickt LM Studio den Abschalter nicht und meldet einen Serverfehler mit Namen', async () => {
+    const fetchMock = vi.fn(async () => new Response('kaputt', { status: 500 }))
+    vi.stubGlobal('fetch', fetchMock)
+    configureLocalRuntime(async () => lmstudio)
+    const route = (await activeServerRoute('Fragen an die Notizen'))!
+    await expect(serverStream(route, [{ role: 'user', content: 'x' }], { signal: new AbortController().signal, onDelta: () => undefined, telemetryModule: 'vault-rag' })).rejects.toThrow('LM Studio 500')
+    expect(JSON.parse(String((fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1].body))).not.toHaveProperty('chat_template_kwargs')
+  })
+
+  const ask = async (settings: Record<string, unknown>, onDelta: (d: string) => void = () => undefined, signal = new AbortController().signal) => {
+    configureLocalRuntime(async () => settings)
+    const route = (await activeServerRoute('Fragen an die Notizen'))!
+    return serverStream(route, [{ role: 'user', content: 'x' }], { signal, onDelta, telemetryModule: 'vault-rag' })
+  }
+
+  it('hält Denktext im Strom zurück und liefert den bereinigten Text (agy H01)', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => sse('{"choices":[{"delta":{"content":"<thi"}}]}', '{"choices":[{"delta":{"content":"nk>geheim</think>Antwort"}}]}', '{"choices":[{"delta":{"content":" [1]."}}]}', '[DONE]')))
+    const deltas: string[] = []
+    expect(await ask(lmstudio, d => deltas.push(d))).toBe('Antwort [1].')
+    expect(deltas.join('')).toBe('Antwort [1].')
+  })
+
+  it('eine Antwort nur aus Denktext ist ein Fehler, kein leerer Erfolg (agy H04)', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => sse('{"choices":[{"delta":{"reasoning_content":"denke"}}]}', '{"choices":[{"delta":{"content":"<think>nur das</think>"}}]}', '[DONE]')))
+    const deltas: string[] = []
+    await expect(ask(lmstudio, d => deltas.push(d))).rejects.toThrow('leere Antwort')
+    expect(deltas).toEqual([])
+  })
+
+  it('nicht erreichbarer Server: Meldung nennt Server und Port statt „fetch failed“ (agy H04)', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('fetch failed') }))
+    const err = await ask(polystrata).catch(e => e)
+    expect(err).toBeInstanceOf(LocalRuntimeError)
+    expect(err.message).toContain('PolyStrata')
+    expect(err.message).toContain('8080')
+    expect(err.message).not.toContain('fetch failed')
+  })
+
+  it('beendet den Strom, wenn der Aufrufer mittendrin wirft (agy H02)', async () => {
+    let cancelled = false
+    const body = new ReadableStream<Uint8Array>({
+      pull(c) { c.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"Wort "}}]}\n\n')) },
+      cancel() { cancelled = true }
+    })
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(body, { status: 200 })))
+    await expect(ask(llamacpp, () => { throw new Error('Object has been destroyed') })).rejects.toThrow('destroyed')
+    expect(cancelled).toBe(true)
+  })
+
+  it('ein Abbruch des Aufrufers bleibt ein Abbruch, keine „nicht erreichbar“-Meldung', async () => {
+    const c = new AbortController()
+    vi.stubGlobal('fetch', vi.fn(async (_u: string, init: RequestInit) => { c.abort(); init.signal?.throwIfAborted(); return sse('[DONE]') }))
+    const err = await ask(llamacpp, () => undefined, c.signal).catch(e => e)
+    expect(err).not.toBeInstanceOf(LocalRuntimeError)
+  })
+})
+
+describe('Laufzeit zwischen Entscheidung und Versand', () => {
+  it('sameServerRoute: Ollama = Ollama, sonst Server, Adresse und Modell', async () => {
+    configureLocalRuntime(async () => llamacpp)
+    const a = await activeServerRoute('Test')
+    configureLocalRuntime(async () => polystrata)
+    const b = await activeServerRoute('Test')
+    expect(sameServerRoute(null, null)).toBe(true)
+    expect(sameServerRoute(a, a)).toBe(true)
+    expect(sameServerRoute(a, null)).toBe(false)
+    expect(sameServerRoute(null, a)).toBe(false)
+    expect(sameServerRoute(a, b)).toBe(false)
+  })
+
+  it('assertRuntimeUnchanged wirft, wenn inzwischen gewechselt wurde — in beide Richtungen', async () => {
+    configureLocalRuntime(async () => llamacpp)
+    const decided = await activeServerRoute('Test')
+    await expect(assertRuntimeUnchanged(decided, 'Fragen an die Notizen')).resolves.toBeUndefined()
+    await expect(assertRuntimeUnchanged(null, 'Fragen an die Notizen')).rejects.toBeInstanceOf(LocalRuntimeError)
+    configureLocalRuntime(async () => ({ ollama: { backend: 'ollama', selectedModel: 'qwen3.8:27b-mlx' } }))
+    await expect(assertRuntimeUnchanged(decided, 'Fragen an die Notizen')).rejects.toBeInstanceOf(LocalRuntimeError)
+    await expect(assertRuntimeUnchanged(null, 'Fragen an die Notizen')).resolves.toBeUndefined()
   })
 })

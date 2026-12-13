@@ -1222,6 +1222,7 @@ export interface ElectronAPI {
   // PolyStrata: geführte Einrichtung unter Windows (main/polystrata/ipc.ts)
   llamacppProbe: () => Promise<import('./llamacppSetup').LlamaCppProbeResult | null>;
   llamacppSetup: () => Promise<import('./llamacppSetup').LlamaCppActionResult>;
+  llamacppRestart: () => Promise<import('./llamacppSetup').LlamaCppActionResult>;
   polystrataProbe: () => Promise<import('./polystrataSetup').PolystrataProbeResult | null>;
   polystrataInstall: () => Promise<import('./polystrataSetup').PolystrataActionResult>;
   polystrataStart: () => Promise<import('./polystrataSetup').PolystrataActionResult>;

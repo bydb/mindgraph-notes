@@ -5,6 +5,7 @@
 // welches von beidem gilt (`measured`). Messung: 11.12.2026, M2 Max 32 GB, llama.cpp 1.1.1,
 // siehe .claude/rules/local-servers.md.
 import { LLAMACPP_DEFAULT_PORT } from './localServer'
+import { AGENT_CONTEXT_DEFAULT, AGENT_CONTEXT_STEPS, normalizeAgentContextSetting } from './agentContext'
 
 export const LLAMACPP_HF_REPO = 'unsloth/Qwen4-35B-A3B-GGUF'
 /** Name, unter dem der Server das Modell meldet — fest, damit die App es nach dem Start wiederfindet. */
@@ -53,22 +54,48 @@ export function recommendLocalSetup(facts: LocalSetupFacts): LocalRecommendation
   return { runtime: 'ollama', model: ramGb >= 15 ? null : SMALL_OLLAMA_MODEL, reason: 'other' }
 }
 
-/** Feste Startangaben. Nichts davon kommt aus dem Renderer. */
-export function llamacppServeArgs(plan: LlamaCppPlan): string[] {
+/**
+ * Größtes Kontextfenster, mit dem die App llama.cpp startet. llama.cpp legt das Fenster beim Start
+ * fest (`-c`), nicht je Anfrage — der Regler „Kontextfenster lokaler Läufe“ wirkt hier über einen
+ * Neustart des Servers.
+ *
+ * Gemessen 13.12.2026, M2 Max 32 GB, UD-IQ4_XS: 65 536 läuft (60 927 Token in 109 s gelesen, 557
+ * Token/s, Schreiben 51 statt 57 Token/s, rund 1 GB mehr Speicher). Mit 131 072 startet der Server
+ * und meldet sich als bereit, aber JEDE Anfrage scheitert mit „Insufficient Memory“ der
+ * Grafikeinheit. 98 304 ist nicht gemessen. Deshalb endet der Regler hier bei 65 536 — auch für
+ * die größere Fassung ab 48 GB, die nicht gemessen ist. Vor dem Anheben messen (volles Fenster,
+ * nicht nur der Start).
+ */
+export const LLAMACPP_CONTEXT_MAX = 65_536
+
+/** Stufen des Reglers, die für llama.cpp wählbar sind. */
+export function llamacppContextSteps(): number[] {
+  return AGENT_CONTEXT_STEPS.filter(s => s <= LLAMACPP_CONTEXT_MAX)
+}
+
+/** Gespeicherte Einstellung → Fenster für den Serverstart: eine feste Stufe, nie über dem Maximum. */
+export function llamacppContextFor(setting: unknown): number {
+  const wanted = normalizeAgentContextSetting(setting)
+  const steps = llamacppContextSteps().filter(s => s <= wanted)
+  return steps.length ? steps[steps.length - 1] : AGENT_CONTEXT_DEFAULT
+}
+
+/** Feste Startangaben. Nichts davon kommt aus dem Renderer; `contextTokens` läuft durch `llamacppContextFor`. */
+export function llamacppServeArgs(plan: LlamaCppPlan, contextTokens: unknown = AGENT_CONTEXT_DEFAULT): string[] {
   return [
     '-hf', `${LLAMACPP_HF_REPO}:${plan.variant}`,
     '--alias', LLAMACPP_MODEL_ALIAS,
     // Die große Nachschlagetabelle bleibt auf der SSD — sonst passt das Modell nicht in den Speicher.
     '--load-mode', 'mmap', '--lazy-mode', 'on', '-ot', 'per_layer_token_embd=CPU',
-    '-c', '32768', '--parallel', '1',
+    '-c', String(llamacppContextFor(contextTokens)), '--parallel', '1',
     '--host', '127.0.0.1', '--port', String(LLAMACPP_DEFAULT_PORT),
     // Eingebauter Beschleuniger: +23 % Schreibtempo bei gleichen Ergebnissen (gemessen 11.12.2026).
     '--spec-type', 'draft-mtp', '--spec-draft-n-max', '2'
   ]
 }
 
-export function llamacppCommandLine(plan: LlamaCppPlan): string {
-  return `llama-server ${llamacppServeArgs(plan).join(' ')}`
+export function llamacppCommandLine(plan: LlamaCppPlan, contextTokens: unknown = AGENT_CONTEXT_DEFAULT): string {
+  return `llama-server ${llamacppServeArgs(plan, contextTokens).join(' ')}`
 }
 
 /**
@@ -109,8 +136,8 @@ export function shellQuote(arg: string): string {
  * Start das Modell und bleibt als Server offen. Fenster schließen = Server aus.
  * Die Angaben sind fest; es wird kein Text von außen eingesetzt.
  */
-export function llamacppStartScript(plan: LlamaCppPlan): string {
-  const args = llamacppServeArgs(plan).map(shellQuote).join(' ')
+export function llamacppStartScript(plan: LlamaCppPlan, contextTokens: unknown = AGENT_CONTEXT_DEFAULT): string {
+  const args = llamacppServeArgs(plan, contextTokens).map(shellQuote).join(' ')
   const places = LLAMACPP_BINARY_PLACES.map(shellQuote).join(' ')
   return `#!/bin/bash
 export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
@@ -188,7 +215,33 @@ export interface LlamaCppProbeResult {
    */
   server: { reachable: boolean; models: string[]; loading?: boolean; foreign?: boolean }
   command: string | null
+  /** Fenster, mit dem der laufende Server gestartet wurde (aus `/props`); null = läuft nicht oder nennt keines. */
+  contextRunning?: number | null
+  /** Fenster laut gespeicherter Einstellung, auf die für llama.cpp wählbaren Stufen gebracht. */
+  contextWanted?: number
 }
+
+/**
+ * Ist das unser Server? Nur dann darf die App ihn für einen Neustart beenden. `args` = Befehlszeile
+ * des Prozesses, der auf dem Port lauscht. Verlangt das Programm `llama-server` und unseren festen
+ * Modellnamen — ein fremder llama-server oder ein anderes Programm auf dem Port bleibt unangetastet.
+ */
+export function isOwnLlamaCppProcess(args: string): boolean {
+  const line = args.trim()
+  // Programm = alles vor dem ersten Schalter. Der Pfad darf Leerzeichen enthalten: das von der App
+  // geladene Programm liegt unter „Application Support/MindGraph Notes/llamacpp/…“.
+  const firstFlag = line.search(/\s-/)
+  const program = firstFlag < 0 ? line : line.slice(0, firstFlag)
+  if (!/(^|\/)llama-server$/.test(program)) return false
+  return new RegExp(`\\s--alias\\s+${LLAMACPP_MODEL_ALIAS}(\\s|$)`).test(line)
+}
+
+/** Ist `args` die Befehlszeile unseres Startskripts (Terminal-Fenster)? Es startet den Server sonst neu. */
+export function isOwnLlamaCppScript(args: string): boolean {
+  return /(^|\s)(\/bin\/)?(ba)?sh\s/.test(args) && args.includes(`/llamacpp/${LLAMACPP_SCRIPT_NAME}`)
+}
+
+export const LLAMACPP_SCRIPT_NAME = 'MindGraph-llama-cpp-starten.command'
 
 /**
  * Was ein Klick auf „Einrichten“ bzw. das Mitstarten tun darf:

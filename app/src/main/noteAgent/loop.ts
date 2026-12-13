@@ -88,6 +88,9 @@ export interface NoteAgentLoopParams {
   compaction?: boolean
   // Protokollzeile zum eingestellten Kontextfenster (shared/agentContext.ts), vom Aufrufer gebaut.
   contextNote?: string
+  // Lokaler Server (llama.cpp): bis zu welchem Fenster das vom Server gemeldete zählt — die
+  // Einstellung des Nutzers, vom Aufrufer aus ui-settings.json gelesen und begrenzt. Ohne Angabe 32 768.
+  serverContextAllowance?: number
   // Folgelauf („Antworten und weitermachen“): Verlauf des Vorgängers (ohne dessen
   // Systemprompt, der wird für diesen Lauf frisch gebaut) plus die Antwort des Nutzers.
   // `priorTokens`: Budgetstand des Vorgängers zum übernommenen Verlauf (siehe AgentRun.transcriptTokens).
@@ -529,7 +532,7 @@ export async function runNoteAgentLoop(params: NoteAgentLoopParams): Promise<Not
     ? await fetchLocalServerContext(chatOptions.lmstudioUrl, run.abort.signal)
     : null
   if (run.abort.signal.aborted) throw new Error('Abgebrochen')
-  let contextWindow = resolveContextWindow(chatOptions.backend, chatOptions.numCtx, catalogTokens, serverTokens)
+  let contextWindow = resolveContextWindow(chatOptions.backend, chatOptions.numCtx, catalogTokens, serverTokens, params.serverContextAllowance)
   // Katalog nicht rechtzeitig: der Abruf läuft weiter. Kommt der Wert während des Laufs, wird
   // das Fenster zu Beginn der nächsten Runde vergrößert (applyLateCatalog), statt den ganzen
   // Lauf bei der Annahme zu bleiben (real, 18.11.2026, LLMBase am Morgen).
@@ -548,7 +551,9 @@ export async function runNoteAgentLoop(params: NoteAgentLoopParams): Promise<Not
   // („wenige bestimmte Dateien“, „nicht jede einzeln“). Im GUI-Test (24.11.2026, 262 144 Token,
   // 17 Dateien) las das Modell deshalb nur sechs und schrieb sofort. Mit Platz gilt das Gegenteil.
   // Vor der Budgetrechnung, damit der Zusatz mitgezählt wird.
-  const readWholeFolder = hasFolder && !run.web && chatOptions.backend === 'ollama' && contextWindow.source === 'num_ctx' && contextWindow.tokens > runDefaultNumCtx
+  // Gilt ebenso für einen lokalen Server, dessen Fenster der Nutzer angehoben hat (llama.cpp, 13.12.2026).
+  const raisedByUser = (chatOptions.backend === 'ollama' && contextWindow.source === 'num_ctx') || (chatOptions.backend === 'lmstudio' && contextWindow.source === 'server')
+  const readWholeFolder = hasFolder && !run.web && raisedByUser && contextWindow.tokens > runDefaultNumCtx
   if (readWholeFolder) {
     systemMessage.content += `
 
@@ -591,7 +596,7 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
   } else if (contextWindow.source === 'server' && serverTokens) {
     const reported = serverTokens.toLocaleString('de-DE')
     onStep(nextSeq(run), 'kontext', serverTokens > contextWindow.tokens
-      ? `Der Server meldet ${reported} Token Kontext — gerechnet wird vorsichtig mit ${contextWindow.tokens.toLocaleString('de-DE')} Token`
+      ? `Der Server läuft mit ${reported} Token Kontext, eingestellt sind ${contextWindow.tokens.toLocaleString('de-DE')} (Einstellungen → KI → Kontextfenster) — gerechnet wird mit ${contextWindow.tokens.toLocaleString('de-DE')} Token`
       : `Kontextgröße laut Server — gerechnet mit ${reported} Token`)
   } else if (contextWindow.source === 'assumed') {
     onStep(nextSeq(run), 'kontext', `Kontextgröße dieses Modellwegs unbekannt — vorsichtig mit ${contextWindow.tokens.toLocaleString('de-DE')} Token gerechnet${cloudCapNote()}`)

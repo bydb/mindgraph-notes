@@ -643,6 +643,70 @@ export function stripStrayThink(text: string): string {
   return out.replace(/<\/?think>/gi, '').trim()
 }
 
+/**
+ * Dasselbe für einen Textstrom: hält `<think>…</think>` schon beim Einlaufen zurück, damit Denktext
+ * weder in der Anzeige noch in einem gestoppten Bruchstück landet (agy H01, 13.12.2026). Ein
+ * Marken-Anfang am Ende eines Stücks („<thi“) wird zurückgehalten, bis klar ist, was folgt.
+ * Verirrte einzelne Marken fallen weg; den Fall „Entwurf vor einem nackten `</think>`“ kann ein
+ * Strom nicht zurücknehmen — dafür bleibt `stripStrayThink` am fertigen Text.
+ * `push` liefert, was gezeigt werden darf; `end` den zurückgehaltenen Rest.
+ */
+export function createThinkStreamFilter(): { push(delta: string): string; end(): string } {
+  const OPEN = '<think>'
+  const CLOSE = '</think>'
+  let pending = ''
+  let inThink = false
+  /** Länge des längsten Endes von `text`, das ein echter Anfang von `tag` ist. */
+  const partial = (text: string, tag: string): number => {
+    const lower = text.toLowerCase()
+    for (let n = Math.min(tag.length - 1, lower.length); n > 0; n--) {
+      if (tag.startsWith(lower.slice(lower.length - n))) return n
+    }
+    return 0
+  }
+  return {
+    push(delta: string): string {
+      pending += delta
+      let out = ''
+      for (;;) {
+        const lower = pending.toLowerCase()
+        if (inThink) {
+          const close = lower.indexOf(CLOSE)
+          if (close < 0) {
+            pending = pending.slice(pending.length - partial(pending, CLOSE))
+            return out
+          }
+          pending = pending.slice(close + CLOSE.length)
+          inThink = false
+          continue
+        }
+        const open = lower.indexOf(OPEN)
+        const stray = lower.indexOf(CLOSE)
+        if (stray >= 0 && (open < 0 || stray < open)) {
+          out += pending.slice(0, stray)
+          pending = pending.slice(stray + CLOSE.length)
+          continue
+        }
+        if (open >= 0) {
+          out += pending.slice(0, open)
+          pending = pending.slice(open + OPEN.length)
+          inThink = true
+          continue
+        }
+        const keep = Math.max(partial(pending, OPEN), partial(pending, CLOSE))
+        out += pending.slice(0, pending.length - keep)
+        pending = pending.slice(pending.length - keep)
+        return out
+      }
+    },
+    end(): string {
+      const rest = inThink ? '' : pending
+      pending = ''
+      return rest
+    }
+  }
+}
+
 // ── Treffer → Kandidaten ─────────────────────────────────────────────────────
 
 /** Normalisiert, dedupliziert und begrenzt die Treffer; Reihenfolge des Anbieters bleibt. */
