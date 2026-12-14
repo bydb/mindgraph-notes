@@ -2,6 +2,19 @@
 
 Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert.
 
+## [1.4.32] - 2026-12-14
+
+**Unter Windows richtet die App jetzt mit einem Klick das Modell Qwen4-35B-A3B über PolyStrata ein – auf Rechnern mit einer NVIDIA-Karte ab 16 GB Grafikspeicher und 32 GB Arbeitsspeicher.** Auf einer Karte mit 24 GB liegt das Modell ganz im Grafikspeicher. Rechner mit weniger Arbeitsspeicher oder kleinerer Karte bekommen wie bisher Inkling 2 Mini; die Prüfliste sagt, warum.
+
+### Hintergrund
+
+- **Auslöser:** Qwen 4 ließ sich bisher nur auf dem Mac mit einem Klick einrichten. Unter Windows bot die Einrichtung über PolyStrata nur Inkling 2 Mini an.
+- **Welches Modell:** Die App prüft Grafikkarte, Treiber, Arbeitsspeicher und Plattenplatz und wählt danach. Qwen 4 kommt in der Fassung UD-IQ4_XS: einmalig etwa 32 GB Download, rund 40 GB freier Platz.
+- **Karten mit 16 GB:** Dort liegen etwa zwei Drittel des Modells auf der Karte, den Rest rechnet der Prozessor aus dem Arbeitsspeicher. Das läuft, ist aber langsamer als auf einer Karte mit 24 GB.
+- **Neuer PolyStrata-Stand:** Die App lädt jetzt PolyStrata v0.2.20-poly.14; ältere Stände kennen Qwen 4 nicht. Liegt schon ein älteres PolyStrata auf dem Rechner, lädt „Laden und einrichten“ das Programm neu. Bereits geladene Modelldateien bleiben erhalten. Läuft dabei noch ein PolyStrata-Fenster, bittet die App, es zuerst zu schließen.
+- **Voraussetzung:** NVIDIA-Treiber 580 oder neuer; die App prüft das und verlinkt die Treiberseite.
+- **Grenzen:** Die Auswahl stützt sich auf die Angaben von PolyStrata und auf Messungen anderer Nutzer mit ähnlichen Karten, nicht auf eigene Messungen unter Windows. Für Rechner mit 16 GB Arbeitsspeicher gäbe es nur eine stark verkleinerte Fassung von Qwen 4; sie wird nicht angeboten, weil ihre Qualität nicht geprüft ist.
+
 ## [1.4.31] - 2026-12-13
 
 **Fragen an die eigenen Notizen und an ein Projekt beantwortet jetzt auch ein lokaler Modellserver – und bei llama.cpp lässt sich das Kontextfenster auf bis zu 65 536 Token anheben.** Wer llama.cpp, PolyStrata oder LM Studio als Laufzeit gewählt hat, braucht für diese Fragen kein zusätzliches Chat-Modell in Ollama mehr. Mit dem größeren Fenster liest der Agent in einem Auftrag etwa doppelt so viel Text am Stück. Wer Ollama als Laufzeit gewählt hat, merkt keinen Unterschied.
