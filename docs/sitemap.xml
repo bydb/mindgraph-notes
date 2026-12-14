@@ -10,6 +10,12 @@
     <xhtml:link rel="alternate" hreflang="en" href="https://mindgraph-notes.de/"/>
   </url>
   <url>
+    <loc>https://mindgraph-notes.de/microsoft-365.html</loc>
+    <lastmod>2026-12-14</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.6</priority>
+  </url>
+  <url>
     <loc>https://mindgraph-notes.de/blog/</loc>
     <lastmod>2026-10-06</lastmod>
     <changefreq>weekly</changefreq>
