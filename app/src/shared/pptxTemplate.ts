@@ -1659,7 +1659,40 @@ function notesSlideXml(text: string, lang: string, ph: { img: string; body: stri
   )
 }
 
-export async function buildPptxFromTemplate(templateBytes: Uint8Array, input: PptxBuildInput): Promise<PptxBuildResult> {
+/**
+ * Leere Grafikfelder gelten als nicht angegeben. Modelle, die das Schema ausfüllen statt
+ * auszuwählen, schicken auf jeder Folie `chart: {bars: []}` mit — die ganze Präsentation
+ * wurde deshalb dreimal hintereinander abgelehnt (lokaler Lauf, 14.12.2026). Leer heißt:
+ * kein einziger Balken, Abschnitt bzw. keine Station. Ein Diagramm mit EINEM Balken bleibt
+ * ein Fehler — das war ein Versuch, kein Platzhalter.
+ */
+const GRAPHIC_LISTS = [['chart', 'bars'], ['timeline', 'blocks'], ['flow', 'steps']] as const
+type GraphicKey = (typeof GRAPHIC_LISTS)[number][0]
+function dropEmptyGraphics(slides: PptxSlideInput[]): { slides: PptxSlideInput[]; dropped: Map<number, GraphicKey[]> } {
+  const dropped = new Map<number, GraphicKey[]>()
+  if (!Array.isArray(slides)) return { slides, dropped }
+  const out = slides.map((s, i) => {
+    if (!s || typeof s !== 'object') return s
+    let copy: PptxSlideInput | undefined
+    for (const [key, list] of GRAPHIC_LISTS) {
+      const g = s[key] as unknown
+      if (g === undefined || g === null) continue
+      const entries = typeof g === 'object' ? (g as Record<string, unknown>)[list] : undefined
+      const empty = typeof g === 'object' ? entries === undefined || entries === null || (Array.isArray(entries) && entries.length === 0) : g === '' || g === false
+      if (!empty) continue
+      copy ??= { ...s }
+      delete copy[key]
+      dropped.set(i, [...(dropped.get(i) ?? []), key])
+    }
+    return copy ?? s
+  })
+  return { slides: out, dropped }
+}
+const GRAPHIC_LABEL: Record<GraphicKey, string> = { chart: 'ein Balkendiagramm (chart mit bars)', timeline: 'eine Zeitleiste (timeline mit blocks)', flow: 'einen Ablauf (flow mit steps)' }
+
+export async function buildPptxFromTemplate(templateBytes: Uint8Array, rawInput: PptxBuildInput): Promise<PptxBuildResult> {
+  const cleaned = dropEmptyGraphics(rawInput?.slides)
+  const input: PptxBuildInput = cleaned.dropped.size ? { ...rawInput, slides: cleaned.slides } : rawInput
   const issues = validateInput(input)
   if (issues.length) throw new PptxInputError(issues)
   const lang = /^[a-z]{2}(-[A-Z]{2})?$/.test(input.lang ?? '') ? input.lang! : 'de-DE'
@@ -1672,7 +1705,13 @@ export async function buildPptxFromTemplate(templateBytes: Uint8Array, input: Pp
   input.slides.forEach((s, i) => {
     const l = resolveLayout(model, s, i)
     if (typeof l === 'string') issues.push(l)
-    else plans.push({ layout: l, input: s })
+    else {
+      // Ein beim Namen gewähltes Grafik-Layout mit leerem Feld bliebe sichtbar leer — das bleibt ein Fehler.
+      for (const key of cleaned.dropped.get(i) ?? []) {
+        if (l.areas?.[key]) issues.push(`Folie ${i + 1}: Layout "${l.name}" zeigt ${GRAPHIC_LABEL[key]} — das Feld ist leer; füllen oder ein anderes Layout wählen`)
+      }
+      plans.push({ layout: l, input: s })
+    }
   })
   // Webrecherche: eigene Quellenfolien des Modells raus, die App hängt die echte an.
   let droppedSourceSlides = 0

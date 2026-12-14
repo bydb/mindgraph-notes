@@ -34,6 +34,15 @@ describe('Hausstil-Vorlage: Layouts des Skills', () => {
     expect(res.slideCount).toBe(1)
   })
 
+  it('leere Grafikfelder gelten als nicht angegeben — außer das gewählte Layout zeigt genau diese Grafik', async () => {
+    const empty = { chart: { bars: [] }, timeline: {}, flow: { steps: [] } } as never as object
+    const res = await buildPptxFromTemplate(TEMPLATE, { slides: [{ layout: 'Titel und Inhalt', title: 'T', body: 'Text', ...empty }, { title: 'T', items: [col(undefined, 'a'), col(undefined, 'b'), col(undefined, 'c')], ...empty }] })
+    expect(res.slideCount).toBe(2)
+    await expect(buildPptxFromTemplate(TEMPLATE, { slides: [{ layout: 'Balkendiagramm', title: 'T', chart: { bars: [] } as never }] })).rejects.toThrow(/zeigt ein Balkendiagramm.*leer/)
+    // Ein Balken ist ein Versuch, kein leeres Feld: weiter abgelehnt.
+    await expect(buildPptxFromTemplate(TEMPLATE, { slides: [{ layout: 'Titel und Inhalt', title: 'T', body: 'Text', chart: { bars: [{ label: 'A', value: 1 }] } }] })).rejects.toThrow(/2 bis 8/)
+  })
+
   it('alle neuen Formen lassen sich füllen', async () => {
     const two = [col('A', 'a'), col('B', 'b')]
     const three = [...two, col('C', 'c')]
