@@ -1,0 +1,465 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Microsoft 365 freigeben – Angaben für Administratoren · MindGraph Notes</title>
+  <meta name="description" content="Anwendungs-ID, delegierte Berechtigungen, Link zur Administratorzustimmung und Datenwege: was die IT braucht, um MindGraph Notes für Microsoft-365-Postfächer freizugeben.">
+  <link rel="icon" type="image/svg+xml" href="mindgraph-logo.svg">
+  <link rel="icon" href="favicon.ico" sizes="48x48">
+  <link rel="canonical" href="https://mindgraph-notes.de/microsoft-365.html">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://mindgraph-notes.de/microsoft-365.html">
+  <meta property="og:title" content="Microsoft 365 freigeben – Angaben für Administratoren">
+  <meta property="og:description" content="Anwendungs-ID, delegierte Berechtigungen, Link zur Administratorzustimmung und Datenwege von MindGraph Notes.">
+  <style>
+    *, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
+    :root {
+      --bg: #f7f4ee;
+      --bg-soft: #fbf9f5;
+      --card: #ffffff;
+      --text: #1c1a17;
+      --text-mid: #5c574e;
+      --text-muted: #6a6358;
+      --accent: #10696b;
+      --accent-deep: #0b5254;
+      --accent-soft: #e4efef;
+      --copper-deep: #8a531f;
+      --copper-soft: #f8ebdc;
+      --border: #e4dfd6;
+      --font: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      --font-display: Georgia, 'Times New Roman', serif;
+      --font-mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+    }
+    html { scroll-behavior: smooth; scroll-padding-top: 76px; }
+    body { font-family: var(--font); background: var(--bg); color: var(--text); line-height: 1.6; -webkit-font-smoothing: antialiased; overflow-x: clip; }
+    a { color: var(--accent); }
+    a:focus-visible, button:focus-visible, input:focus-visible { outline: 2px solid var(--accent-deep); outline-offset: 3px; border-radius: 4px; }
+    .wrap { max-width: 880px; margin: 0 auto; padding: 0 24px; }
+
+    nav {
+      position: fixed; inset: 0 0 auto 0; z-index: 100;
+      display: flex; justify-content: space-between; align-items: center;
+      padding: .85rem 1.5rem;
+      background: rgba(247,244,238,.9); backdrop-filter: blur(14px);
+      border-bottom: 1px solid rgba(28,26,23,.08);
+    }
+    .logo { display: flex; align-items: center; gap: .6rem; font-weight: 600; color: var(--text); text-decoration: none; }
+    .logo img { width: 28px; height: 28px; border-radius: 7px; }
+    .nav-right { display: flex; gap: 1.4rem; align-items: center; }
+    .nav-right a { color: var(--text-mid); text-decoration: none; font-size: .88rem; }
+    .nav-right a:hover { color: var(--accent); }
+    .lang-switch { display: flex; background: #fff; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+    .lang-switch button { border: 0; background: none; padding: .3rem .6rem; font-size: .75rem; cursor: pointer; color: var(--text-muted); font-family: var(--font); }
+    .lang-switch button.active { background: var(--accent); color: #fff; }
+
+    .label {
+      display: inline-flex; align-items: center; gap: .5rem;
+      font-size: .78rem; font-weight: 600; letter-spacing: .08em; text-transform: uppercase;
+      color: var(--accent); margin-bottom: 1rem;
+    }
+    .label::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 4px rgba(16,105,107,.12); }
+    h1, h2 { font-family: var(--font-display); font-weight: 400; letter-spacing: -.02em; }
+    h1 { font-size: clamp(2.2rem, 5.4vw, 3.6rem); line-height: 1.06; margin-bottom: 1.2rem; }
+    h1 em { color: var(--accent); }
+    h2 { font-size: clamp(1.5rem, 3.2vw, 2rem); line-height: 1.15; margin-bottom: .8rem; }
+    h3 { font-size: 1.02rem; line-height: 1.35; margin-bottom: .35rem; }
+    .lead { font-size: clamp(1.02rem, 1.6vw, 1.14rem); color: var(--text-mid); max-width: 700px; }
+    header.hero { padding: 8rem 0 2.5rem; }
+    .stand { margin-top: 1.2rem; font-size: .86rem; color: var(--text-muted); }
+    section { padding: 2.6rem 0; border-top: 1px solid var(--border); }
+    section > .wrap > p { color: var(--text-mid); margin-bottom: 1rem; max-width: 720px; }
+    code { font-family: var(--font-mono); font-size: .88em; background: var(--accent-soft); color: var(--accent-deep); padding: .1em .35em; border-radius: 5px; overflow-wrap: anywhere; }
+
+    /* Steckbrief */
+    .sheet { background: #fff; border: 1px solid var(--border); border-radius: 14px; overflow: hidden; margin-top: 1.2rem; }
+    .sheet div { display: grid; grid-template-columns: 220px 1fr; gap: 1rem; padding: .8rem 1.2rem; border-bottom: 1px solid var(--border); align-items: baseline; }
+    .sheet div:last-child { border-bottom: 0; }
+    .sheet dt { font-size: .78rem; text-transform: uppercase; letter-spacing: .06em; color: var(--text-muted); font-weight: 600; }
+    .sheet dd { font-size: .95rem; }
+    .copy {
+      margin-left: .5rem; border: 1px solid var(--border); background: var(--bg-soft); color: var(--text-mid);
+      font: inherit; font-size: .78rem; padding: .2rem .6rem; border-radius: 7px; cursor: pointer; white-space: nowrap;
+    }
+    .copy:hover { border-color: #cfc8bc; color: var(--accent-deep); }
+
+    /* Tabelle */
+    .table-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; border-radius: 12px; margin-top: 1.2rem; }
+    table { width: 100%; border-collapse: collapse; font-size: .9rem; background: #fff; border-radius: 12px; overflow: hidden; border: 1px solid var(--border); }
+    th, td { text-align: left; padding: .7rem .85rem; vertical-align: top; border-bottom: 1px solid var(--border); }
+    th { font-size: .75rem; text-transform: uppercase; letter-spacing: .06em; color: var(--text-muted); background: var(--bg-soft); }
+    tr:last-child td { border-bottom: 0; }
+    td:first-child { white-space: nowrap; }
+
+    /* Schritte */
+    .steps { list-style: none; counter-reset: s; margin-top: 1.2rem; display: grid; gap: .9rem; }
+    .steps > li { counter-increment: s; background: #fff; border: 1px solid var(--border); border-radius: 14px; padding: 1.1rem 1.3rem 1.1rem 3.6rem; position: relative; }
+    .steps > li::before {
+      content: counter(s); position: absolute; left: 1.2rem; top: 1.05rem;
+      width: 1.7rem; height: 1.7rem; border-radius: 50%; background: var(--accent); color: #fff;
+      font-size: .85rem; font-weight: 600; display: grid; place-items: center;
+    }
+    .steps p { color: var(--text-mid); font-size: .94rem; }
+    .builder { display: flex; flex-wrap: wrap; gap: .6rem; margin: .8rem 0 .6rem; }
+    .builder input {
+      flex: 1 1 240px; font: inherit; font-size: .92rem; padding: .55rem .8rem;
+      border: 1px solid #cfc8bc; border-radius: 9px; background: #fff; color: var(--text);
+    }
+    .linkbox { font-family: var(--font-mono); font-size: .82rem; background: var(--bg-soft); border: 1px dashed #cfc8bc; border-radius: 9px; padding: .7rem .85rem; overflow-wrap: anywhere; color: var(--accent-deep); }
+    .linkrow { display: flex; gap: .6rem; margin-top: .6rem; flex-wrap: wrap; }
+    .btn { display: inline-flex; align-items: center; padding: .55rem 1.1rem; border-radius: 10px; font-weight: 600; font-size: .9rem; text-decoration: none; border: 1px solid var(--border); background: #fff; color: var(--text); cursor: pointer; font-family: var(--font); }
+    .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .btn[aria-disabled="true"] { opacity: .5; pointer-events: none; }
+
+    /* Karten */
+    .facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 1rem; margin-top: 1.2rem; }
+    .fact { background: #fff; border: 1px solid var(--border); border-radius: 14px; padding: 1.1rem 1.3rem; }
+    .fact p { font-size: .9rem; color: var(--text-mid); }
+    .note { margin-top: 1.4rem; padding: 1.1rem 1.4rem; border-radius: 14px; background: var(--copper-soft); border: 1px solid #ecd6bd; color: #4d3413; font-size: .94rem; }
+    .note b { color: var(--copper-deep); }
+
+    /* Grafik */
+    .figure { margin-top: 1.4rem; overflow-x: auto; }
+    .figure svg { width: 100%; min-width: 620px; height: auto; display: block; }
+    svg text { font-family: var(--font); fill: var(--text); }
+    .g-box { fill: #fff; stroke: var(--border); stroke-width: 1.5; }
+    .g-box-accent { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 1.5; }
+    .g-h { font-size: 16px; font-weight: 600; }
+    .g-s { font-size: 13px; fill: var(--text-mid); }
+    .g-m { font-family: var(--font-mono); font-size: 12px; fill: var(--accent-deep); }
+    .g-line { stroke: var(--accent); stroke-width: 1.6; fill: none; }
+    .g-none { stroke: #b9b1a4; stroke-width: 1.4; stroke-dasharray: 5 5; fill: none; }
+
+    footer { padding: 3rem 0 3.5rem; text-align: center; font-size: .86rem; color: var(--text-muted); border-top: 1px solid var(--border); }
+    footer a { color: var(--text-mid); }
+
+    @media (max-width: 680px) {
+      .nav-right a.opt { display: none; }
+      .sheet div { grid-template-columns: 1fr; gap: .15rem; }
+      table { min-width: 560px; }
+      .steps > li { padding-left: 3.2rem; }
+    }
+    @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+  </style>
+</head>
+<body>
+
+  <nav>
+    <a class="logo" href="./"><img src="mindgraph-logo.svg" alt="">MindGraph Notes</a>
+    <div class="nav-right">
+      <a href="./#it" class="opt" data-i18n="nav.it">Für die IT</a>
+      <a href="./#datenschutz" class="opt" data-i18n="nav.privacy">Datenschutz</a>
+      <a href="./#download" data-i18n="nav.download">Download</a>
+      <div class="lang-switch">
+        <button onclick="setLanguage('de')" id="lang-de" class="active">DE</button>
+        <button onclick="setLanguage('en')" id="lang-en">EN</button>
+      </div>
+    </div>
+  </nav>
+
+  <main>
+  <header class="hero">
+    <div class="wrap">
+      <div class="label" data-i18n="hero.label">Für Administratoren</div>
+      <h1 data-i18n="hero.h">Microsoft 365 <em>freigeben.</em></h1>
+      <p class="lead" data-i18n="hero.lead">Meldet ein Nutzer sein Postfach in MindGraph Notes an, verlangt Microsoft in den meisten Organisationen zuerst die Zustimmung eines Administrators. Diese Seite nennt alles, was Sie für die Prüfung brauchen: Anwendungs-ID, Berechtigungen, den Weg zur Freigabe und die Datenwege.</p>
+      <p class="stand" data-i18n="hero.stand">Stand: 14. Dezember 2026 · gilt ab Version 1.3.2</p>
+    </div>
+  </header>
+
+  <section id="steckbrief">
+    <div class="wrap">
+      <h2 data-i18n="s1.h">Die Anwendung auf einen Blick</h2>
+      <dl class="sheet">
+        <div><dt data-i18n="s1.name">Name</dt><dd>MindGraph Notes</dd></div>
+        <div><dt data-i18n="s1.id">Anwendungs-ID (Client-ID)</dt><dd><code id="client-id">d947240f-13dd-4d80-b361-fc0183daf530</code><button class="copy" type="button" data-copy="client-id" data-i18n="copy">Kopieren</button></dd></div>
+        <div><dt data-i18n="s1.kind">Art</dt><dd data-i18n="s1.kindv">Öffentlicher Client (Desktop-Anwendung), kein Client-Geheimnis, Anmeldung mit PKCE</dd></div>
+        <div><dt data-i18n="s1.redir">Umleitungsadresse</dt><dd><code>http://localhost</code> <span data-i18n="s1.redirv">– nur auf dem Rechner des Nutzers</span></dd></div>
+        <div><dt data-i18n="s1.perm">Berechtigungsart</dt><dd data-i18n="s1.permv">Ausschließlich delegiert. Keine Anwendungsberechtigungen, kein Zugriff ohne angemeldeten Nutzer.</dd></div>
+        <div><dt data-i18n="s1.acc">Kontoarten</dt><dd data-i18n="s1.accv">Geschäfts-, Schul- und Unikonten der weltweiten Microsoft-Cloud. Nationale Clouds werden nicht unterstützt.</dd></div>
+        <div><dt data-i18n="s1.pub">Herausgeber</dt><dd data-i18n="s1.pubv">Im Anmeldedialog als „nicht überprüft“ ausgewiesen – die Herausgeberprüfung bei Microsoft steht noch aus.</dd></div>
+        <div><dt data-i18n="s1.src">Quelltext</dt><dd><a href="https://github.com/bydb/mindgraph-notes" target="_blank" rel="noopener noreferrer">github.com/bydb/mindgraph-notes</a> (AGPL-3.0)</dd></div>
+      </dl>
+    </div>
+  </section>
+
+  <section id="berechtigungen">
+    <div class="wrap">
+      <h2 data-i18n="s2.h">Berechtigungen</h2>
+      <p data-i18n="s2.p">Die Anwendung fordert drei delegierte Berechtigungen an. Sie wirken nur für das Postfach des Nutzers, der sich anmeldet.</p>
+      <div class="table-scroll"><table>
+        <thead><tr><th data-i18n="s2.c1">Berechtigung</th><th data-i18n="s2.c2">Ressource</th><th data-i18n="s2.c3">Wozu</th></tr></thead>
+        <tbody>
+          <tr><td><code>User.Read</code></td><td>Microsoft Graph</td><td data-i18n="s2.r1">Name und Adresse des angemeldeten Kontos lesen</td></tr>
+          <tr><td><code>Mail.Send</code></td><td>Microsoft Graph</td><td data-i18n="s2.r2">Mails im Namen des angemeldeten Nutzers senden</td></tr>
+          <tr><td><code>IMAP.AccessAsUser.All</code></td><td>Office 365 Exchange Online</td><td data-i18n="s2.r3">Postfach des angemeldeten Nutzers per IMAP abrufen</td></tr>
+          <tr><td><code>openid</code>, <code>profile</code>, <code>offline_access</code></td><td data-i18n="s2.std">Standard</td><td data-i18n="s2.r4">Anmeldung und Verlängerung der Sitzung ohne erneutes Einloggen</td></tr>
+        </tbody>
+      </table></div>
+      <p style="margin-top:1.2rem" data-i18n="s2.not">Nicht angefordert werden: fremde Postfächer, Kalender, Kontakte, Dateien in OneDrive oder SharePoint, Teams und das Verzeichnis.</p>
+    </div>
+  </section>
+
+  <section id="freigabe">
+    <div class="wrap">
+      <h2 data-i18n="s3.h">So geben Sie die Anwendung frei</h2>
+      <ol class="steps">
+        <li>
+          <h3 data-i18n="s3.1h">Zustimmung erteilen</h3>
+          <p data-i18n="s3.1">Tragen Sie Ihre Mandanten-ID oder Ihre Domain ein und öffnen Sie den Link mit einem Administratorkonto. Microsoft zeigt die oben genannten Berechtigungen zur Bestätigung an.</p>
+          <div class="builder">
+            <input id="tenant" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="ihre-organisation.de" aria-label="Mandanten-ID oder Domain" data-i18n-ph="s3.ph" data-i18n-aria="s3.aria">
+          </div>
+          <div class="linkbox" id="consent-link">https://login.microsoftonline.com/&lt;MANDANT&gt;/adminconsent?client_id=d947240f-13dd-4d80-b361-fc0183daf530</div>
+          <div class="linkrow">
+            <a class="btn btn-primary" id="consent-open" href="#" target="_blank" rel="noopener noreferrer" aria-disabled="true" data-i18n="s3.open">Link öffnen</a>
+            <button class="btn" type="button" data-copy="consent-link" data-i18n="s3.copy">Link kopieren</button>
+          </div>
+          <p style="margin-top:.8rem" data-i18n="s3.1b">Nach der Bestätigung leitet Microsoft auf <code>http://localhost</code> weiter. Der Browser zeigt dort eine Fehlerseite, weil auf Ihrem Rechner nichts antwortet. Die Zustimmung ist trotzdem erteilt; in der Adresszeile steht <code>admin_consent=True</code>.</p>
+        </li>
+        <li>
+          <h3 data-i18n="s3.2h">Oder über eine Zustimmungsanfrage</h3>
+          <p data-i18n="s3.2">Ist in Ihrem Mandanten der Workflow für Administratoreinwilligungen eingeschaltet, kann der Nutzer die Genehmigung im Anmeldedialog selbst anfordern. Sie finden die Anfrage im Entra-Portal unter Unternehmensanwendungen → „Administratoreinwilligungsanforderungen“ und genehmigen sie dort.</p>
+        </li>
+        <li>
+          <h3 data-i18n="s3.3h">Auf bestimmte Personen beschränken</h3>
+          <p data-i18n="s3.3">Nach der Zustimmung steht die Anwendung im Entra-Portal unter Unternehmensanwendungen. Dort: MindGraph Notes → Eigenschaften → „Zuweisung erforderlich“ auf Ja stellen, danach unter „Benutzer und Gruppen“ die Personen oder Gruppen eintragen. Alle anderen können sich dann nicht anmelden.</p>
+        </li>
+      </ol>
+
+      <div class="note" data-i18n="s3.own"><b>Eigene App-Registrierung statt der mitgelieferten.</b> Lässt Ihre Organisation nur eigene Registrierungen zu, legen Sie eine an: öffentlicher Client, Umleitungsadresse <code>http://localhost</code>, die drei delegierten Berechtigungen aus der Tabelle. Die Nutzer tragen Anwendungs-ID und Mandant in MindGraph Notes unter Einstellungen → E-Mail → Microsoft-365-Konto → „Eigene App-Registrierung der Organisation“ ein.</div>
+    </div>
+  </section>
+
+  <section id="voraussetzungen">
+    <div class="wrap">
+      <h2 data-i18n="s4.h">Voraussetzungen im Mandanten</h2>
+      <div class="facts">
+        <div class="fact"><h3 data-i18n="s4.1h">IMAP für das Postfach erlaubt</h3><p data-i18n="s4.1">Der Abruf läuft über IMAP mit moderner Anmeldung (OAuth). Ist IMAP für ein Postfach abgeschaltet, geht nach der Freigabe nur der Versand. Prüfen in Exchange Online: <code>Get-CASMailbox -Identity name@domain | fl ImapEnabled</code></p></div>
+        <div class="fact"><h3 data-i18n="s4.2h">SMTP-Anmeldung bleibt aus</h3><p data-i18n="s4.2">Gesendet wird über Microsoft Graph. „Authentifiziertes SMTP“ muss dafür nicht eingeschaltet werden, und es werden keine App-Kennwörter gebraucht.</p></div>
+        <div class="fact"><h3 data-i18n="s4.3h">Anmeldung im Browser</h3><p data-i18n="s4.3">Die Anmeldung findet im Standardbrowser des Nutzers bei Microsoft statt, nicht in einem Fenster der Anwendung. MindGraph Notes sieht das Passwort nie; Mehrfaktor-Anmeldung und Ihre Regeln für den bedingten Zugriff gelten bei der Anmeldung.</p></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="datenwege">
+    <div class="wrap">
+      <h2 data-i18n="s5.h">Datenwege</h2>
+      <p data-i18n="s5.p">Zwischen dem Rechner des Nutzers und Microsoft steht kein Dienst des Herstellers. Mails und Anmeldedaten laufen über keinen fremden Server.</p>
+
+      <div class="figure">
+        <svg viewBox="0 0 760 290" role="img" aria-label="Der Rechner des Nutzers spricht direkt mit drei Adressen von Microsoft: Anmeldung, Abruf und Versand. Einen Server des Herstellers gibt es auf diesem Weg nicht." data-i18n-aria="g.aria">
+          <rect class="g-box-accent" x="20" y="60" width="250" height="150" rx="14"/>
+          <text class="g-h" x="40" y="96" data-i18n="g.pc">Rechner des Nutzers</text>
+          <text class="g-s" x="40" y="120">MindGraph Notes</text>
+          <text class="g-s" x="40" y="156" data-i18n="g.pc1">Mails in der eigenen Ablage</text>
+          <text class="g-s" x="40" y="178" data-i18n="g.pc2">Anmeldung im Schlüsselbund</text>
+
+          <rect class="g-box" x="470" y="20" width="270" height="62" rx="12"/>
+          <text class="g-h" x="488" y="46" data-i18n="g.a">Anmeldung</text>
+          <text class="g-m" x="488" y="66">login.microsoftonline.com</text>
+
+          <rect class="g-box" x="470" y="104" width="270" height="62" rx="12"/>
+          <text class="g-h" x="488" y="130" data-i18n="g.b">Abruf (IMAP, TLS)</text>
+          <text class="g-m" x="488" y="150">outlook.office365.com:993</text>
+
+          <rect class="g-box" x="470" y="188" width="270" height="62" rx="12"/>
+          <text class="g-h" x="488" y="214" data-i18n="g.c">Versand (Graph)</text>
+          <text class="g-m" x="488" y="234">graph.microsoft.com</text>
+
+          <path class="g-line" d="M270 110 C 360 110, 380 51, 470 51"/>
+          <path class="g-line" d="M270 135 L 470 135"/>
+          <path class="g-line" d="M270 160 C 360 160, 380 219, 470 219"/>
+
+          <text class="g-s" x="20" y="268" data-i18n="g.none">Kein Server des Herstellers auf diesem Weg.</text>
+        </svg>
+      </div>
+
+      <div class="table-scroll"><table>
+        <thead><tr><th data-i18n="s5.c1">Was</th><th data-i18n="s5.c2">Wo es liegt</th></tr></thead>
+        <tbody>
+          <tr><td data-i18n="s5.r1a">Anmeldung (Zugangsmarken)</td><td data-i18n="s5.r1b">Nur auf dem Rechner, verschlüsselt über den Schlüsselspeicher des Betriebssystems. Steht kein solcher Speicher bereit, verweigert die Anwendung die Microsoft-Anmeldung. Die Marken werden nicht zwischen Geräten abgeglichen.</td></tr>
+          <tr><td data-i18n="s5.r2a">Abgerufene Mails</td><td data-i18n="s5.r2b">Im Notizordner des Nutzers auf dem Rechner, den er selbst gewählt hat.</td></tr>
+          <tr><td data-i18n="s5.r3a">Auswertung durch KI</td><td data-i18n="s5.r3b">In der Grundeinstellung mit einem Sprachmodell auf dem Rechner selbst.</td></tr>
+          <tr><td data-i18n="s5.r4a">Telemetrie, Protokolle</td><td data-i18n="s5.r4b">Keine Telemetrie, keine Tracker. Die Anwendung schreibt keine eigene Protokolldatei.</td></tr>
+        </tbody>
+      </table></div>
+
+      <h3 style="margin-top:1.8rem" data-i18n="s5.opt.h">Was den Rechner verlassen kann – nur, wenn der Nutzer es einschaltet</h3>
+      <div class="facts">
+        <div class="fact"><h3 data-i18n="s5.o1h">Abgleich zwischen Geräten</h3><p data-i18n="s5.o1">Schaltet der Nutzer den Sync ein, wird sein Notizordner samt Mailbestand Ende-zu-Ende-verschlüsselt (AES-256-GCM) abgeglichen. Der Server sieht keine Inhalte; sein Code ist offen und lässt sich selbst betreiben.</p></div>
+        <div class="fact"><h3 data-i18n="s5.o2h">Cloud-Sprachmodell</h3><p data-i18n="s5.o2">Gibt der Nutzer in den Einstellungen einen Cloud-Anbieter für den Mail-Assistenten frei, gehen die dafür nötigen Mailinhalte an diesen Anbieter. Die Anwendung zeigt vor der Freigabe, welche Daten das sind. Ohne Freigabe bleibt alles lokal.</p></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="widerruf">
+    <div class="wrap">
+      <h2 data-i18n="s6.h">Zugriff wieder entziehen</h2>
+      <div class="facts">
+        <div class="fact"><h3 data-i18n="s6.1h">Durch den Nutzer</h3><p data-i18n="s6.1">„Abmelden“ in den E-Mail-Einstellungen löscht die gespeicherte Anmeldung auf dem Rechner.</p></div>
+        <div class="fact"><h3 data-i18n="s6.2h">Durch die Administration</h3><p data-i18n="s6.2">Im Entra-Portal die Unternehmensanwendung löschen oder die Zustimmung zurücknehmen; für einzelne Personen die Zuweisung entfernen oder deren Sitzungen widerrufen.</p></div>
+      </div>
+      <div class="note" data-i18n="s6.note"><b>Was diese Seite nicht ersetzt.</b> Die Datenschutzprüfung in Ihrer Einrichtung bleibt Ihre Entscheidung. Diese Seite soll sie erleichtern, und alle Angaben lassen sich am offenen Quelltext nachprüfen.</div>
+      <p style="margin-top:1.4rem" data-i18n="s6.contact">Fragen zur Freigabe beantworte ich gern: <a href="mailto:info@bydb.io?subject=MindGraph%20Notes%20%E2%80%93%20Microsoft%20365">info@bydb.io</a></p>
+    </div>
+  </section>
+  </main>
+
+  <footer>
+    <p>MindGraph Notes · <a href="./" data-i18n="foot.home">Startseite</a> · <a href="./#it" data-i18n="foot.it">Steckbrief für die IT</a> · <a href="./#download">Download</a> · <a href="https://github.com/bydb/mindgraph-notes" target="_blank" rel="noopener noreferrer">GitHub</a> · AGPL-3.0</p>
+  </footer>
+
+  <script>
+    const CLIENT_ID = 'd947240f-13dd-4d80-b361-fc0183daf530';
+    const translations = {
+      de: {},
+      en: {
+        "meta.title": "Approving Microsoft 365 – information for administrators · MindGraph Notes",
+        "meta.desc": "Application ID, delegated permissions, admin consent link and data paths: what IT needs to approve MindGraph Notes for Microsoft 365 mailboxes.",
+        "nav.it": "For IT", "nav.privacy": "Privacy", "nav.download": "Download",
+        "copy": "Copy", "copied": "Copied",
+        "hero.label": "For administrators",
+        "hero.h": "Approving <em>Microsoft 365.</em>",
+        "hero.lead": "When a user signs in to their mailbox in MindGraph Notes, most organisations first require an administrator's consent. This page lists everything you need for your review: application ID, permissions, how to grant consent, and the data paths.",
+        "hero.stand": "As of 14 December 2026 · applies from version 1.3.2",
+        "s1.h": "The application at a glance",
+        "s1.name": "Name", "s1.id": "Application (client) ID", "s1.kind": "Type",
+        "s1.kindv": "Public client (desktop application), no client secret, sign-in with PKCE",
+        "s1.redir": "Redirect URI", "s1.redirv": "– only on the user's own computer",
+        "s1.perm": "Permission type",
+        "s1.permv": "Delegated only. No application permissions, no access without a signed-in user.",
+        "s1.acc": "Account types",
+        "s1.accv": "Work and school accounts in the worldwide Microsoft cloud. National clouds are not supported.",
+        "s1.pub": "Publisher",
+        "s1.pubv": "Shown as “unverified” in the sign-in dialog – publisher verification with Microsoft is still pending.",
+        "s1.src": "Source code",
+        "s2.h": "Permissions",
+        "s2.p": "The application requests three delegated permissions. They apply only to the mailbox of the user who signs in.",
+        "s2.c1": "Permission", "s2.c2": "Resource", "s2.c3": "Purpose", "s2.std": "Standard",
+        "s2.r1": "Read the name and address of the signed-in account",
+        "s2.r2": "Send mail on behalf of the signed-in user",
+        "s2.r3": "Fetch the signed-in user's mailbox via IMAP",
+        "s2.r4": "Sign-in and session renewal without signing in again",
+        "s2.not": "Not requested: other users' mailboxes, calendars, contacts, files in OneDrive or SharePoint, Teams, and the directory.",
+        "s3.h": "How to approve the application",
+        "s3.1h": "Grant consent",
+        "s3.1": "Enter your tenant ID or domain and open the link with an administrator account. Microsoft shows the permissions listed above for confirmation.",
+        "s3.ph": "your-organisation.com", "s3.aria": "Tenant ID or domain",
+        "s3.open": "Open link", "s3.copy": "Copy link", "s3.tenant": "<TENANT>",
+        "s3.1b": "After you confirm, Microsoft redirects to <code>http://localhost</code>. The browser shows an error page there because nothing answers on your computer. Consent has been granted all the same; the address bar contains <code>admin_consent=True</code>.",
+        "s3.2h": "Or through a consent request",
+        "s3.2": "If the admin consent workflow is enabled in your tenant, the user can request approval from the sign-in dialog. You will find the request in the Entra portal under Enterprise applications → “Admin consent requests” and approve it there.",
+        "s3.3h": "Restrict to specific people",
+        "s3.3": "After consent the application is listed in the Entra portal under Enterprise applications. There: MindGraph Notes → Properties → set “Assignment required” to Yes, then add the people or groups under “Users and groups”. Nobody else can sign in after that.",
+        "s3.own": "<b>Your own app registration instead of the bundled one.</b> If your organisation only allows its own registrations, create one: public client, redirect URI <code>http://localhost</code>, the three delegated permissions from the table. Users enter the application ID and tenant in MindGraph Notes under Settings → Email → Microsoft 365 account → “Organisation's own app registration”.",
+        "s4.h": "Requirements in the tenant",
+        "s4.1h": "IMAP enabled for the mailbox",
+        "s4.1": "Fetching uses IMAP with modern authentication (OAuth). If IMAP is disabled for a mailbox, only sending works after approval. Check in Exchange Online: <code>Get-CASMailbox -Identity name@domain | fl ImapEnabled</code>",
+        "s4.2h": "SMTP sign-in stays off",
+        "s4.2": "Mail is sent through Microsoft Graph. “Authenticated SMTP” does not need to be enabled, and no app passwords are required.",
+        "s4.3h": "Sign-in in the browser",
+        "s4.3": "Sign-in takes place at Microsoft in the user's default browser, not in a window of the application. MindGraph Notes never sees the password; multi-factor authentication and your conditional access rules apply at sign-in.",
+        "s5.h": "Data paths",
+        "s5.p": "There is no vendor service between the user's computer and Microsoft. Mail and sign-in data do not pass through any third-party server.",
+        "g.aria": "The user's computer talks directly to three Microsoft addresses: sign-in, fetching and sending. There is no vendor server on this path.",
+        "g.pc": "User's computer", "g.pc1": "Mail in the user's own folder", "g.pc2": "Sign-in in the keychain",
+        "g.a": "Sign-in", "g.b": "Fetching (IMAP, TLS)", "g.c": "Sending (Graph)",
+        "g.none": "No vendor server on this path.",
+        "s5.c1": "What", "s5.c2": "Where it is kept",
+        "s5.r1a": "Sign-in (access tokens)",
+        "s5.r1b": "Only on the computer, encrypted through the operating system's key store. If no such store is available, the application refuses the Microsoft sign-in. Tokens are not synchronised between devices.",
+        "s5.r2a": "Fetched mail", "s5.r2b": "In the user's notes folder on the computer, which they chose themselves.",
+        "s5.r3a": "AI analysis", "s5.r3b": "By default with a language model on the computer itself.",
+        "s5.r4a": "Telemetry, logs", "s5.r4b": "No telemetry, no trackers. The application does not write a log file of its own.",
+        "s5.opt.h": "What can leave the computer – only if the user turns it on",
+        "s5.o1h": "Sync between devices",
+        "s5.o1": "If the user turns on sync, their notes folder including the mail store is synchronised end-to-end encrypted (AES-256-GCM). The server sees no content; its code is open and can be self-hosted.",
+        "s5.o2h": "Cloud language model",
+        "s5.o2": "If the user approves a cloud provider for the mail assistant in the settings, the mail content needed for it goes to that provider. The application shows which data that is before approval. Without approval everything stays local.",
+        "s6.h": "Revoking access",
+        "s6.1h": "By the user", "s6.1": "“Sign out” in the email settings deletes the stored sign-in on the computer.",
+        "s6.2h": "By the administration",
+        "s6.2": "In the Entra portal, delete the enterprise application or withdraw consent; for individuals, remove the assignment or revoke their sessions.",
+        "s6.note": "<b>What this page does not replace.</b> The data protection review in your organisation remains your decision. This page is meant to make it easier, and every statement can be checked against the open source code.",
+        "s6.contact": "I am happy to answer questions about approval: <a href=\"mailto:info@bydb.io?subject=MindGraph%20Notes%20%E2%80%93%20Microsoft%20365\">info@bydb.io</a>",
+        "foot.home": "Home", "foot.it": "Fact sheet for IT"
+      }
+    };
+    translations.de["copy"] = "Kopieren";
+    translations.de["copied"] = "Kopiert";
+    translations.de["s3.copy"] = "Link kopieren";
+    translations.de["s3.tenant"] = "<MANDANT>";
+
+    // Deutsche Texte stehen im Markup und werden beim Laden eingesammelt.
+    document.querySelectorAll('[data-i18n]').forEach(el => {
+      const k = el.getAttribute('data-i18n');
+      if (!(k in translations.de)) translations.de[k] = el.innerHTML;
+    });
+    document.querySelectorAll('[data-i18n-aria]').forEach(el => {
+      const k = el.getAttribute('data-i18n-aria');
+      if (!(k in translations.de)) translations.de[k] = el.getAttribute('aria-label');
+    });
+    document.querySelectorAll('[data-i18n-ph]').forEach(el => {
+      translations.de[el.getAttribute('data-i18n-ph')] = el.getAttribute('placeholder');
+    });
+    translations.de["meta.title"] = document.title;
+    translations.de["meta.desc"] = document.querySelector('meta[name="description"]').content;
+
+    let currentLang = 'de';
+    const tenantInput = document.getElementById('tenant');
+    const linkBox = document.getElementById('consent-link');
+    const openBtn = document.getElementById('consent-open');
+
+    // Nur Domain oder Mandanten-ID zulassen; alles andere ergibt keinen Link.
+    function updateLink() {
+      const raw = tenantInput.value.trim();
+      const ok = /^[A-Za-z0-9][A-Za-z0-9.-]{1,252}$/.test(raw);
+      const tenant = ok ? raw : translations[currentLang]["s3.tenant"];
+      const url = 'https://login.microsoftonline.com/' + tenant + '/adminconsent?client_id=' + CLIENT_ID;
+      linkBox.textContent = url;
+      if (ok) { openBtn.href = url; openBtn.setAttribute('aria-disabled', 'false'); }
+      else { openBtn.href = '#'; openBtn.setAttribute('aria-disabled', 'true'); }
+    }
+    tenantInput.addEventListener('input', updateLink);
+    openBtn.addEventListener('click', e => { if (openBtn.getAttribute('aria-disabled') === 'true') e.preventDefault(); });
+
+    document.querySelectorAll('[data-copy]').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const text = document.getElementById(btn.getAttribute('data-copy')).textContent;
+        try { await navigator.clipboard.writeText(text); } catch (e) { return; }
+        const key = btn.getAttribute('data-i18n');
+        btn.textContent = translations[currentLang]["copied"];
+        setTimeout(() => { btn.textContent = translations[currentLang][key]; }, 1600);
+      });
+    });
+
+    function setLanguage(lang) {
+      currentLang = lang;
+      try { localStorage.setItem('lang', lang); } catch (e) {}
+      document.getElementById('lang-de').classList.toggle('active', lang === 'de');
+      document.getElementById('lang-en').classList.toggle('active', lang === 'en');
+      document.documentElement.lang = lang;
+      document.querySelectorAll('[data-i18n]').forEach(el => {
+        const t = translations[lang][el.getAttribute('data-i18n')];
+        if (t) el.innerHTML = t;
+      });
+      document.querySelectorAll('[data-i18n-aria]').forEach(el => {
+        const t = translations[lang][el.getAttribute('data-i18n-aria')];
+        if (t) el.setAttribute('aria-label', t);
+      });
+      document.querySelectorAll('[data-i18n-ph]').forEach(el => {
+        const t = translations[lang][el.getAttribute('data-i18n-ph')];
+        if (t) el.setAttribute('placeholder', t);
+      });
+      document.title = translations[lang]["meta.title"];
+      document.querySelector('meta[name="description"]').content = translations[lang]["meta.desc"];
+      updateLink();
+    }
+
+    let saved = null;
+    try { saved = localStorage.getItem('lang'); } catch (e) {}
+    setLanguage(saved === 'en' ? 'en' : 'de');
+  </script>
+</body>
+</html>
