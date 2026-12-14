@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
-  assessPolystrata, driverMajor, parseNvidiaSmiGpus, planForVram, polystrataCommandLine, polystrataSetupArgs,
+  assessPolystrata, driverMajor, installedPolystrataTag, parseNvidiaSmiGpus, parsePolystrataMarker, planFor, planForVram,
+  plannedModelInstalled, polystrataCommandLine, polystrataSetupArgs, POLYSTRATA_LEGACY_TAG, POLYSTRATA_TAG,
   type PolystrataFacts
 } from './polystrataSetup'
 
@@ -116,5 +117,80 @@ describe('Setup-Aufruf', () => {
     const plan = planForVram(16376 * MIB)!
     expect(polystrataSetupArgs(plan)).toEqual(['--setup', '--family', 'inkling', '--model', 'IQ3_S', '--context', '32768', '--vision', 'no', '--yes'])
     expect(polystrataCommandLine(plan)).toBe('START-HERE.bat --setup --family inkling --model IQ3_S --context 32768 --vision no --yes')
+  })
+})
+
+// Die Schulungsrechner: RTX 3090 (24 GB), 64 GB Arbeitsspeicher, Windows.
+const rtx3090: PolystrataFacts = {
+  platform: 'win32',
+  gpus: [{ name: 'NVIDIA GeForce RTX 3090', vramBytes: 24576 * MIB, driverVersion: '591.44' }],
+  ramBytes: 63.7 * GIB,
+  freeDiskBytes: 800 * GIB
+}
+
+describe('Qwen 4', () => {
+  it('RTX 3090 mit 64 GB: Qwen 4 UD-IQ4_XS, ganz auf der Karte, alles in Ordnung', () => {
+    const a = assessPolystrata(rtx3090)
+    expect(a.plan).toMatchObject({ family: 'qwen4', size: 'UD-IQ4_XS', context: 32768 })
+    expect(a.checks.every(c => c.status === 'ok')).toBe(true)
+    expect(statusOf(rtx3090, 'vram')?.code).toBe('vram.ok')
+    expect(statusOf(rtx3090, 'ram')?.code).toBe('ram.okQwen4')
+  })
+
+  it('RTX 4080 mit 32 GB: Qwen 4, aber nur teilweise auf der Karte', () => {
+    const facts = { ...rtx4080, ramBytes: 31.8 * GIB }
+    expect(assessPolystrata(facts).plan?.family).toBe('qwen4')
+    expect(statusOf(facts, 'vram')?.code).toBe('vram.okPartial')
+  })
+
+  it('RTX 4080 mit 16 GB Arbeitsspeicher bleibt bei Inkling und sagt, warum', () => {
+    expect(assessPolystrata(rtx4080).plan?.family).toBe('inkling')
+    expect(statusOf(rtx4080, 'ram')).toMatchObject({ status: 'ok', code: 'ram.okNoQwen4' })
+  })
+
+  it('eine 12-GB-Karte bekommt auch mit viel Arbeitsspeicher kein Qwen 4', () => {
+    expect(planFor(12282 * MIB, 64 * GIB)?.family).toBe('inkling')
+    expect(planFor(8188 * MIB, 64 * GIB)).toBeNull()
+  })
+
+  it('zu wenig Plattenplatz für 40 GB sperrt', () => {
+    expect(statusOf({ ...rtx3090, freeDiskBytes: 30 * GIB }, 'disk')).toMatchObject({ status: 'fail', values: { need: 40 } })
+  })
+
+  it('Setup-Aufruf ohne Rückfragen', () => {
+    expect(polystrataCommandLine(assessPolystrata(rtx3090).plan!))
+      .toBe('START-HERE.bat --setup --family qwen4 --model UD-IQ4_XS --context 32768 --vision no --yes')
+  })
+})
+
+describe('Vermerk über die letzte Einrichtung', () => {
+  const qwen = assessPolystrata(rtx3090).plan!
+  const inkling = planForVram(16376 * MIB)!
+
+  it('liest nur vollständige Vermerke', () => {
+    expect(parsePolystrataMarker('{"tag":"v1","family":"qwen4","size":"UD-IQ4_XS"}')).toEqual({ tag: 'v1', family: 'qwen4', size: 'UD-IQ4_XS' })
+    expect(parsePolystrataMarker('{"tag":"v1"}')).toBeNull()
+    expect(parsePolystrataMarker('kaputt')).toBeNull()
+    expect(parsePolystrataMarker('null')).toBeNull()
+    expect(parsePolystrataMarker(null)).toBeNull()
+  })
+
+  it('ohne Vermerk gilt der Stand älterer App-Versionen', () => {
+    expect(installedPolystrataTag(null)).toBe(POLYSTRATA_LEGACY_TAG)
+    expect(installedPolystrataTag({ tag: POLYSTRATA_TAG, family: 'qwen4', size: 'UD-IQ4_XS' })).toBe(POLYSTRATA_TAG)
+    expect(POLYSTRATA_LEGACY_TAG).not.toBe(POLYSTRATA_TAG)
+  })
+
+  it('ein Ordner ohne Vermerk zählt als Inkling-Einrichtung, nicht als Qwen 4', () => {
+    expect(plannedModelInstalled(true, null, inkling)).toBe(true)
+    expect(plannedModelInstalled(true, null, qwen)).toBe(false)
+  })
+
+  it('mit Vermerk zählt nur genau das geplante Modell', () => {
+    const marker = { tag: POLYSTRATA_TAG, family: 'qwen4', size: 'UD-IQ4_XS' }
+    expect(plannedModelInstalled(true, marker, qwen)).toBe(true)
+    expect(plannedModelInstalled(true, marker, inkling)).toBe(false)
+    expect(plannedModelInstalled(false, marker, qwen)).toBe(false)
+    expect(plannedModelInstalled(true, marker, null)).toBe(false)
   })
 })

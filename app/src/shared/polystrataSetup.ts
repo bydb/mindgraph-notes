@@ -8,13 +8,25 @@
 // Hier steht nur die pure Entscheidung: Was hat der Rechner, was fehlt, welche Modellfassung passt,
 // mit welchen Angaben wird das Setup gestartet. Messen und Starten liegt in `main/polystrata/ipc.ts`.
 //
-// HERKUNFT DER ZAHLEN: aus `terminal/setup.py` und `docs/models/inkling.md` des unten festgelegten
-// PolyStrata-Stands (Dateigrößen, „passt ganz in 12- und 16-GB-Karten“, Treiber 580). Auf einem
-// echten Windows-Rechner mit RTX 4080 ist davon noch NICHTS gemessen — bei einer Messung hier
-// anpassen.
+// HERKUNFT DER ZAHLEN: aus `terminal/setup.py`, `docs/models/inkling.md` und `docs/models/qwen4.md`
+// des unten festgelegten PolyStrata-Stands (Dateigrößen, „passt ganz in 12- und 16-GB-Karten“,
+// Treiber 580). Auf einem echten Windows-Rechner ist davon noch NICHTS selbst gemessen — bei einer
+// Messung hier anpassen.
+//
+// QWEN 4 (14.12.2026): PolyStrata kennt `--family qwen4` seit poly.10. Es gibt dort KEINE festen
+// Einstellungen je Grafikkarte: das Setup wählt die Fassung nach Arbeitsspeicher, und die Laufzeit
+// verteilt die Experten beim Start selbst auf Karte und Arbeitsspeicher. Die App legt sich auf
+// `UD-IQ4_XS` fest — die Fassung, mit der die Matrix-Einträge (über llama.cpp, M2 Max) gemessen
+// sind. Experten 17,45 GB + feste Teile 2,46 GB: auf einer 24-GB-Karte ganz im Grafikspeicher, auf
+// einer 16-GB-Karte zu rund zwei Dritteln, der Rest und die 11,5-GB-Wortfolgen-Tabelle liegen im
+// Arbeitsspeicher (PolyStrata nennt 24 GB als Untergrenze; die App verlangt 32 GB).
+// Fremdmessungen (docs/COMMUNITY_BENCHMARKS.md, keine eigene): RTX 4090 D 24 GB 161–225 Tok/s mit
+// UD-Q4_K_XL, RTX A5000 Laptop 16 GB (Windows) 75–95 Tok/s. RTX 3090 und Desktop-4080: keine Messung.
 
 /** Fest gewählter PolyStrata-Stand. Nie „neuester Stand“: was die App lädt, soll geprüft sein. */
-export const POLYSTRATA_TAG = 'v0.2.20-poly.9'
+export const POLYSTRATA_TAG = 'v0.2.20-poly.14'
+/** Stand, den App-Versionen bis 1.4.31 luden; sie schrieben noch keinen Vermerk (siehe `PolystrataMarker`). */
+export const POLYSTRATA_LEGACY_TAG = 'v0.2.20-poly.9'
 export const POLYSTRATA_ZIP_URL = `https://github.com/simplexai-labs/PolyStrata/archive/refs/tags/${POLYSTRATA_TAG}.zip`
 export const POLYSTRATA_REPO_URL = 'https://github.com/simplexai-labs/PolyStrata'
 export const POLYSTRATA_DEFAULT_PORT = 8080
@@ -41,9 +53,9 @@ export interface PolystrataFacts {
 }
 
 export interface PolystrataModelPlan {
-  family: 'inkling'
+  family: 'inkling' | 'qwen4'
   /** Wert für `--model`. */
-  size: 'IQ3_S' | 'UD-Q4_K_XL'
+  size: 'IQ3_S' | 'UD-Q4_K_XL' | 'UD-IQ4_XS'
   label: string
   downloadGb: number
   /** Platz, den die Einrichtung insgesamt braucht (Modell, Entwurfsmodell, Laufzeit, Python). */
@@ -79,6 +91,8 @@ export interface PolystrataProbeResult {
   installDir: string
   /** PolyStrata liegt dort schon (START-HERE.bat vorhanden). */
   installed: boolean
+  /** Das Modell aus dem Plan ist dort schon eingerichtet worden (`plannedModelInstalled`). */
+  modelInstalled: boolean
   /** Die Zeile, die das Setup-Fenster ausführt; null ohne Plan. */
   command: string | null
   tag: string
@@ -129,6 +143,27 @@ const VRAM_24 = 23.5 * GIB
 // Ein „16-GB-Rechner“ meldet 15,x GiB nutzbaren Arbeitsspeicher.
 const RAM_16 = 15 * GIB
 
+// Eine 16-GB-Karte meldet 16 376 MiB, ein „32-GB-Rechner“ 31,x GiB nutzbaren Arbeitsspeicher.
+const VRAM_16 = 15.5 * GIB
+const RAM_32 = 30 * GIB
+
+/** Qwen 4 braucht eine Karte ab 16 GB UND 32 GB Arbeitsspeicher (Begründung im Dateikopf). */
+export function qwen4Fits(vramBytes: number, ramBytes: number): boolean {
+  return vramBytes >= VRAM_16 && ramBytes >= RAM_32
+}
+
+/**
+ * Welches Modell zu Karte und Arbeitsspeicher passt; null = keins der hier angebotenen.
+ * Qwen 4, wo es passt; sonst Inkling 2 Mini nach Grafikspeicher wie bisher.
+ */
+export function planFor(vramBytes: number, ramBytes: number): PolystrataModelPlan | null {
+  if (qwen4Fits(vramBytes, ramBytes)) {
+    // setup.py (poly.14): Download 32,0 GB in zwei Dateien; dazu Laufzeit, Python und Wortliste.
+    return { family: 'qwen4', size: 'UD-IQ4_XS', label: 'Qwen4-35B-A3B · UD-IQ4_XS', downloadGb: 32.0, diskNeededGb: 40, context: 32768 }
+  }
+  return planForVram(vramBytes)
+}
+
 /** Welche Inkling-Fassung auf die Karte passt; null = keine der hier angebotenen. */
 export function planForVram(vramBytes: number): PolystrataModelPlan | null {
   if (vramBytes >= VRAM_24) {
@@ -167,13 +202,19 @@ export function assessPolystrata(facts: PolystrataFacts): PolystrataAssessment {
   else if (major < POLYSTRATA_MIN_DRIVER) add('driver', 'fail', 'driver.old', { version: gpu.driverVersion, min: POLYSTRATA_MIN_DRIVER })
   else add('driver', 'ok', 'driver.ok', { version: gpu.driverVersion })
 
-  const plan = planForVram(gpu.vramBytes)
+  const plan = planFor(gpu.vramBytes, facts.ramBytes)
   if (!plan) add('vram', 'fail', 'vram.small', { gb: gb(gpu.vramBytes) })
+  // Qwen 4 liegt nur auf einer 24-GB-Karte ganz im Grafikspeicher; darunter teilt PolyStrata auf.
+  else if (plan.family === 'qwen4' && gpu.vramBytes < VRAM_24) add('vram', 'ok', 'vram.okPartial', { gb: gb(gpu.vramBytes), model: plan.label })
   else add('vram', 'ok', 'vram.ok', { gb: gb(gpu.vramBytes), model: plan.label })
 
-  // Das Modell liegt ganz auf der Karte; der Arbeitsspeicher trägt nur Laufzeit und Ladevorgang.
-  // Unter 16 GB ist das laut Doku nicht belegt — warnen, nicht sperren.
-  if (facts.ramBytes < RAM_16) add('ram', 'warn', 'ram.low', { gb: gb(facts.ramBytes) })
+  // Inkling liegt ganz auf der Karte; der Arbeitsspeicher trägt nur Laufzeit und Ladevorgang.
+  // Unter 16 GB ist das laut Doku nicht belegt — warnen, nicht sperren. Qwen 4 hält dagegen seine
+  // Wortfolgen-Tabelle (11,5 GB) und, was nicht auf die Karte passt, im Arbeitsspeicher.
+  // Karte reicht für Qwen 4, der Arbeitsspeicher nicht: sagen, warum es bei Inkling bleibt.
+  if (plan?.family === 'qwen4') add('ram', 'ok', 'ram.okQwen4', { gb: gb(facts.ramBytes) })
+  else if (facts.ramBytes < RAM_16) add('ram', 'warn', 'ram.low', { gb: gb(facts.ramBytes) })
+  else if (gpu.vramBytes >= VRAM_16 && facts.ramBytes < RAM_32) add('ram', 'ok', 'ram.okNoQwen4', { gb: gb(facts.ramBytes) })
   else add('ram', 'ok', 'ram.ok', { gb: gb(facts.ramBytes) })
 
   if (plan) {
@@ -198,4 +239,43 @@ export function polystrataSetupArgs(plan: PolystrataModelPlan): string[] {
 /** Die Zeile, die das Setup-Fenster ausführt — zum Anzeigen und Nachmachen von Hand. */
 export function polystrataCommandLine(plan: PolystrataModelPlan): string {
   return ['START-HERE.bat', ...polystrataSetupArgs(plan)].join(' ')
+}
+
+// ── Vermerk: was diese App zuletzt eingerichtet hat ──
+
+/**
+ * Liegt als `mindgraph-setup.json` neben dem Programmordner. Ohne ihn wüsste die App nach einem
+ * Wechsel der Empfehlung (Inkling → Qwen 4) oder des festen Stands nicht, dass der vorhandene
+ * Ordner ein anderes Modell bzw. ein älteres PolyStrata enthält, und böte nur „Starten“ an.
+ */
+export interface PolystrataMarker {
+  tag: string
+  family: string
+  size: string
+}
+
+export function parsePolystrataMarker(text: string | null | undefined): PolystrataMarker | null {
+  if (!text) return null
+  try {
+    const v = JSON.parse(text) as Record<string, unknown>
+    if (typeof v?.tag !== 'string' || typeof v.family !== 'string' || typeof v.size !== 'string') return null
+    return { tag: v.tag, family: v.family, size: v.size }
+  } catch {
+    return null
+  }
+}
+
+/** Stand des vorhandenen Programmordners. Ohne Vermerk: der Stand, den ältere App-Versionen luden. */
+export function installedPolystrataTag(marker: PolystrataMarker | null): string {
+  return marker?.tag ?? POLYSTRATA_LEGACY_TAG
+}
+
+/**
+ * Ist das Modell aus dem Plan schon eingerichtet? Ohne Vermerk gilt ein vorhandener Ordner als
+ * Inkling-Einrichtung — etwas anderes konnten App-Versionen ohne Vermerk nicht einrichten.
+ */
+export function plannedModelInstalled(programPresent: boolean, marker: PolystrataMarker | null, plan: PolystrataModelPlan | null): boolean {
+  if (!programPresent || !plan) return false
+  if (!marker) return plan.family === 'inkling'
+  return marker.family === plan.family && marker.size === plan.size
 }

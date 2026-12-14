@@ -90,7 +90,7 @@ export function PolystrataSetupCard({ onConnected }: { onConnected?: () => void 
     if (!result?.assessment.plan) return
     // Schlug Laden oder Starten fehl, gibt es nichts, worauf zu warten wäre: sonst stünden Fehler
     // und „Einrichtung läuft“ nebeneinander und der Knopf bliebe 24 h gesperrt (agy F05).
-    if (!result.server.reachable && !(await runAction(result.installed ? 'start' : 'install'))) return
+    if (!result.server.reachable && !(await runAction(result.installed && result.modelInstalled ? 'start' : 'install'))) return
     const model = connectPolystrata(await runProbe())
     if (model) { setConnect({ kind: 'done', model }); onConnected?.() }
     else setOllama({ polystrataPendingSince: Date.now() })
@@ -107,6 +107,9 @@ export function PolystrataSetupCard({ onConnected }: { onConnected?: () => void 
   }, [auto])
 
   const plan = probe?.assessment.plan ?? null
+  // Liegt PolyStrata schon da, aber mit einem anderen Modell als dem empfohlenen (oder aus einem
+  // älteren Stand), heißt der Schritt weiter „Laden und einrichten“.
+  const ready = probe?.installed === true && probe.modelInstalled
   const progressText = progress
     ? progress.phase === 'download'
       ? t('polystrata.progress.download', { mb: Math.round((progress.receivedBytes ?? 0) / (1024 * 1024)) })
@@ -158,25 +161,25 @@ export function PolystrataSetupCard({ onConnected }: { onConnected?: () => void 
           label={t('polystrata.step2.title')}
           hint={!probe || !plan
             ? t('polystrata.step2.hintNoPlan')
-            : probe.installed
+            : ready
               ? t('polystrata.step2.startHint', { dir: probe.installDir })
               : t('polystrata.step2.hint', { tag: probe.tag, dir: probe.installDir, gb: plan.downloadGb })}
           disabled={!plan}
         >
-          {probe?.installed && plan && (
+          {ready && plan && (
             <Button variant="link" onClick={() => { void runAction('install') }} disabled={busy}>
               {t('polystrata.step2.reinstall')}
             </Button>
           )}
           <Button
             variant="primary"
-            onClick={() => { void runAction(probe?.installed ? 'start' : 'install') }}
+            onClick={() => { void runAction(ready ? 'start' : 'install') }}
             disabled={!plan || busy}
           >
-            {probe?.installed ? t('polystrata.step2.start') : t('polystrata.step2.action')}
+            {ready ? t('polystrata.step2.start') : t('polystrata.step2.action')}
           </Button>
         </Row>
-        {probe?.command && !probe.installed && (
+        {probe?.command && !ready && (
           <Note>{t('polystrata.step2.command')} <Code>{probe.command}</Code></Note>
         )}
         {busy && progressText && <Note>{progressText}</Note>}

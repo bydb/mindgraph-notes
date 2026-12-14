@@ -18,9 +18,11 @@ import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
 import {
-  assessPolystrata, parseNvidiaSmiGpus, polystrataCommandLine, polystrataSetupArgs,
+  assessPolystrata, installedPolystrataTag, parseNvidiaSmiGpus, parsePolystrataMarker, plannedModelInstalled,
+  polystrataCommandLine, polystrataSetupArgs,
   POLYSTRATA_DEFAULT_PORT, POLYSTRATA_TAG, POLYSTRATA_ZIP_URL,
-  type PolystrataActionResult, type PolystrataFacts, type PolystrataProbeResult, type PolystrataProgress
+  type PolystrataActionResult, type PolystrataFacts, type PolystrataMarker, type PolystrataModelPlan,
+  type PolystrataProbeResult, type PolystrataProgress
 } from '../../shared/polystrataSetup'
 import {
   combinePolystrataStatus, healthFromResponse, needsSmiFallback, parsePolystrataStatus, safePort,
@@ -38,6 +40,21 @@ export interface PolystrataIpcDeps {
 const baseDir = (): string => path.join(os.homedir(), 'PolyStrata')
 const programDir = (): string => path.join(baseDir(), 'app')
 const startScript = (): string => path.join(programDir(), 'START-HERE.bat')
+// Neben dem Programmordner, nicht darin: er überlebt das Ersetzen des Ordners und sagt, was davor lag.
+const markerFile = (): string => path.join(baseDir(), 'mindgraph-setup.json')
+
+async function readMarker(): Promise<PolystrataMarker | null> {
+  try {
+    return parsePolystrataMarker(await fs.promises.readFile(markerFile(), 'utf8'))
+  } catch {
+    return null
+  }
+}
+
+async function writeMarker(tag: string, plan: PolystrataModelPlan): Promise<void> {
+  const marker: PolystrataMarker = { tag, family: plan.family, size: plan.size }
+  await fs.promises.writeFile(markerFile(), JSON.stringify(marker, null, 2), 'utf8')
+}
 
 const SMI_ARGS = ['--query-gpu=name,memory.total,driver_version', '--format=csv,noheader,nounits']
 
@@ -238,13 +255,15 @@ const message = (err: unknown): string => (err instanceof Error ? err.message : 
 export function registerPolystrataIpc(deps: PolystrataIpcDeps): void {
   ipcMain.handle('polystrata-probe', async (event): Promise<PolystrataProbeResult | null> => {
     if (!deps.isTrustedSender(event)) return null
-    const [facts, server] = await Promise.all([readFacts(), readServer()])
+    const [facts, server, marker] = await Promise.all([readFacts(), readServer(), readMarker()])
     const assessment = assessPolystrata(facts)
+    const installed = fs.existsSync(startScript())
     return {
       facts,
       assessment,
       installDir: baseDir(),
-      installed: fs.existsSync(startScript()),
+      installed,
+      modelInstalled: plannedModelInstalled(installed, marker, assessment.plan),
       command: assessment.plan ? polystrataCommandLine(assessment.plan) : null,
       tag: POLYSTRATA_TAG,
       port: POLYSTRATA_DEFAULT_PORT,
@@ -262,7 +281,16 @@ export function registerPolystrataIpc(deps: PolystrataIpcDeps): void {
     try {
       const { plan } = assessPolystrata(await readFacts())
       if (!plan) return { ok: false, error: 'Dieser Rechner erfüllt die Voraussetzungen noch nicht. Bitte zuerst die Punkte aus Schritt 1 beheben.' }
-      if (!fs.existsSync(startScript())) {
+      // Der Ordner wird auch dann neu geladen, wenn er von einem älteren Stand stammt: der kennt
+      // neuere Modelle nicht (Qwen 4 erst ab poly.10) und bräche mit „invalid choice“ ab.
+      // Die Modelldateien liegen daneben in `PolyStrata-data` und bleiben erhalten.
+      const present = fs.existsSync(startScript())
+      let tag = present ? installedPolystrataTag(await readMarker()) : POLYSTRATA_TAG
+      if (!present || tag !== POLYSTRATA_TAG) {
+        // Unter Windows lässt sich ein Ordner nicht ersetzen, aus dem gerade ein Programm läuft.
+        if (present && (await readServer()).reachable) {
+          return { ok: false, error: 'PolyStrata läuft noch mit einem älteren Stand. Bitte das PolyStrata-Fenster schließen und erneut klicken.' }
+        }
         await fs.promises.mkdir(baseDir(), { recursive: true })
         const zipPath = path.join(baseDir(), 'polystrata-download.zip')
         try {
@@ -272,9 +300,13 @@ export function registerPolystrataIpc(deps: PolystrataIpcDeps): void {
         } finally {
           await fs.promises.rm(zipPath, { force: true })
         }
+        tag = POLYSTRATA_TAG
       }
       sendProgress(deps, { phase: 'launch' })
       await launchWindow(polystrataSetupArgs(plan))
+      // Vermerk erst nach dem Start des Setups: bricht es ab, kommt kein Server hoch, und
+      // „Einrichtung erneut ausführen“ bleibt in der Karte sichtbar.
+      await writeMarker(tag, plan).catch(err => console.warn('[PolyStrata] Vermerk nicht geschrieben:', err))
       return { ok: true }
     } catch (err) {
       console.error('[PolyStrata] Einrichtung fehlgeschlagen:', err)
