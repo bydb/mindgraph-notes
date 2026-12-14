@@ -76,7 +76,15 @@ ein Inhalt? Danach richtet sich das Layout — nicht umgekehrt.
 | Ablauf mit 3–7 Stationen, besonders wenn sich ein Teil wiederholt | „Ablauf mit Schleife" | `flow`: `steps` mit `label`, `text`, `loop`; `loopLabel`; `takeaway` = Hinweis darunter |
 | Leitfragen, Prüfpunkte, Zusammenfassung | „Drei Punkte" / „Vier Punkte" / „Fünf Punkte" | `items` mit `title` und einer Zeile `text` |
 | eine Regel und was aus ihr folgt | „Vier Punkte mit Kernaussage" | `takeaway` = die Regel, `items` = die vier Folgen |
-| Gegenüberstellung (vorher/nachher, A/B) | „Zwei Inhalte" | `body` und `body2`, je erste Zeile fett als Kopf |
+| Gegenüberstellung in Fließtext (vorher/nachher, A/B) | „Zwei Inhalte" | `body` und `body2`, je erste Zeile fett als Kopf |
+| Gegenüberstellung, bei der jede Seite einen Namen und eigene Punkte hat | „Zwei Karten" / „Zwei Karten mit Kernaussage" | zwei `items` mit `icon`, `title`, `text` (Punkte mit „- "), optional `label`; mit Folgerung zusätzlich `takeaway` |
+| vier Prüffragen, Felder oder Blickwinkel, die zusammen ein Raster bilden | „Vier Felder" | vier `items` mit `icon`, `label`, `title`, einer Zeile `text` |
+| Zuordnung: Rollen, Personen oder Gruppen und was zu jeder gehört | „Drei Spalten" / „Vier Spalten" | `items`: `label` = Spaltenkopf (Pflicht), `title`, `text` |
+| Einordnung in geeignet, bedingt, ungeeignet | „Ampel" | genau drei `items` in der Reihenfolge grün, gelb, rot: `label` = Spaltenkopf (Pflicht), `title`, `text` (Punkte mit „- "); `takeaway` = die Folgerung |
+| zwei Leitfragen an das Publikum | „Zwei Punkte" | zwei `items` mit `title` = die Frage, `text` = was das Publikum damit tut |
+| Zusammenfassung mit Auftrag zum Schluss | „Fünf Punkte mit Kernaussage" | fünf `items`, `takeaway` = der Auftrag oder der Satz zum Mitnehmen |
+| ein Fall, eine Geschichte oder ein Zitat, aus dem Fragen folgen | „Zitat mit Punkten" | `body` = der Fall in zwei bis vier kurzen Sätzen, drei `items` = die Fragen, `takeaway` = worauf es hinausläuft |
+| zwei Wortlaute nebeneinander: Anleitung und Quelle, vorher und nachher | „Zwei Dokumente" | `body` und `body2`, je erste Zeile der Dateiname oder die Herkunft |
 | Beispiel im Wortlaut: Datei, Auftragstext, Auszug | „Dokument und Erläuterung" | `body` = der Wortlaut, `body2` = was daran wichtig ist |
 | bis zu drei belegte Zahlen, jede für sich | „Kennzahlen" | `items`: `title` = Zahl, `label` = wofür, `text` = Bedeutung |
 | belegte Zahlen im Vergleich (2–8 Werte derselben Größe) | „Balkendiagramm" / „Balkendiagramm mit Text" | `chart`: `caption`, `bars` mit `label`, `value`, `note` = Quelle |
@@ -89,9 +97,15 @@ Regeln dazu:
 - **Formwechsel**: nie zweimal hintereinander dasselbe Layout, und höchstens
   jede vierte Inhaltsfolie eine reine Aufzählung. Wiederholt sich eine Form,
   prüfe, ob der Inhalt nicht doch ein Ablauf, ein Vergleich oder ein Beispiel ist.
-- **Anzahl muss passen**: Schritte und Punkte zeigen feste Ziffern — genau so
-  viele `items` wie das Layout nennt. Passt es nicht, anderes Layout wählen
-  oder den Inhalt anders schneiden, nichts auffüllen.
+- **Anzahl muss passen**: Schritte und Punkte zeigen feste Ziffern, Spalten
+  feste Kopfbänder — genau so viele `items` wie das Layout nennt. Passt es
+  nicht, anderes Layout wählen oder den Inhalt anders schneiden, nichts auffüllen.
+- **Spalten brauchen einen Kopf**: bei „Drei Spalten", „Vier Spalten" und
+  „Ampel" steht `label` weiß im farbigen Band, ein bis drei Wörter. Die Ampel
+  nur, wenn die drei Stufen wirklich eine Wertung sind; die Farben nie für
+  eine bloße Dreiteilung.
+- **Karten oder Spalten**: Karten für Bausteine, die für sich stehen;
+  Spalten, wenn das Publikum die Köpfe nebeneinander vergleichen soll.
 - **Symbole** (`icon`): nur Namen aus der Liste der Inspektion, je Karte ein
   anderes, das den Begriff der Karte trifft. Abschnittsfolien bekommen das
   Symbol ihres Teils.

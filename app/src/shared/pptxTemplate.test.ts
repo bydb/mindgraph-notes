@@ -633,7 +633,17 @@ describe('MindGraph-Hausstil-Vorlage', () => {
       ['Zeitleiste', 'title-only'],
       ['Ablauf mit Schleife', 'title-only'],
       ['Balkendiagramm', 'title-only'],
-      ['Balkendiagramm mit Text', 'content']
+      ['Balkendiagramm mit Text', 'content'],
+      ['Zwei Karten', 'cards'],
+      ['Zwei Karten mit Kernaussage', 'cards'],
+      ['Vier Felder', 'cards'],
+      ['Drei Spalten', 'cards'],
+      ['Vier Spalten', 'cards'],
+      ['Ampel', 'cards'],
+      ['Zwei Punkte', 'cards'],
+      ['Fünf Punkte mit Kernaussage', 'cards'],
+      ['Zitat mit Punkten', 'cards'],
+      ['Zwei Dokumente', 'two-content']
     ])
     expect(info.fields).toEqual(['ANLASS'])
     expect(describePptxTemplate(info)).toContain('Dachzeile, Titel, Inhalt')
