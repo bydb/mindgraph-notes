@@ -1,5 +1,5 @@
 // „Empfehlung für diesen Rechner“: sagt einem Einsteiger, welches lokale Modell hier passt, und
-// richtet llama.cpp auf dem Mac mit einem Klick ein. Die Entscheidung steht in
+// richtet llama.cpp auf dem Mac und unter Linux (NVIDIA-Karte) mit einem Klick ein. Die Entscheidung steht in
 // shared/llamacppSetup.ts, das Auslesen und Starten in main/llamacpp/ipc.ts. Für Windows verweist
 // die Karte auf die geführte PolyStrata-Einrichtung weiter unten.
 import { useCallback, useEffect, useRef, useState } from 'react'
@@ -98,7 +98,11 @@ export function LocalSetupCard({ onConnected }: { onConnected?: () => void }) {
   const chip = facts.platform === 'darwin'
     ? t(facts.arch === 'arm64' ? 'localSetup.chip.appleSilicon' : 'localSetup.chip.intelMac')
     : t(facts.platform === 'win32' ? 'localSetup.chip.windows' : 'localSetup.chip.linux')
-  const hardware = t('localSetup.hardware', { chip, ram: fmt(Math.round(facts.totalRamBytes / GB)) })
+  const ram = fmt(Math.round(facts.totalRamBytes / GB))
+  const hardware = facts.gpu
+    ? t('localSetup.hardwareGpu', { chip, ram, gpu: facts.gpu.name.replace(/^NVIDIA\s+/i, ''), vram: fmt(Math.round(facts.gpu.vramBytes / GB)) })
+    : t('localSetup.hardware', { chip, ram })
+  const linux = facts.platform === 'linux'
 
   return (
     <>
@@ -110,15 +114,15 @@ export function LocalSetupCard({ onConnected }: { onConnected?: () => void }) {
           const diskLow = !probe.server.reachable && freeGb !== null && freeGb < rec.plan.downloadGb + 5
           return (
             <>
-              <Row label={t('localSetup.llamacpp.title', { model: rec.model })} hint={t('localSetup.llamacpp.why')} stacked>
+              <Row label={t('localSetup.llamacpp.title', { model: rec.model })} hint={t(linux ? 'localSetup.llamacpp.whyLinux' : 'localSetup.llamacpp.why')} stacked>
                 {usingIt
                   ? null
                   : probe.server.reachable
                     ? <Button variant="primary" onClick={() => { connect(probe) }}>{t('localSetup.llamacpp.use')}</Button>
                     : <Button variant="primary" onClick={() => { void setup() }} disabled={busy || waiting}>{t(probe.installed ? 'localSetup.llamacpp.restart' : 'localSetup.llamacpp.action')}</Button>}
               </Row>
-              <Note tone="muted">{t(rec.plan.measured ? 'localSetup.llamacpp.measured' : 'localSetup.llamacpp.unmeasured')}</Note>
-              {!probe.server.reachable && <Note tone="muted">{t('localSetup.llamacpp.needs', { gb })}</Note>}
+              <Note tone="muted">{t(rec.plan.measured ? 'localSetup.llamacpp.measured' : linux ? 'localSetup.llamacpp.unmeasuredLinux' : 'localSetup.llamacpp.unmeasured')}</Note>
+              {!probe.server.reachable && <Note tone="muted">{t(linux ? 'localSetup.llamacpp.needsLinux' : 'localSetup.llamacpp.needs', { gb })}</Note>}
               {diskLow && <Note tone="warn">{t('localSetup.llamacpp.diskLow', { free: fmt(freeGb ?? 0), gb })}</Note>}
               {waiting && (
                 <Note tone="warn" action={t('localSetup.cancelWait')} onAction={() => setOllama({ localSetupPendingSince: undefined })}>
@@ -155,7 +159,7 @@ export function LocalSetupCard({ onConnected }: { onConnected?: () => void }) {
           <>
             <Row
               label={rec.model ? t('localSetup.ollama.titleModel', { model: rec.model }) : t('localSetup.ollama.title')}
-              hint={t(rec.reason === 'small-mac' ? 'localSetup.ollama.small' : rec.reason === 'intel-mac' ? 'localSetup.ollama.intel' : 'localSetup.ollama.other')}
+              hint={t(rec.reason === 'small-mac' ? 'localSetup.ollama.small' : rec.reason === 'intel-mac' ? 'localSetup.ollama.intel' : rec.reason === 'linux-small' ? 'localSetup.ollama.linuxSmall' : rec.reason === 'linux-driver' ? 'localSetup.ollama.linuxDriver' : 'localSetup.ollama.other')}
             />
             <Note tone="muted">{rec.model ? t('localSetup.ollama.pull', { model: rec.model }) : t('localSetup.ollama.matrix')}</Note>
           </>

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { execFileSync } from 'child_process'
-import { recommendLocalSetup, llamacppServeArgs, llamacppStartScript, llamacppSetupStep, classifyLlamaCppProbe, shellQuote, LLAMACPP_MODEL_ALIAS, LLAMACPP_CONTEXT_MAX, llamacppContextFor, llamacppContextSteps, llamacppCommandLine, isOwnLlamaCppProcess, isOwnLlamaCppScript } from './llamacppSetup'
+import { recommendLocalSetup, llamacppServeArgs, llamacppStartScript, llamacppSetupStep, classifyLlamaCppProbe, shellQuote, LLAMACPP_MODEL_ALIAS, LLAMACPP_CONTEXT_MAX, llamacppContextFor, llamacppContextSteps, llamacppCommandLine, isOwnLlamaCppProcess, isOwnLlamaCppScript, llamacppLinuxStartScript, llamacppLinuxBuildFor, linuxQwen4Fits, llamacppSetupSupported, LLAMACPP_LINUX_PACKAGES, LLAMACPP_TAG, LINUX_TERMINALS } from './llamacppSetup'
 
 const GB = 1024 ** 3
 const mac = (gb: number) => recommendLocalSetup({ platform: 'darwin', arch: 'arm64', totalRamBytes: gb * GB })
@@ -168,5 +168,74 @@ describe('nur der eigene Server wird für einen Neustart beendet', () => {
     expect(isOwnLlamaCppScript('/bin/bash /Users/x/Library/Application Support/MindGraph Notes/llamacpp/MindGraph-llama-cpp-starten.command')).toBe(true)
     expect(isOwnLlamaCppScript('/bin/bash /Users/x/anderes.command')).toBe(false)
     expect(isOwnLlamaCppScript('-zsh')).toBe(false)
+  })
+})
+
+describe('Linux mit NVIDIA-Karte', () => {
+  const MIB = 1024 ** 2
+  const linux = (vramMib: number, ramGb: number, driverVersion = '580.95.05') =>
+    recommendLocalSetup({ platform: 'linux', arch: 'x64', totalRamBytes: ramGb * GB, gpu: { name: 'NVIDIA GeForce RTX', vramBytes: vramMib * MIB, driverVersion } })
+
+  it('empfiehlt Qwen 4 über llama.cpp ab 12 GB Karte mit 32 GB Arbeitsspeicher, als nicht gemessen', () => {
+    const rec = linux(16376, 31.2)
+    expect(rec).toMatchObject({ runtime: 'llamacpp', plan: { variant: 'UD-IQ4_XS', measured: false, linuxBuild: 'cuda-13.5' } })
+  })
+
+  it('24-GB-Karte genügt auch mit 16 GB Arbeitsspeicher; 16-GB-Karte dann nicht', () => {
+    expect(linux(24564, 15.5).runtime).toBe('llamacpp')
+    expect(linux(16376, 15.5)).toMatchObject({ runtime: 'ollama', reason: 'linux-small' })
+    // RTX 3500 Ada (12 GB): mit 32 GB Arbeitsspeicher ja, mit 16 GB nicht.
+    expect(linux(12282, 31.2).runtime).toBe('llamacpp')
+    expect(linux(12282, 15.5)).toMatchObject({ runtime: 'ollama', reason: 'linux-small' })
+    expect(linux(8188, 64)).toMatchObject({ runtime: 'ollama', reason: 'linux-small' })
+    expect(linuxQwen4Fits(8 * 1024 * MIB, 64 * GB)).toBe(false)
+  })
+
+  it('wählt das Paket nach dem Treiber und lehnt alte oder unlesbare Treiber ab', () => {
+    expect(llamacppLinuxBuildFor('580.65.06')).toBe('cuda-13.5')
+    expect(llamacppLinuxBuildFor('570.133')).toBe('cuda-12.8')
+    expect(llamacppLinuxBuildFor('535.183.01')).toBe('cuda-12.8')
+    expect(llamacppLinuxBuildFor('470.256')).toBe(null)
+    expect(llamacppLinuxBuildFor('')).toBe(null)
+    expect(linux(24564, 64, '470.256')).toMatchObject({ runtime: 'ollama', reason: 'linux-driver' })
+  })
+
+  it('ohne Karte, auf ARM und ohne Angabe bleibt es bei Ollama', () => {
+    expect(recommendLocalSetup({ platform: 'linux', arch: 'x64', totalRamBytes: 64 * GB, gpu: null })).toMatchObject({ runtime: 'ollama', reason: 'other' })
+    expect(recommendLocalSetup({ platform: 'linux', arch: 'arm64', totalRamBytes: 64 * GB, gpu: { name: 'x', vramBytes: 24564 * MIB, driverVersion: '580.1' } })).toMatchObject({ runtime: 'ollama', reason: 'other' })
+  })
+
+  it('das Skript lädt beide Pakete des festen Stands mit Prüfsumme und nimmt nie ein Programm aus dem Suchpfad', () => {
+    for (const build of ['cuda-13.5', 'cuda-12.8'] as const) {
+      const script = llamacppLinuxStartScript({ variant: 'UD-IQ4_XS', downloadGb: 32, measured: false, linuxBuild: build }, 65_536)
+      const pkg = LLAMACPP_LINUX_PACKAGES[build]
+      for (const part of [pkg.program, pkg.runtime]) {
+        expect(part.file).toContain(LLAMACPP_TAG)
+        expect(part.file).toContain(`ubuntu-${build}-x64`)
+        expect(part.sha256).toMatch(/^[0-9a-f]{64}$/)
+        expect(script).toContain(`load "${part.file}" "${part.sha256}"`)
+      }
+      expect(script).toContain(`llama/${LLAMACPP_TAG}-${build}`)
+      expect(script).toContain('sha256sum -c')
+      // In der Vorlage muss der Rückstrich doppelt stehen, sonst endet `find -exec` nicht (Syntaxfehler im Skript).
+      expect(script).toContain(String.raw`-exec dirname {} \; |`)
+      expect(script).toContain(' -c 65536 ')
+      expect(script).toContain('--host 127.0.0.1')
+      expect(script).not.toContain('/opt/homebrew')
+      expect(script).not.toContain('command -v llama-server')
+    }
+  })
+
+  it('ohne Linux-Paket im Plan gibt es kein Skript', () => {
+    expect(() => llamacppLinuxStartScript({ variant: 'UD-IQ4_XS', downloadGb: 32, measured: true })).toThrow()
+  })
+
+  it('erkennt das Linux-Startskript als eigenes und kennt die Plattformen', () => {
+    expect(isOwnLlamaCppScript('/bin/bash /home/x/.config/MindGraph Notes/llamacpp/MindGraph-llama-cpp-starten.sh')).toBe(true)
+    expect(isOwnLlamaCppScript('/usr/bin/bash /home/x/.config/MindGraph Notes/llamacpp/MindGraph-llama-cpp-starten.sh')).toBe(true)
+    expect(isOwnLlamaCppProcess(`/home/x/.config/MindGraph Notes/llamacpp/llama/${LLAMACPP_TAG}-cuda-13.5/llama-${LLAMACPP_TAG}/llama-server -hf a:b --alias ${LLAMACPP_MODEL_ALIAS} -c 32768`)).toBe(true)
+    expect(llamacppSetupSupported('linux')).toBe(true)
+    expect(llamacppSetupSupported('win32')).toBe(false)
+    expect(LINUX_TERMINALS[0].args('/a b/s.sh')).toEqual(['-e', '/bin/bash', '/a b/s.sh'])
   })
 })

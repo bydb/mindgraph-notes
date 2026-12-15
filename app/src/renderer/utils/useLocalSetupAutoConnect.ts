@@ -6,7 +6,7 @@
 // Der Wartezustand steht deshalb gespeichert in `ollama.localSetupPendingSince`.
 import { useEffect } from 'react'
 import { useUIStore } from '../stores/uiStore'
-import { LLAMACPP_MODEL_ALIAS, type LlamaCppProbeResult } from '../../shared/llamacppSetup'
+import { LLAMACPP_MODEL_ALIAS, llamacppSetupSupported, type LlamaCppProbeResult } from '../../shared/llamacppSetup'
 import type { PolystrataProbeResult } from '../../shared/polystrataSetup'
 import { firstChatModel } from '../../shared/chatModels'
 
@@ -70,7 +70,7 @@ export type AutoStartTarget = 'llamacpp' | 'polystrata' | null
 /** Welcher Server beim App-Start mitgestartet wird. Nur der, den die Einrichtung selbst angelegt hat und der noch gewählt ist. */
 export function autoStartTarget(o: { enabled?: boolean; backend?: string; localServer?: string; localServerAutoStart?: boolean }, platform: string): AutoStartTarget {
   if (!o.enabled || o.localServerAutoStart !== true || o.backend !== 'lm-studio') return null
-  if (o.localServer === 'llamacpp' && platform === 'darwin') return 'llamacpp'
+  if (o.localServer === 'llamacpp' && llamacppSetupSupported(platform)) return 'llamacpp'
   if (o.localServer === 'polystrata' && platform === 'win32') return 'polystrata'
   return null
 }

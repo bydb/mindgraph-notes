@@ -25,6 +25,7 @@ describe('autoStartTarget', () => {
     expect(autoStartTarget({ ...base, localServer: 'llamacpp' }, 'darwin')).toBe('llamacpp')
     expect(autoStartTarget({ ...base, localServer: 'polystrata' }, 'win32')).toBe('polystrata')
     expect(autoStartTarget({ ...base, localServer: 'llamacpp' }, 'win32')).toBe(null)
+    expect(autoStartTarget({ ...base, localServer: 'llamacpp' }, 'linux')).toBe('llamacpp')
     expect(autoStartTarget({ ...base, localServer: 'lmstudio' }, 'darwin')).toBe(null)
   })
   it('startet nichts ohne Schalter, bei Ollama oder ausgeschalteter KI', () => {
