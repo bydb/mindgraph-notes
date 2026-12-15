@@ -16,7 +16,7 @@ zwei Balken (dunkel = Kernaussage, hell = Hinweis). Die Akzentfarbe steht nur do
 wo etwas zu tun oder zu merken ist — der Rest bleibt grau.
 
 Was write_pptx an Namen erkennt (nicht umbenennen): Platzhalter „Dachzeile",
-„Karte n", „Schritt n", „Kennzahl n", „Kernaussage", „Merksatz"; unsichtbare Formen
+„Karte n", „Schritt n", „Spalte n", „Kennzahl n", „Kernaussage", „Merksatz"; unsichtbare Formen
 „Symbol n" (Kreis je Karte bzw. Schritt), „Symbol" (Symbol der Folie), „Zeitleiste",
 „Diagramm" und „Ablauf" (Flächen für gezeichnete Grafiken) geben nur die Lage vor.
 Ändern sich Farben, Wortmarke oder Logo-Form, muss shared/brandDeck.ts mitziehen.
@@ -47,7 +47,7 @@ ON_NAVY = "E6EAEF"
 ON_NAVY_MUTED = "B9C2CC"
 AMBER = "B87912"
 PANEL = "F3F4F6"
-N_LAYOUTS = 25  # muss zu LAYOUTS passen (unten geprüft)
+N_LAYOUTS = 35  # muss zu LAYOUTS passen (unten geprüft)
 
 NS = ('xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
       'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
@@ -180,6 +180,16 @@ QUOTE_LST = lvl(1, 22, "FFFFFF", bold=True, line=115)
 PANEL_LST = (lvl(1, 15, INK, bullet=("•", PETROL), mar=0.26, indent=-0.26, before=7)
              + lvl(2, 13, MUTED, bullet=("–", MUTED), mar=0.55, indent=-0.24, before=3)
              + lvl(3, 12, MUTED, bullet=("–", MUTED), mar=0.85, indent=-0.22, before=2))
+# Spalte mit Kopfband: 1 = Kopf (weiß im Band), 2 = Titel, 3 = Text.
+COL_LST = (lvl(1, 14, "FFFFFF", bold=True, after=22, line=100)
+           + lvl(2, 15, INK, bold=True, line=105)
+           + lvl(3, 12.5, INK, before=5, line=118))
+# Große Zeile (zwei Leitfragen): Titel groß, Text grau darunter.
+BIG_ROW_LST = (lvl(1, 10, PETROL, bold=True, cap=True, spc=80)
+               + lvl(2, 22, INK, bold=True, line=105)
+               + lvl(3, 15, MUTED, before=6, line=118))
+STORY_LST = (lvl(1, 16, INK, before=8, line=120)
+             + lvl(2, 14, MUTED, before=4, line=120))
 MONO_LST = (lvl(1, 12, INK, font="Courier New", mar=0.34, indent=-0.34, before=3, line=120)
             + lvl(2, 12, MUTED, font="Courier New", mar=0.3, before=2, line=120))
 
@@ -238,7 +248,7 @@ def steps(sid, count, y=TOP, h=SHORT_H, gap=0.42):
     return out
 
 
-def rows(sid, count, x=MX, w=CW, y=TOP, h=BOTTOM - TOP, gap=0.16):
+def rows(sid, count, x=MX, w=CW, y=TOP, h=BOTTOM - TOP, gap=0.16, lst=None):
     """Nummerierte Zeilen untereinander (Leitfragen, Zusammenfassung, Prüfpunkte)."""
     rh = (h - gap * (count - 1)) / count
     out = ''
@@ -247,8 +257,50 @@ def rows(sid, count, x=MX, w=CW, y=TOP, h=BOTTOM - TOP, gap=0.16):
     for k in range(count):
         out += numeral(sid + 60 + 2 * k, k, x + 0.22, y + k * (rh + gap) + (rh - NUM) / 2)
     for k in range(count):
-        out += card_ph(sid + k, f"Schritt {k + 1}", 20 + k, (x, y + k * (rh + gap), w, rh), ROW_LST, fill=None, anchor="ctr", inset=0.08, left=0.22 + NUM + 0.24)
+        out += card_ph(sid + k, f"Schritt {k + 1}", 20 + k, (x, y + k * (rh + gap), w, rh), lst or ROW_LST, fill=None, anchor="ctr", inset=0.08, left=0.22 + NUM + 0.24)
     return out
+
+
+def grid(sid, y=TOP, h=BOTTOM - TOP, gap=0.22):
+    """Vier Felder im Raster 2 × 2 (Prüfraster, Transferkarte): Symbolkreis links, Text daneben."""
+    w = (CW - gap) / 2
+    ch = (h - gap) / 2
+    cells = [(MX + (k % 2) * (w + gap), y + (k // 2) * (ch + gap)) for k in range(4)]
+    out = ''
+    for k, (x, cy) in enumerate(cells):
+        out += card_ph(sid + k, f"Karte {k + 1}", 20 + k, (x, cy, w, ch), CARD_LST, anchor="ctr", inset=0.25, left=0.28 + DISC + 0.28)
+    for k, (x, cy) in enumerate(cells):
+        out += shape(sid + 50 + k, f"Symbol {k + 1}", (x + 0.28, cy + (ch - DISC) / 2, DISC, DISC), prst="ellipse")
+    return out
+
+
+BAND_H = 0.62
+
+
+def band_cols(sid, count, colors=None, y=TOP, h=BOTTOM - TOP, gap=0.22):
+    """Spalten mit farbigem Kopfband (Sortierung, Rollen, Ampel). Fläche und Band zeichnet das
+    Layout, der Platzhalter „Spalte n" ist durchsichtig: label = Kopf im Band (weiß),
+    title und text darunter. write_pptx verlangt hier label und die genaue Anzahl."""
+    out = ''
+    cols = columns(count, gap)
+    for k, (x, w) in enumerate(cols):
+        r = 0.05 * min(w, h)
+        out += round_rect(sid + 40 + k, f"Spalte {k + 1} Fläche", (x, y, w, h), PANEL, radius=5000)
+        out += (f'<p:sp><p:nvSpPr><p:cNvPr id="{sid + 60 + k}" name="Spalte {k + 1} Kopfband"/><p:cNvSpPr/><p:nvPr userDrawn="1"/></p:nvSpPr>'
+                f'<p:spPr>{xfrm(x, y, w, BAND_H)}<a:prstGeom prst="round2SameRect"><a:avLst><a:gd name="adj1" fmla="val {int(100000 * r / BAND_H)}"/><a:gd name="adj2" fmla="val 0"/></a:avLst></a:prstGeom>'
+                f'<a:solidFill><a:srgbClr val="{(colors or [NAVY] * count)[k]}"/></a:solidFill><a:ln><a:noFill/></a:ln></p:spPr>'
+                '<p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:endParaRPr lang="de-DE"/></a:p></p:txBody></p:sp>')
+    for k, (x, w) in enumerate(cols):
+        out += card_ph(sid + k, f"Spalte {k + 1}", 20 + k, (x, y, w, h), COL_LST, fill=None, inset=0.22, top=0.17)
+    return out
+
+
+def sheet(sid, name, idx, x, w, y=TOP, h=BOTTOM - TOP):
+    """Ein „Blatt" in Schreibmaschinenschrift: Rahmen, Kopfleiste und drei Punkte zeichnet das Layout."""
+    return (shape(sid + 10, f"{name} Blatt", (x, y, w, h), prst="roundRect", fill="FFFFFF", line=RULE, radius=2500)
+            + shape(sid + 11, f"{name} Kopfleiste", (x + 0.01, y + 0.01, w - 0.02, 0.36), fill=PANEL)
+            + ''.join(shape(sid + 12 + k, f"{name} Punkt {k + 1}", (x + 0.2 + k * 0.2, y + 0.13, 0.12, 0.12), prst="ellipse", fill=RULE) for k in range(3))
+            + card_ph(sid, name, idx, (x, y, w, h), MONO_LST, fill=None, ph='sz="half"', inset=0.3, top=0.6, first_lvl=0))
 
 
 def picture(sid, name, rid, box):
@@ -417,6 +469,35 @@ LAYOUTS = [
                 lst=lvl(1, 15, INK, bullet=("•", PETROL), mar=0.28, indent=-0.28, before=10)
                 + lvl(2, 13, MUTED, bullet=None, mar=0.28, before=2), text="Text")
         + footer(6)), False),
+    # ── Ergänzt 12/2026 nach der Schulungspräsentation „Agentisch arbeiten" (53 Folien) ──
+    # Bewusst am ENDE: die Automatik nimmt je Art das erste passende Layout, und „#n" bleibt stabil.
+    # Zwei große Karten mit Symbol: Gegenüberstellung, bei der jede Seite Titel, Bild und Punkte hat.
+    ("Zwei Karten", layout("Zwei Karten", "cust", head() + cards(4, 2, gap=0.29) + footer(110)), False),
+    ("Zwei Karten mit Kernaussage", layout("Zwei Karten mit Kernaussage", "cust",
+        head() + cards(4, 2, h=SHORT_H, gap=0.29) + banner(100) + footer(110)), False),
+    # Vier Felder: Raster 2 × 2, Symbol links im Feld.
+    ("Vier Felder", layout("Vier Felder", "cust", head() + grid(4) + footer(110)), False),
+    # Spalten mit Kopfband: dunkel (Rollen, Sortierung) oder als Ampel grün – gelb – rot.
+    ("Drei Spalten", layout("Drei Spalten", "cust", head() + band_cols(4, 3) + footer(110)), False),
+    ("Vier Spalten", layout("Vier Spalten", "cust", head() + band_cols(4, 4, gap=0.2) + footer(110)), False),
+    ("Ampel", layout("Ampel", "cust",
+        head() + band_cols(4, 3, colors=["2B8A57", AMBER, "B83E3E"], h=SHORT_H) + banner(100) + footer(110)), False),
+    # Zwei große Leitfragen.
+    ("Zwei Punkte", layout("Zwei Punkte", "cust", head() + rows(4, 2, gap=0.25, lst=BIG_ROW_LST) + footer(110)), False),
+    # Fünf Punkte links, rechts die dunkle Tafel: Zusammenfassung mit Auftrag zum Schluss.
+    ("Fünf Punkte mit Kernaussage", layout("Fünf Punkte mit Kernaussage", "cust",
+        head() + rows(4, 5, w=CW - 4.2 - 0.3, gap=0.13)
+        + card_ph(100, "Kernaussage", 30, (MX + CW - 4.2, TOP, 4.2, BOTTOM - TOP), QUOTE_LST, fill=NAVY, anchor="ctr", inset=0.4, radius=4000, first_lvl=0)
+        + footer(110)), False),
+    # Fall oder Zitat links, drei Fragen rechts, darunter der Satz, auf den es hinausläuft.
+    ("Zitat mit Punkten", layout("Zitat mit Punkten", "cust",
+        head()
+        + card_ph(30, "Inhalt", 1, (MX, TOP, 5.9, SHORT_H), STORY_LST, ph='sz="half"', anchor="ctr", inset=0.35, first_lvl=0)
+        + rows(4, 3, x=MX + 5.9 + 0.3, w=CW - 5.9 - 0.3, h=SHORT_H)
+        + banner(100) + footer(110)), False),
+    # Zwei Blätter nebeneinander: Anleitung und Quelle, vorher und nachher im Wortlaut.
+    ("Zwei Dokumente", layout("Zwei Dokumente", "cust",
+        head() + sheet(4, "Dokument links", 1, MX, HALF) + sheet(30, "Dokument rechts", 2, RIGHT, HALF) + footer(110)), False),
 ]
 assert len(LAYOUTS) == N_LAYOUTS, "N_LAYOUTS anpassen"
 

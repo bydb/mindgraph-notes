@@ -4,6 +4,8 @@
 // 5b22cbb3 erhoben, bevor loop.ts oder skills.ts für das Regelwerk angefasst wurden.
 // Neu erhoben am 12.12.2026 (Systemprompt und Verläufe): neue Regel „kein internes Wort wie
 // Staging in der Abschlussnachricht“ — eine Änderung ohne Bezug zum Regelwerk.
+// Neu erhoben am 14.12.2026 (Werkzeugliste): write_pptx nennt die Plätze „Spalte n“ mit
+// Pflicht-Kopf — eine Änderung ohne Bezug zum Regelwerk.
 // Wer Systemprompt oder Werkzeuge aus anderem Grund ändert, erhebt sie neu — aber nie in
 // derselben Änderung, die am Regelwerk baut.
 
@@ -59,7 +61,7 @@ describe('Lauf ohne Regelwerk-Ordner', () => {
     expect(system.includes(vault)).toBe(false)
     const toolDefs = JSON.stringify(tools.map(t => ({ name: t.name, description: t.description, parameters: t.parameters })))
     expect(sha(system)).toBe('9e298551989a156efdf987e82eabfd154b9c9e1c1fe8283f74f6ce69adc4cf36')
-    expect(sha(toolDefs)).toBe('4969db62191f7555d189e871e761cd6fb2061a0bac7f45231b9348bc074322df')
+    expect(sha(toolDefs)).toBe('b063a14f3b248ad621b41f459af8f7336d03d704d4f4f63e5c3a654420eb09e1')
   })
 
   // F17: Runde 1 ohne Anhang allein deckt zu wenig ab. Die folgenden Fälle halten auch
@@ -98,7 +100,7 @@ describe('Lauf ohne Regelwerk-Ordner', () => {
       const transcript = transcriptOf(1)
       expect(transcript.includes(vault)).toBe(false)
       expect(sha(transcript)).toBe('f3aa0b8feebb375cc8b1bca006f88e05fb380e009e1ff48b057302f70cb8e493')
-      expect(sha(defsOf(0))).toBe('c80e1d1cc139facd05f7632fb3ac9bf65e107976de083b5e5f0bc3965509d032')
+      expect(sha(defsOf(0))).toBe('387a3d33a4a6117660158c0483e530f514c383390eb8d98fd4437140592d1ca4')
       expect([...agentRun.sources].sort()).toEqual(['[[Vorgabe Verleih]]', '[[innen]]'])
       expect(sha(JSON.stringify({ text: res.text, hit: res.hitMaxIterations }))).toBe('ece604e27327a7330bd9e828d4ac153a2c36af19c098b6bb8df66dc782dc7982')
     } finally {
@@ -114,7 +116,7 @@ describe('Lauf ohne Regelwerk-Ordner', () => {
     })
     await runNoteAgentLoop({ run: makeRun(), noteContent: '', agentMemory: '', chatOptions: { backend: 'ollama' } as never, onStep: vi.fn(), onContext: vi.fn() })
     expect(mockChat).toHaveBeenCalledTimes(20)
-    expect(sha(defsOf(19))).toBe('c0d4373432107ebd65333eb373c222885543f0a63f1b41a30a870c370b7a6881')
+    expect(sha(defsOf(19))).toBe('09283526e0cc9f4e954436f89a5382d323f4b814ddc55d94d5985bbb91a1e8d2')
     expect(sha(transcriptOf(19))).toBe('240c9ded7dfd20e2ccfbc70d76effce2567fe4c86745b89848c74e601bb46335')
   })
 
@@ -130,7 +132,7 @@ describe('Lauf ohne Regelwerk-Ordner', () => {
       }
     } as never)
     expect(sha(transcriptOf(0))).toBe('4504bf6b1313aade6228b9fdf1e3b0ac9be7c621f3730c30541ec92106ae9174')
-    expect(sha(defsOf(0))).toBe('4969db62191f7555d189e871e761cd6fb2061a0bac7f45231b9348bc074322df')
+    expect(sha(defsOf(0))).toBe('b063a14f3b248ad621b41f459af8f7336d03d704d4f4f63e5c3a654420eb09e1')
   })
 })
 

@@ -90,7 +90,7 @@ export interface PptxSlideInput {
   /** Schlüssel in `images` (Dateiname). */
   image?: string
   notes?: string
-  /** Karten, Schritte oder Kennzahlen — für Layouts mit Plätzen „Karte 1", „Schritt 1", „Kennzahl 1" … */
+  /** Karten, Schritte, Spalten oder Kennzahlen — für Layouts mit Plätzen „Karte 1", „Schritt 1", „Spalte 1", „Kennzahl 1" … */
   items?: PptxItem[]
   /** Merksatz für einen Platz „Kernaussage" (dunkler Balken) oder „Merksatz" (heller Hinweisbalken). */
   takeaway?: string
@@ -105,7 +105,7 @@ export interface PptxSlideInput {
 }
 
 export interface PptxItem {
-  /** Kleine Zeile über dem Titel (Karten), bei Kennzahlen die Rubrik. */
+  /** Kleine Zeile über dem Titel (Karten), bei Kennzahlen die Rubrik, bei „Spalte n" der Kopf im Band (Pflicht). */
   label?: string
   /** Kartentitel, Schritt-Titel oder bei Kennzahlen die Zahl selbst („100 %"). */
   title: string
@@ -725,11 +725,14 @@ function isKicker(p: PlaceholderInfo): boolean {
 }
 
 /**
- * Karten-, Schritt- und Kennzahl-Plätze: Text-Platzhalter mit Namen „Karte 1",
- * „Schritt 2", „Kennzahl 3" (oder englisch). Die Nummer bestimmt die Reihenfolge.
+ * Karten-, Schritt-, Spalten- und Kennzahl-Plätze: Text-Platzhalter mit Namen „Karte 1",
+ * „Schritt 2", „Spalte 1", „Kennzahl 3" (oder englisch). Die Nummer bestimmt die Reihenfolge.
+ * „Spalte n" hat ein farbiges Kopfband, das das Layout zeichnet: `label` ist dort Pflicht.
  * Wie die Dachzeile sind sie nie Inhaltsfläche für body/body2.
  */
-const ITEM_NAME_RE = /^\s*(karte|schritt|kennzahl|card|step|stat|item)\s*(\d+)\s*$/i
+const ITEM_NAME_RE = /^\s*(karte|schritt|spalte|kennzahl|card|step|column|stat|item)\s*(\d+)\s*$/i
+/** Spalten mit Kopfband: Band und Fläche stehen fest im Layout, der Kopf kommt aus `label`. */
+const COLUMN_NAME_RE = /^\s*(spalte|column)\b/i
 const TAKEAWAY_NAME_RE = /^\s*(kernaussage|merksatz|takeaway|key\s*message)(\s*\d+)?\s*$/i
 function isItemSlot(p: PlaceholderInfo): boolean {
   return (p.type === 'body' || p.type === 'obj') && ITEM_NAME_RE.test(p.name)
@@ -1349,9 +1352,9 @@ function xfrmXml(b: Box): string {
 
 // ── Folien bauen ───────────────────────────────────────────────────────────
 
-/** Schritt-Layouts zeichnen Ziffern fest ins Layout — dort muss die Anzahl genau passen (Codex F38). */
+/** Schritt- und Spalten-Layouts zeichnen Ziffern bzw. Kopfbänder fest ins Layout — dort muss die Anzahl genau passen (Codex F38). */
 function needsExactCount(layout: LayoutInfo): boolean {
-  return itemSlots(layout).some(p => /^\s*(schritt|step)\b/i.test(p.name))
+  return itemSlots(layout).some(p => /^\s*(schritt|step)\b/i.test(p.name) || COLUMN_NAME_RE.test(p.name))
 }
 
 function bestItemLayout(layouts: LayoutInfo[], slide: PptxSlideInput): LayoutInfo | undefined {
@@ -1656,7 +1659,40 @@ function notesSlideXml(text: string, lang: string, ph: { img: string; body: stri
   )
 }
 
-export async function buildPptxFromTemplate(templateBytes: Uint8Array, input: PptxBuildInput): Promise<PptxBuildResult> {
+/**
+ * Leere Grafikfelder gelten als nicht angegeben. Modelle, die das Schema ausfüllen statt
+ * auszuwählen, schicken auf jeder Folie `chart: {bars: []}` mit — die ganze Präsentation
+ * wurde deshalb dreimal hintereinander abgelehnt (lokaler Lauf, 14.12.2026). Leer heißt:
+ * kein einziger Balken, Abschnitt bzw. keine Station. Ein Diagramm mit EINEM Balken bleibt
+ * ein Fehler — das war ein Versuch, kein Platzhalter.
+ */
+const GRAPHIC_LISTS = [['chart', 'bars'], ['timeline', 'blocks'], ['flow', 'steps']] as const
+type GraphicKey = (typeof GRAPHIC_LISTS)[number][0]
+function dropEmptyGraphics(slides: PptxSlideInput[]): { slides: PptxSlideInput[]; dropped: Map<number, GraphicKey[]> } {
+  const dropped = new Map<number, GraphicKey[]>()
+  if (!Array.isArray(slides)) return { slides, dropped }
+  const out = slides.map((s, i) => {
+    if (!s || typeof s !== 'object') return s
+    let copy: PptxSlideInput | undefined
+    for (const [key, list] of GRAPHIC_LISTS) {
+      const g = s[key] as unknown
+      if (g === undefined || g === null) continue
+      const entries = typeof g === 'object' ? (g as Record<string, unknown>)[list] : undefined
+      const empty = typeof g === 'object' ? entries === undefined || entries === null || (Array.isArray(entries) && entries.length === 0) : g === '' || g === false
+      if (!empty) continue
+      copy ??= { ...s }
+      delete copy[key]
+      dropped.set(i, [...(dropped.get(i) ?? []), key])
+    }
+    return copy ?? s
+  })
+  return { slides: out, dropped }
+}
+const GRAPHIC_LABEL: Record<GraphicKey, string> = { chart: 'ein Balkendiagramm (chart mit bars)', timeline: 'eine Zeitleiste (timeline mit blocks)', flow: 'einen Ablauf (flow mit steps)' }
+
+export async function buildPptxFromTemplate(templateBytes: Uint8Array, rawInput: PptxBuildInput): Promise<PptxBuildResult> {
+  const cleaned = dropEmptyGraphics(rawInput?.slides)
+  const input: PptxBuildInput = cleaned.dropped.size ? { ...rawInput, slides: cleaned.slides } : rawInput
   const issues = validateInput(input)
   if (issues.length) throw new PptxInputError(issues)
   const lang = /^[a-z]{2}(-[A-Z]{2})?$/.test(input.lang ?? '') ? input.lang! : 'de-DE'
@@ -1669,7 +1705,13 @@ export async function buildPptxFromTemplate(templateBytes: Uint8Array, input: Pp
   input.slides.forEach((s, i) => {
     const l = resolveLayout(model, s, i)
     if (typeof l === 'string') issues.push(l)
-    else plans.push({ layout: l, input: s })
+    else {
+      // Ein beim Namen gewähltes Grafik-Layout mit leerem Feld bliebe sichtbar leer — das bleibt ein Fehler.
+      for (const key of cleaned.dropped.get(i) ?? []) {
+        if (l.areas?.[key]) issues.push(`Folie ${i + 1}: Layout "${l.name}" zeigt ${GRAPHIC_LABEL[key]} — das Feld ist leer; füllen oder ein anderes Layout wählen`)
+      }
+      plans.push({ layout: l, input: s })
+    }
   })
   // Webrecherche: eigene Quellenfolien des Modells raus, die App hängt die echte an.
   let droppedSourceSlides = 0
@@ -1914,6 +1956,11 @@ export async function buildPptxFromTemplate(templateBytes: Uint8Array, input: Pp
         items.forEach((it, k) => {
           const ph = slotsI[k]
           used.add(ph)
+          // Spalte mit Kopfband: ohne label stünde der dunkle Titel im farbigen Band.
+          if (COLUMN_NAME_RE.test(ph.name) && !it.label?.trim()) {
+            issues.push(`Folie ${n}, Spalte ${k + 1}: Layout "${layout.name}" zeigt ein Kopfband — label mit dem Spaltenkopf (ein bis drei Wörter) übergeben`)
+            return
+          }
           const [labelPt, titlePt, textPt] = [0, 1, 2].map(j => ph.levelPts?.[j] ?? ph.fontPt ?? 14)
           const textLines = (it.text ?? '').replace(/\r\n?/g, '\n').split('\n').map(l => l.trim()).filter(Boolean).map(l => l.replace(/^[-*•–]\s+/, '– '))
           const paras =
