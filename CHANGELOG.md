@@ -2,6 +2,20 @@
 
 Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert.
 
+## [1.4.34] - 2026-12-15
+
+**Auf dem Mac funktionieren automatische Updates jetzt auch mit großen Vaults.** Ab etwa 10 000 Dateien im Vault konnte ein bereitliegendes Update die App rund anderthalb Minuten nach jedem Start abstürzen lassen. Wer betroffen ist, installiert diese Version einmal von Hand über die Download-Seite; danach laufen Updates wieder von selbst.
+
+### Hintergrund
+
+- **Auslöser:** Die App stürzte auf einem Mac nach jedem Start ab, sobald ein Update geladen war. Das Update selbst war in Ordnung.
+- **Ursache:** Die Dateiüberwachung des Vaults hielt für jede Datei einen eigenen Dateizeiger offen. Ab rund 10 000 Dateien überschritt die App damit eine Grenze von macOS, ab der der eingebaute Update-Installer sein Entpack-Programm nicht mehr starten kann.
+- **Neue Dateiüberwachung auf dem Mac:** Sie nutzt jetzt einen einzigen Ereignisstrom des Systems für den ganzen Vault. An einem Vault mit rund 10 000 Dateien gemessen hält die App dafür 30 statt über 10 000 Dateien offen. Dateibaum, Editor und Sync bekommen dieselben Meldungen wie bisher.
+- **Absicherung:** Die App merkt sich, wenn die Übergabe an den Update-Installer nicht sauber endete. Beim nächsten Start versucht sie es dann nicht erneut, sondern bietet den Download von Hand an. Nach einer Installation von Hand oder einem macOS-Update darf der Installer es wieder versuchen.
+- **Windows und Linux:** Dort bleibt alles wie bisher; das Problem trat nur auf dem Mac auf.
+- **Für Betroffene:** Die Versionen bis 1.4.33 können sich bei einem großen Vault nicht selbst aktualisieren. Bitte diese Version einmal von der Download-Seite laden und in „Programme“ ziehen.
+- **Grenzen:** Nachgestellt und gemessen ist der Fehler mit einem Prüfprogramm; ein Update-Lauf zwischen zwei veröffentlichten Versionen mit großem Vault steht noch aus. Die Absicherung verhindert die Wiederholung eines Absturzes, nicht den ersten. Änderungen in Ordnern, die über eine Verknüpfung (Symlink) auf einen Ort außerhalb des Vaults zeigen, bemerkt die App auf dem Mac nicht mehr von selbst.
+
 ## [1.4.33] - 2026-12-15
 
 **Unter Linux erkennt die App jetzt die NVIDIA-Grafikkarte und richtet mit einem Klick das Modell Qwen4-35B-A3B über llama.cpp ein – ohne Administratorrechte.** Es genügt eine Karte ab 12 GB Grafikspeicher zusammen mit 32 GB Arbeitsspeicher oder eine Karte mit 24 GB. Danach verbindet sich die App von selbst, und der Modellserver startet auf Wunsch mit der App.
