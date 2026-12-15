@@ -2,6 +2,20 @@
 
 Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert.
 
+## [1.4.33] - 2026-12-15
+
+**Unter Linux erkennt die App jetzt die NVIDIA-Grafikkarte und richtet mit einem Klick das Modell Qwen4-35B-A3B über llama.cpp ein – ohne Administratorrechte.** Es genügt eine Karte ab 12 GB Grafikspeicher zusammen mit 32 GB Arbeitsspeicher oder eine Karte mit 24 GB. Danach verbindet sich die App von selbst, und der Modellserver startet auf Wunsch mit der App.
+
+### Hintergrund
+
+- **Auslöser:** Die Ein-Klick-Einrichtung für Qwen 4 gab es bisher auf dem Mac (llama.cpp) und unter Windows (PolyStrata). Unter Linux blieb nur der Weg über Ollama oder ein von Hand gestarteter Server.
+- **Erkennung:** Unter Einstellungen → KI & Modelle nennt die Karte „Empfehlung für diesen Rechner“ Grafikkarte, Grafikspeicher und Arbeitsspeicher. Passt das Modell, erscheint „Mit einem Klick einrichten“; sonst sagt die Karte, woran es liegt, und verweist auf Ollama.
+- **Was der Klick tut:** Ein Terminal-Fenster öffnet sich, lädt llama.cpp samt den nötigen CUDA-Bibliotheken von GitHub (knapp 1 GB, in einem festen, per Prüfsumme geprüften Stand) und danach das Modell (etwa 32 GB). Alles liegt im Benutzerordner. Das Fenster bleibt als Modellserver offen; Schließen beendet ihn.
+- **Keine Einstellungen je Karte:** llama.cpp verteilt das Modell beim Start selbst. Auf einer Karte mit 24 GB liegt es ganz im Grafikspeicher. Auf einer Karte mit 12 oder 16 GB liegt ein Teil dort, den Rest rechnet der Prozessor aus dem Arbeitsspeicher; das läuft langsamer.
+- **Voraussetzung:** Rechner mit x86-64-Prozessor und NVIDIA-Treiber 535 oder neuer. CUDA muss nicht installiert sein.
+- **Kontextfenster:** Den Regler für das Kontextfenster und den Neustart des Servers gibt es jetzt auch unter Linux.
+- **Grenzen:** Auf einem Linux-Rechner mit NVIDIA-Karte ist dieser Weg noch nicht erprobt; geprüft ist das Einrichtungsskript in einer Linux-Testumgebung ohne Grafikkarte. Geschwindigkeit und Qualität sind unter Linux nicht gemessen, die Messwerte stammen von einem Mac mit 32 GB. Die Snap-Fassung kann kein Terminal-Fenster öffnen; dafür bitte die .deb-Fassung oder das AppImage verwenden. Karten von AMD und Intel werden nicht erkannt.
+
 ## [1.4.32] - 2026-12-14
 
 **Unter Windows richtet die App jetzt mit einem Klick das Modell Qwen4-35B-A3B über PolyStrata ein – auf Rechnern mit einer NVIDIA-Karte ab 16 GB Grafikspeicher und 32 GB Arbeitsspeicher.** Auf einer Karte mit 24 GB liegt das Modell ganz im Grafikspeicher. Rechner mit weniger Arbeitsspeicher oder kleinerer Karte bekommen wie bisher Inkling 2 Mini; die Prüfliste sagt, warum.
