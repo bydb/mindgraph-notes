@@ -1,4 +1,4 @@
-// Empfehlung für diesen Rechner und Ein-Klick-Einrichtung von llama.cpp (macOS).
+// Empfehlung für diesen Rechner und Ein-Klick-Einrichtung von llama.cpp (macOS; Linux x64 mit NVIDIA-Karte).
 //
 // Die Entscheidungen stehen pur und getestet in shared/llamacppSetup.ts. Hier nur, was den
 // Rechner anfasst.
@@ -19,12 +19,13 @@ import { app, ipcMain, shell, type IpcMainInvokeEvent } from 'electron'
 import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
-import { execFile } from 'child_process'
+import { execFile, spawn } from 'child_process'
 import {
-  classifyLlamaCppProbe, isOwnLlamaCppProcess, isOwnLlamaCppScript, llamacppCommandLine, llamacppContextFor, llamacppLegacyLayoutValid, llamacppSetupStep, llamacppStartScript, recommendLocalSetup,
-  LLAMACPP_BINARY_PLACES, LLAMACPP_LOCAL_BUILD_DIR, LLAMACPP_LOCAL_DIR, LLAMACPP_SCRIPT_NAME,
-  type LlamaCppActionResult, type LlamaCppPlan, type LlamaCppProbeResult, type LocalSetupFacts
+  classifyLlamaCppProbe, isOwnLlamaCppProcess, isOwnLlamaCppScript, llamacppCommandLine, llamacppContextFor, llamacppLegacyLayoutValid, llamacppLinuxBuildDir, llamacppLinuxStartScript, llamacppSetupStep, llamacppSetupSupported, llamacppStartScript, recommendLocalSetup,
+  LINUX_TERMINALS, LLAMACPP_BINARY_PLACES, LLAMACPP_LINUX_SCRIPT_NAME, LLAMACPP_LOCAL_BUILD_DIR, LLAMACPP_LOCAL_DIR, LLAMACPP_SCRIPT_NAME,
+  type LlamaCppActionResult, type LlamaCppPlan, type LlamaCppProbeResult, type LocalRecommendation, type LocalSetupFacts, type LocalSetupGpu
 } from '../../shared/llamacppSetup'
+import { parseNvidiaSmiGpus } from '../../shared/polystrataSetup'
 import { LLAMACPP_DEFAULT_PORT, localServerBaseUrl } from '../../shared/localServer'
 import { fetchLocalServerContext } from '../llm/localServerProps'
 
@@ -42,10 +43,12 @@ function run(file: string, args: string[]): Promise<string> {
 }
 
 const commandOf = async (pid: number): Promise<string> => (await run('/bin/ps', ['-o', 'args=', '-p', String(pid)])).trim()
+// macOS legt lsof nach /usr/sbin, Linux nach /usr/bin. Fehlt es, heißt das „nichts gefunden“.
+const LSOF = process.platform === 'darwin' ? '/usr/sbin/lsof' : '/usr/bin/lsof'
 
 /** Unser Server auf unserem Port: PID des Servers und — falls er aus unserem Startskript läuft — die des Skripts. */
 async function findOwnServer(): Promise<{ pid: number; scriptPid: number | null } | null> {
-  const out = await run('/usr/sbin/lsof', ['-nP', `-iTCP@127.0.0.1:${LLAMACPP_DEFAULT_PORT}`, '-sTCP:LISTEN', '-t'])
+  const out = await run(LSOF, ['-nP', `-iTCP@127.0.0.1:${LLAMACPP_DEFAULT_PORT}`, '-sTCP:LISTEN', '-t'])
   for (const line of out.split('\n')) {
     const pid = Number(line.trim())
     if (!Number.isInteger(pid) || pid <= 1) continue
@@ -57,13 +60,56 @@ async function findOwnServer(): Promise<{ pid: number; scriptPid: number | null 
   return null
 }
 
-const portFree = async (): Promise<boolean> => (await run('/usr/sbin/lsof', ['-nP', `-iTCP:${LLAMACPP_DEFAULT_PORT}`, '-sTCP:LISTEN', '-t'])).trim() === ''
+const portFree = async (): Promise<boolean> => (await run(LSOF, ['-nP', `-iTCP:${LLAMACPP_DEFAULT_PORT}`, '-sTCP:LISTEN', '-t'])).trim() === ''
 const wait = (ms: number): Promise<void> => new Promise(r => setTimeout(r, ms))
 
 const scriptDir = (): string => path.join(app.getPath('userData'), 'llamacpp')
 
-function readFacts(): LocalSetupFacts {
-  return { platform: process.platform, arch: process.arch, totalRamBytes: os.totalmem() }
+// Die Karte ändert sich im laufenden Programm nicht; nur ein Fund wird gemerkt (ein Treiber kann
+// nachinstalliert werden, während die App offen ist).
+let knownGpu: LocalSetupGpu | null = null
+
+/** Linux: die NVIDIA-Karte mit dem meisten Grafikspeicher, wie `nvidia-smi` sie meldet. Liest nur. */
+async function readLinuxGpu(): Promise<LocalSetupGpu | null> {
+  if (knownGpu) return knownGpu
+  for (const file of ['nvidia-smi', '/usr/bin/nvidia-smi']) {
+    const gpus = parseNvidiaSmiGpus(await run(file, ['--query-gpu=name,memory.total,driver_version', '--format=csv,noheader,nounits']))
+    if (gpus) {
+      knownGpu = gpus.reduce((best, g) => (g.vramBytes > best.vramBytes ? g : best))
+      return knownGpu
+    }
+  }
+  return null
+}
+
+async function readFacts(): Promise<LocalSetupFacts> {
+  const facts: LocalSetupFacts = { platform: process.platform, arch: process.arch, totalRamBytes: os.totalmem() }
+  if (process.platform === 'linux') facts.gpu = await readLinuxGpu()
+  return facts
+}
+
+/**
+ * Skript in einem sichtbaren Terminal-Fenster öffnen (Linux). `shell.openPath` öffnete es dort im
+ * Texteditor. Programm und Angaben sind fest (`LINUX_TERMINALS`), gestartet wird ohne Shell.
+ */
+async function openInLinuxTerminal(script: string): Promise<string> {
+  // Die Snap-Fassung ist eingesperrt und darf kein Terminal des Rechners starten.
+  if (process.env.SNAP) return 'Die Snap-Fassung von MindGraph kann kein Terminal-Fenster öffnen. Bitte die .deb-Fassung oder das AppImage verwenden.'
+  // Suchweg der App nicht an den Modellserver vererben (AppImage setzt eigene Bibliothekswege).
+  const env = { ...process.env }
+  delete env.LD_LIBRARY_PATH
+  delete env.LD_PRELOAD
+  for (const terminal of LINUX_TERMINALS) {
+    const file = ['/usr/bin', '/usr/local/bin', '/bin'].map(dir => path.join(dir, terminal.program)).find(f => fs.existsSync(f))
+    if (!file) continue
+    const started = await new Promise<boolean>(resolve => {
+      const child = spawn(file, terminal.args(script), { detached: true, stdio: 'ignore', env })
+      child.once('error', () => resolve(false))
+      child.once('spawn', () => { child.unref(); resolve(true) })
+    })
+    if (started) return ''
+  }
+  return 'Es wurde kein Terminal-Programm gefunden (gesucht: x-terminal-emulator, gnome-terminal, konsole, xfce4-terminal, xterm).'
 }
 
 async function freeDisk(): Promise<number | null> {
@@ -95,7 +141,12 @@ function hasServerBinary(dir: string, depth = 4, skip?: string): boolean {
   return false
 }
 
-function isInstalled(): boolean {
+function isInstalled(recommendation: LocalRecommendation): boolean {
+  if (process.platform === 'linux') {
+    // Nur das Paket, das zum Treiber passt; ein llama-server aus dem Suchpfad zählt nicht (kann ohne CUDA gebaut sein).
+    const build = recommendation.runtime === 'llamacpp' ? recommendation.plan.linuxBuild : undefined
+    return !!build && hasServerBinary(path.join(scriptDir(), llamacppLinuxBuildDir(build)))
+  }
   if (LLAMACPP_BINARY_PLACES.some(p => fs.existsSync(p))) return true
   if (hasServerBinary(path.join(scriptDir(), LLAMACPP_LOCAL_BUILD_DIR))) return true
   // Altbestand aus 1.4.26: ohne Stand-Ordner, nur solange der Stand derselbe ist.
@@ -129,10 +180,11 @@ export function registerLlamaCppIpc(deps: LlamaCppIpcDeps): void {
     try {
       const dir = scriptDir()
       await fs.promises.mkdir(dir, { recursive: true })
-      const script = path.join(dir, LLAMACPP_SCRIPT_NAME)
-      await fs.promises.writeFile(script, llamacppStartScript(plan, contextTokens), { mode: 0o755 })
+      const linux = process.platform === 'linux'
+      const script = path.join(dir, linux ? LLAMACPP_LINUX_SCRIPT_NAME : LLAMACPP_SCRIPT_NAME)
+      await fs.promises.writeFile(script, linux ? llamacppLinuxStartScript(plan, contextTokens) : llamacppStartScript(plan, contextTokens), { mode: 0o755 })
       await fs.promises.chmod(script, 0o755)
-      const failure = await shell.openPath(script)
+      const failure = linux ? await openInLinuxTerminal(script) : await shell.openPath(script)
       if (failure) return { ok: false, error: failure }
       lastStartAt = Date.now()
       return { ok: true }
@@ -145,7 +197,7 @@ export function registerLlamaCppIpc(deps: LlamaCppIpcDeps): void {
 
   ipcMain.handle('llamacpp-probe', async (event): Promise<LlamaCppProbeResult | null> => {
     if (!deps.isTrustedSender(event)) return null
-    const facts = readFacts()
+    const facts = await readFacts()
     const recommendation = recommendLocalSetup(facts)
     const [freeDiskBytes, server, contextWanted] = await Promise.all([freeDisk(), readServer(), wantedContext()])
     // Nur bei unserem laufenden Server nachfragen — sonst hieße ein fremdes `/props` „unser Fenster“.
@@ -154,7 +206,7 @@ export function registerLlamaCppIpc(deps: LlamaCppIpcDeps): void {
       facts,
       recommendation,
       freeDiskBytes,
-      installed: isInstalled(),
+      installed: isInstalled(recommendation),
       port: LLAMACPP_DEFAULT_PORT,
       server,
       command: recommendation.runtime === 'llamacpp' ? llamacppCommandLine(recommendation.plan, contextWanted) : null,
@@ -167,8 +219,8 @@ export function registerLlamaCppIpc(deps: LlamaCppIpcDeps): void {
   // lädt beim ersten Start das Modell und bleibt als Server offen.
   ipcMain.handle('llamacpp-setup', async (event): Promise<LlamaCppActionResult> => {
     if (!deps.isTrustedSender(event)) return { ok: false, error: 'Nicht erlaubt.' }
-    if (process.platform !== 'darwin') return { ok: false, error: 'Die Ein-Klick-Einrichtung von llama.cpp gibt es bisher nur für macOS.' }
-    const recommendation = recommendLocalSetup(readFacts())
+    if (!llamacppSetupSupported(process.platform)) return { ok: false, error: 'Die Ein-Klick-Einrichtung von llama.cpp gibt es bisher nur für macOS und Linux.' }
+    const recommendation = recommendLocalSetup(await readFacts())
     if (recommendation.runtime !== 'llamacpp') return { ok: false, error: 'Für diesen Rechner wird llama.cpp nicht empfohlen.' }
     const step = llamacppSetupStep(await readServer())
     if (step === 'foreign') {
@@ -183,8 +235,8 @@ export function registerLlamaCppIpc(deps: LlamaCppIpcDeps): void {
   // und vorher unser Startskript, das ihn sonst nach 15 Sekunden mit den alten Angaben neu startet.
   ipcMain.handle('llamacpp-restart', async (event): Promise<LlamaCppActionResult> => {
     if (!deps.isTrustedSender(event)) return { ok: false, error: 'Nicht erlaubt.' }
-    if (process.platform !== 'darwin') return { ok: false, error: 'Den llama.cpp-Server kann die App bisher nur unter macOS neu starten.' }
-    const recommendation = recommendLocalSetup(readFacts())
+    if (!llamacppSetupSupported(process.platform)) return { ok: false, error: 'Den llama.cpp-Server kann die App bisher nur unter macOS und Linux neu starten.' }
+    const recommendation = recommendLocalSetup(await readFacts())
     if (recommendation.runtime !== 'llamacpp') return { ok: false, error: 'Für diesen Rechner wird llama.cpp nicht empfohlen.' }
     const step = llamacppSetupStep(await readServer())
     if (step === 'foreign') return { ok: false, error: `Auf Port ${LLAMACPP_DEFAULT_PORT} antwortet ein anderes Programm, nicht der Server von MindGraph. Es wurde nichts beendet.` }
