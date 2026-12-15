@@ -78,7 +78,6 @@ if (!hasInstanceLock) {
 // Lazy-loaded native/heavy Module — beim Start nicht eager geladen (8-GB-Startup-Optimierung).
 // node-pty (natives Addon), chokidar (fsevents), electron-updater, SyncEngine (ws) und
 // ReMarkableService werden erst beim ersten Bedarf importiert.
-type FSWatcher = import('chokidar').FSWatcher
 let _chokidar: typeof import('chokidar') | null = null
 async function getChokidar(): Promise<typeof import('chokidar')> {
   if (!_chokidar) _chokidar = await import('chokidar')
@@ -135,6 +134,7 @@ import { registerPolystrataIpc } from './polystrata/ipc'
 import { registerLlamaCppIpc } from './llamacpp/ipc'
 import { classifyModelsResponse, localServerBaseUrl, type LocalModelsResult } from '../shared/localServer'
 import { registerUpdateIpc } from './update/ipc'
+import { watchVaultTree } from './vaultWatcher/treeWatcher'
 import { registerNoteAgentIpc, classifyAgentRoute } from './noteAgent/ipc'
 import { recordLlmRun, getLlmRuns, setTelemetryVault, collectRunTotals } from './llm/telemetry'
 import { buildPetrolChatSystemPrompt, sanitizeWebTopics, webTopicsBlock } from './llm/petrolChatPrompt'
@@ -877,7 +877,7 @@ function buildPluginHostServices(): HostServices {
 }
 
 let mainWindow: BrowserWindow | null = null
-let fileWatcher: FSWatcher | null = null
+let fileWatcher: { close(): unknown } | null = null
 
 // Vault-RAG (quellenbelegter Chat über den ganzen Vault, Phase 1): ein Manager pro
 // Prozess, Vault-Wechsel über den Watcher. Lazy, weil app.getPath erst nach der
@@ -7532,12 +7532,6 @@ ipcMain.on('watch-directory', async (_event, dirPath: string) => {
     fileWatcher.close()
   }
 
-  const { watch } = await getChokidar()
-  fileWatcher = watch(dirPath, {
-    ignored: /(^|[\/\\])\../,
-    persistent: true,
-    ignoreInitial: true
-  })
   // Vault-RAG folgt dem Watcher: gleicher Vault, gleiche Ereignisquelle (kein zweiter Watcher).
   // Nach dem Setzen EIN Abgleich im Hintergrund (Codex F11: erst nach abgeschlossenem setVault,
   // für genau diesen Vault). Verzögert, damit der App-Start nicht mit einem Datei-Scan
@@ -7546,8 +7540,8 @@ ipcMain.on('watch-directory', async (_event, dirPath: string) => {
     getVaultRagManager().scheduleReconcile(dirPath, 'open', VAULT_RECONCILE_OPEN_DELAY_MS)
   })
 
-  fileWatcher.on('all', (eventName, filePath) => {
-    if (typeof filePath === 'string') getVaultRagManager().noteFileEvent(dirPath, eventName, filePath)
+  const onVaultFileEvent = (eventName: string, filePath: string): void => {
+    getVaultRagManager().noteFileEvent(dirPath, eventName, filePath)
     // ALLE Änderungen melden, nicht nur `.md`. Vorher fiel hier alles andere
     // weg — Bilder, PDFs, die HTML-Seiten und Tabellen des Agenten und auch
     // neue Ordner (`addDir`). Sie tauchten im Dateibaum erst nach einem
@@ -7556,7 +7550,7 @@ ipcMain.on('watch-directory', async (_event, dirPath: string) => {
     mainWindow?.webContents.send('file-changed', eventName, filePath)
 
     // Notify sync engine of file changes (debounced in pushFile)
-    if (syncEngine && syncEngine.isInitialized() && typeof filePath === 'string') {
+    if (syncEngine && syncEngine.isInitialized()) {
       const relativePath = path.relative(dirPath, filePath).replace(/\\/g, '/')
       if (
         !relativePath.startsWith('.trash/') &&
@@ -7568,7 +7562,25 @@ ipcMain.on('watch-directory', async (_event, dirPath: string) => {
         })
       }
     }
-  })
+  }
+
+  // macOS: ein einziger Ereignisstrom statt eines Dateizeigers je Datei (main/vaultWatcher/treeWatcher.ts).
+  // chokidar trieb den Prozess bei großen Vaults über die Zeigergrenze, an der der Update-Installer
+  // scheitert. Windows und Linux bleiben bei chokidar — dort gibt es das Problem nicht.
+  if (process.platform === 'darwin') {
+    fileWatcher = watchVaultTree(dirPath, onVaultFileEvent)
+  } else {
+    const { watch } = await getChokidar()
+    const chokidarWatcher = watch(dirPath, {
+      ignored: /(^|[\/\\])\../,
+      persistent: true,
+      ignoreInitial: true
+    })
+    chokidarWatcher.on('all', (eventName, filePath) => {
+      if (typeof filePath === 'string') onVaultFileEvent(eventName, filePath)
+    })
+    fileWatcher = chokidarWatcher
+  }
 })
 
 ipcMain.on('unwatch-directory', () => {

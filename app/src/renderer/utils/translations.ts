@@ -2678,6 +2678,7 @@ const translations = {
     'update.downloading': 'Wird heruntergeladen... {percent}%',
     'update.restart': 'Neu starten',
     'update.ready': 'Update bereit — jetzt neu starten?',
+    'update.installerFailed': 'Version {version} lässt sich hier nicht automatisch installieren. Bitte von Hand laden.',
     'update.checking': 'Suche nach Updates...',
 
     // Quiz / Spaced Repetition
@@ -6300,6 +6301,7 @@ const translations = {
     'update.downloading': 'Downloading... {percent}%',
     'update.restart': 'Restart',
     'update.ready': 'Update ready — restart now?',
+    'update.installerFailed': 'Version {version} cannot be installed automatically here. Please download it manually.',
     'update.checking': 'Checking for updates...',
 
     // Quiz / Spaced Repetition

@@ -22,6 +22,20 @@ export const UpdateNotification: React.FC = () => {
         setUpdateAvailable({ available: true, version: info.version, autoUpdate: true })
       })
     }
+    // Der eingebaute Installer ist gescheitert: kein „Neu starten“ anbieten, sondern den Download.
+    if (window.electronAPI.onAutoUpdateInstallerFailed) {
+      window.electronAPI.onAutoUpdateInstallerFailed((info) => {
+        setDownloadProgress(null)
+        setUpdateReady(false)
+        setUpdateAvailable({
+          available: true,
+          version: info.version,
+          releaseUrl: info.releaseUrl,
+          autoUpdate: false,
+          manualReason: 'installer-failed'
+        })
+      })
+    }
   }, [setUpdateAvailable])
 
   if (!updateAvailable?.available) return null
@@ -48,6 +62,9 @@ export const UpdateNotification: React.FC = () => {
   const getStatusText = () => {
     if (downloadProgress !== null) {
       return t('update.downloading', { percent: String(downloadProgress) })
+    }
+    if (updateAvailable.manualReason === 'installer-failed') {
+      return t('update.installerFailed', { version: updateAvailable.version || '' })
     }
     if (updateReady) {
       return t('update.ready')

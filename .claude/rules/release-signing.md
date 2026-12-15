@@ -52,6 +52,16 @@ paths:
 - Jetzt laden beide Builds ihre yml hoch, der Release-Job führt sie mit `.github/scripts/merge-latest-mac.mjs` zusammen und löscht die x64-Kopie. Das Skript bricht ab, wenn die Versionen abweichen oder die Listen vertauscht sind — dann fällt das Release, statt still kaputt zu gehen.
 - Gegenprobe nach jedem Release: `gh release download vX -p latest-mac.yml -O -` muss arm64- UND x64-Einträge zeigen.
 
+## macOS: Absicherung gegen einen abstürzenden Installer (seit 15.12.2026)
+
+- Squirrel konnte sein Entpack-Programm nicht starten („Ungültige Dateibeschreibung“) und riss die App etwa anderthalb Minuten nach JEDEM Start mit, solange ein geladenes Update anlag (real, 1.4.32 → 1.4.33).
+- **Ursache: zu viele offene Dateien im Main-Prozess.** chokidar 5 hält je überwachter Datei einen Dateizeiger offen (kein FSEvents mehr); der Vault des Nutzers lag bei 10 180. Ab Nummer 10 240 (`OPEN_MAX`) scheitert Squirrels `NSTask`. Nachgestellt mit einem Mini-Programm: bis 2 000 offene Dateien entpackt Squirrel, ab 11 000 kommt genau diese Meldung — in Electron 42.11.18 UND 45.7.0, ein Electron-Update behebt es also nicht. Das macOS-Update vom Vortag war Zufall.
+- **Abhilfe seit 15.12.2026:** unter macOS überwacht `main/vaultWatcher/treeWatcher.ts` den Vault mit EINEM FSEvents-Strom (`fs.watch` rekursiv) und leitet add/change/unlink/addDir/unlinkDir aus dem Vergleich mit dem gemerkten Stand ab (`classifyChange`, getestet; Änderung nur bei anderer Zeit oder Größe, sonst meldet FSEvents jede Metadaten-Berührung). Gemessen am Vault des Nutzers: 30 statt 10 198 offene Dateien, Installer entpackt. Windows und Linux bleiben bei chokidar. **Nicht auf chokidar zurückstellen** und keinen zweiten Wächter mit einem Zeiger je Datei einführen. Grenze: Inhalte hinter Ordner-Symlinks, die aus dem Vault zeigen, werden nicht gemeldet.
+- `main/update/ipc.ts` schreibt deshalb unmittelbar vor der Übergabe an Squirrel `update-handover.json` ins Profil (`shared/updateHandover.ts`, getestet). Squirrel meldet Erfolg oder die App wird regulär beendet → Vermerk weg. Liegt er beim nächsten Start noch (Absturz) oder steht er auf `failed` (Squirrel meldete den Fehler selbst), lädt und installiert die App nichts mehr selbst und bietet die Release-Seite an (`manualReason: 'installer-failed'`). Gilt nur für dieselbe App- UND macOS-Version.
+- **Fängt nicht den ersten Absturz ab**, nur die Wiederholung. Wirkt erst ab der Version, die es enthält.
+- **Am echten Absturz nicht nachgewiesen** (nur Typprüfung + Tests der Entscheidungslogik): dafür braucht es einen richtig signierten Build mit niedrigerer Version als das neueste Release. Ein ad hoc signierter `npm run pack`-Build hängt an der Schlüsselbund-Abfrage.
+- **Testfalle:** `MINDGRAPH_USER_DATA_DIR` wirkt nur ungepackt. Ein gepackter Build (auch die installierte App aus dem Terminal) nimmt damit das ECHTE Profil; isolieren geht dort nur mit `--args --user-data-dir=<Ordner>`.
+
 ## Snap Store
 
 - **Snap Name**: `mindgraph-notes` (registriert auf snapcraft.io)

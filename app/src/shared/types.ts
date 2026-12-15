@@ -278,6 +278,8 @@ export interface UpdateInfo {
   body?: string
   error?: boolean
   autoUpdate?: boolean
+  /** Der eingebaute Installer ist zuletzt gescheitert — nur Download von Hand (shared/updateHandover.ts). */
+  manualReason?: 'installer-failed'
 }
 
 // Quiz / Spaced Repetition Types
@@ -1377,6 +1379,7 @@ export interface ElectronAPI {
   onAutoUpdateAvailable: (callback: (info: { version: string }) => void) => void;
   onAutoUpdateProgress: (callback: (progress: { percent: number }) => void) => void;
   onAutoUpdateDownloaded: (callback: (info: { version: string }) => void) => void;
+  onAutoUpdateInstallerFailed: (callback: (info: { version: string; releaseUrl: string }) => void) => void;
 
   // Quiz / Spaced Repetition
   quizGenerateQuestions: (model: string, content: string, count: number, sourcePath: string, cloud?: { model: string; provider?: 'openrouter' | 'llmbase' } | null) => Promise<{
