@@ -714,6 +714,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onAutoUpdateDownloaded: (callback: (info: { version: string }) => void) => {
     ipcRenderer.on('auto-update-downloaded', (_event, info) => callback(info))
   },
+  onAutoUpdateInstallerFailed: (callback: (info: { version: string; releaseUrl: string }) => void) => {
+    ipcRenderer.on('auto-update-installer-failed', (_event, info) => callback(info))
+  },
 
   // Quiz / Spaced Repetition
   quizGenerateQuestions: (model: string, content: string, count: number, sourcePath: string, cloud?: { model: string } | null) =>

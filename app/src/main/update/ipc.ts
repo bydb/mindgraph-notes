@@ -4,9 +4,19 @@
 // in registerUpdateIpc() angemeldet, nicht beim Import (siehe main/email/ipc.ts).
 // Das Hauptfenster kommt über UpdateIpcDeps herein — index.ts ist der Einstiegspunkt
 // und lässt sich von hier aus nicht importieren.
-import { app, BrowserWindow, ipcMain } from 'electron'
+import { app, autoUpdater as nativeUpdater, BrowserWindow, ipcMain } from 'electron'
+import fs from 'fs'
+import path from 'path'
 import { isUpdateCheckDisabledByEnv } from '../../shared/updateCheckPolicy'
 import { updateModeFor } from '../../shared/updateMode'
+import {
+  UPDATE_HANDOVER_FILE,
+  parseUpdateHandover,
+  releasePageUrl,
+  shouldSkipInstaller,
+  type UpdateHandoverState,
+  type UpdateHandoverStatus
+} from '../../shared/updateHandover'
 
 export interface UpdateIpcDeps {
   getMainWindow: () => BrowserWindow | null
@@ -14,6 +24,94 @@ export interface UpdateIpcDeps {
 
 let deps: UpdateIpcDeps | null = null
 const mainWindowRef = (): BrowserWindow | null => deps?.getMainWindow() ?? null
+
+// ── Absicherung gegen einen abstürzenden Installer (macOS, shared/updateHandover.ts) ──
+// electron-updater reicht ein geladenes Update unter macOS sofort an Squirrel weiter. Stürzt
+// der dabei ab, passierte das bei jedem Start erneut. Der Vermerk im Profil bricht die Schleife.
+const handoverGuardActive = process.platform === 'darwin'
+const handoverFile = (): string => path.join(app.getPath('userData'), UPDATE_HANDOVER_FILE)
+
+function readHandover(): UpdateHandoverState | null {
+  try {
+    return parseUpdateHandover(fs.readFileSync(handoverFile(), 'utf-8'))
+  } catch {
+    return null
+  }
+}
+
+// Synchron: die Übergabe an Squirrel folgt unmittelbar auf das Ereignis, der Vermerk muss
+// vorher auf der Platte liegen.
+function writeHandover(status: UpdateHandoverStatus, version: string): void {
+  const state: UpdateHandoverState = {
+    status,
+    version,
+    fromVersion: app.getVersion(),
+    osVersion: process.getSystemVersion(),
+    at: new Date().toISOString()
+  }
+  try {
+    fs.writeFileSync(handoverFile(), JSON.stringify(state, null, 2), 'utf-8')
+  } catch (error) {
+    console.error('[AutoUpdate] Übergabe-Vermerk nicht schreibbar:', error)
+  }
+}
+
+function clearHandover(): void {
+  try {
+    fs.rmSync(handoverFile(), { force: true })
+  } catch (error) {
+    console.error('[AutoUpdate] Übergabe-Vermerk nicht löschbar:', error)
+  }
+}
+
+// Einmal je Lauf entschieden: ein Vermerk, der in DIESEM Lauf entsteht, sperrt erst den nächsten.
+let _installerSkipped: boolean | null = null
+function installerSkipped(): boolean {
+  if (!handoverGuardActive) return false
+  if (_installerSkipped === null) {
+    _installerSkipped = shouldSkipInstaller(readHandover(), app.getVersion(), process.getSystemVersion())
+    if (_installerSkipped) {
+      console.warn('[AutoUpdate] Letzte Übergabe an den Installer endete nicht sauber — Updates nur noch als Download von Hand')
+    }
+  }
+  return _installerSkipped
+}
+
+// Läuft gerade eine Übergabe (Vermerk 'started' aus diesem Lauf)?
+let _handoverRunningFor: string | null = null
+
+function setupHandoverGuard(updater: import('electron-updater').AppUpdater): void {
+  if (!handoverGuardActive) return
+  // electron-updater meldet 'update-downloaded' unmittelbar VOR der Übergabe an Squirrel.
+  updater.on('update-downloaded', (info) => {
+    _handoverRunningFor = info.version
+    writeHandover('started', info.version)
+  })
+  // Squirrel hat entpackt und geprüft: Übergabe gelungen.
+  nativeUpdater.on('update-downloaded', () => {
+    _handoverRunningFor = null
+    clearHandover()
+  })
+  // Squirrel meldet selbst einen Fehler: festhalten und im Fenster den Download anbieten.
+  nativeUpdater.on('error', (error) => {
+    if (_handoverRunningFor === null) return
+    const version = _handoverRunningFor
+    _handoverRunningFor = null
+    console.error('[AutoUpdate] Installer meldet Fehler:', error?.message)
+    writeHandover('failed', version)
+    mainWindowRef()?.webContents.send('auto-update-installer-failed', {
+      version,
+      releaseUrl: releasePageUrl(version)
+    })
+  })
+  // Reguläres Beenden während der Übergabe ist kein Absturz.
+  app.on('before-quit', () => {
+    if (_handoverRunningFor !== null) {
+      _handoverRunningFor = null
+      clearHandover()
+    }
+  })
+}
 
 // electron-updater: Modul lazy + Listener/Config nur einmal aufsetzen.
 let _autoUpdaterConfigured = false
@@ -31,12 +129,14 @@ async function ensureAutoUpdater(): Promise<import('electron-updater').AppUpdate
   }
   if (!_autoUpdaterConfigured) {
     _autoUpdaterConfigured = true
-    autoUpdater.autoDownload = true
+    // Nach einer missglückten Übergabe (siehe oben) lädt und installiert die App nichts mehr selbst.
+    autoUpdater.autoDownload = !installerSkipped()
     // Windows: nur auf Klick installieren, nicht still beim Beenden. Das Setup liegt unter
     // „Programme“ für alle Benutzer (nsis.perMachine) — jede Installation fragt nach
     // Administratorrechten. Diese Rückfrage soll direkt auf den Klick „Neu starten“ folgen,
     // nicht unerwartet nach jedem Schließen der App auftauchen.
-    autoUpdater.autoInstallOnAppQuit = process.platform !== 'win32'
+    autoUpdater.autoInstallOnAppQuit = process.platform !== 'win32' && !installerSkipped()
+    setupHandoverGuard(autoUpdater)
     // Channel hart auf `latest` zwingen: Ohne Override leitet electron-updater aus einem
     // evtl. "-beta"-Suffix der INSTALLIERTEN Version den Channel `beta` ab und fragt
     // `beta-mac.yml` ab → 404 → Update-Check scheitert still. Wir veröffentlichen nur noch
@@ -120,6 +220,15 @@ export function registerUpdateIpc(d: UpdateIpcDeps): void {
           const latestVersion = result.updateInfo.version
           const currentVersion = app.getVersion()
           if (latestVersion !== currentVersion && compareVersions(latestVersion, currentVersion) > 0) {
+            if (installerSkipped()) {
+              return {
+                available: true,
+                version: latestVersion,
+                releaseUrl: releasePageUrl(latestVersion),
+                autoUpdate: false,
+                manualReason: 'installer-failed' as const
+              }
+            }
             return {
               available: true,
               version: latestVersion,
@@ -174,6 +283,7 @@ export function registerUpdateIpc(d: UpdateIpcDeps): void {
 
   // Install downloaded update and restart (macOS + Windows-Setup)
   ipcMain.handle('install-update', async () => {
+    if (installerSkipped()) return false
     if (updateModeFor(process.platform, process.env) === 'auto') {
       const autoUpdater = await ensureAutoUpdater()
       // isSilent=true: unter Windows ohne Installer-Assistent (nur die Rückfrage nach
@@ -186,6 +296,7 @@ export function registerUpdateIpc(d: UpdateIpcDeps): void {
 
   ipcMain.handle('download-update', async () => {
     if (isUpdateCheckDisabledByEnv(process.env)) return false
+    if (installerSkipped()) return false
     try {
       const autoUpdater = await ensureAutoUpdater()
       await autoUpdater.downloadUpdate()
