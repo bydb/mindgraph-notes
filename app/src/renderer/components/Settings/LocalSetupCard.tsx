@@ -6,14 +6,14 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { connectLlamaCpp, isLocalSetupPending } from '../../utils/useLocalSetupAutoConnect'
 import { useUIStore } from '../../stores/uiStore'
 import { useTranslation } from '../../utils/translations'
-import { LLAMACPP_MODEL_ALIAS, type LlamaCppProbeResult } from '../../../shared/llamacppSetup'
+import { LLAMACPP_MODEL_ALIAS, llamacppChosenState, type LlamaCppProbeResult } from '../../../shared/llamacppSetup'
 import { CLOUD_PROVIDER_META, cloudRoutesForFeature } from '../../../shared/llmBackend'
 import { Button, Card, Code, Details, Note, Row, SectionTitle, Toggle } from './SettingsUI'
 
 const GB = 1024 ** 3
 const POLL_MS = 10_000
 
-export function LocalSetupCard({ onConnected }: { onConnected?: () => void }) {
+export function LocalSetupCard({ onConnected, pageState }: { onConnected?: () => void; /** Verbindungszustand der Seite: ändert er sich (Aktualisieren, Seitenwechsel), fragt die Karte neu. */ pageState?: string }) {
   const { t, language } = useTranslation()
   const setOllama = useUIStore(s => s.setOllama)
   const usingIt = useUIStore(s => s.ollama.backend === 'lm-studio' && s.ollama.localServer === 'llamacpp' && s.ollama.selectedModel === LLAMACPP_MODEL_ALIAS)
@@ -40,6 +40,16 @@ export function LocalSetupCard({ onConnected }: { onConnected?: () => void }) {
   const [justConnected, setJustConnected] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const alive = useRef(true)
+  // llama.cpp ist gewählt, aber der Server antwortet nicht (Fenster geschlossen, Rechner neu
+  // gestartet). Vorher stand hier weiter „Verbunden“ und kein Knopf — zum Starten blieb nur der
+  // Neustart der App (real, 16.12.2026, ki-einstellungen-logik.md).
+  // Fünf Zustände statt „erreichbar ja/nein“: ein Server mit anderem Modell ist nicht verbunden,
+  // ein ladender Server läuft nicht „nicht“, ein fremdes Programm auf dem Port ist kein Fall für
+  // „Server starten“ (agy F36/F37).
+  const chosen = usingIt && probe ? llamacppChosenState(probe.server) : null
+  const [startedAt, setStartedAt] = useState<number | null>(null)
+  const isStarting = chosen === 'loading' || (chosen === 'down' && startedAt !== null)
+  const canStart = chosen === 'down' || chosen === 'loading'
 
   const runProbe = useCallback(async (): Promise<LlamaCppProbeResult | null> => {
     const result = await window.electronAPI.llamacppProbe().catch(() => null)
@@ -60,20 +70,50 @@ export function LocalSetupCard({ onConnected }: { onConnected?: () => void }) {
     return () => { alive.current = false }
   }, [runProbe])
 
+  // Die Seite hat neu geprüft: die Karte zieht nach, sonst widersprachen sich Kopf und Karte.
+  useEffect(() => {
+    if (pageState && pageState !== 'checking') void runProbe()
+  }, [pageState, runProbe])
+
   // Das Verbinden selbst übernimmt useLocalSetupAutoConnect auf App-Ebene; hier nur die Anzeige nachziehen.
   useEffect(() => {
-    if (!waiting) return
-    const timer = setInterval(() => { void runProbe() }, POLL_MS)
+    if (!waiting && !canStart) return
+    const timer = setInterval(() => { void runProbe() }, isStarting ? 3000 : POLL_MS)
     return () => clearInterval(timer)
-  }, [waiting, runProbe])
+  }, [waiting, canStart, isStarting, runProbe])
+
+  // Kommt der Server nicht hoch, wird der Knopf nach anderthalb Minuten wieder frei.
+  useEffect(() => {
+    if (startedAt === null) return
+    const timer = setTimeout(() => setStartedAt(null), 90_000)
+    return () => clearTimeout(timer)
+  }, [startedAt])
+
+  // Sobald der gewählte Server (wieder) antwortet: Kopf und Modellliste der Seite nachziehen.
+  // Ohne das blieb oben „nicht erreichbar“ stehen, bis jemand „Aktualisieren“ klickte.
+  const up = chosen === 'up'
+  const wasUp = useRef<boolean | null>(null)
+  useEffect(() => {
+    if (!probe) return
+    if (wasUp.current === false && up) { setStartedAt(null); onConnected?.() }
+    wasUp.current = up
+  }, [up, probe, onConnected])
 
   const setup = async (): Promise<void> => {
     setBusy(true)
     setError(null)
     try {
-      const result = await window.electronAPI.llamacppSetup()
+      const result = await window.electronAPI.llamacppSetup(true)
       if (!result.ok) { setError(result.error); return }
       const now = await runProbe()
+      // Schon gewählt: nichts umzustellen, nur warten, bis der Server antwortet. Frisch gelesen —
+      // die Freigabe der Ollama-Modelle kann Sekunden dauern, die Einstellung sich derweil ändern.
+      const o = useUIStore.getState().ollama
+      if (o.backend === 'lm-studio' && o.localServer === 'llamacpp' && o.selectedModel === LLAMACPP_MODEL_ALIAS) {
+        if (now?.server.reachable) onConnected?.()
+        else setStartedAt(Date.now())
+        return
+      }
       if (!(now && connect(now))) setOllama({ localSetupPendingSince: Date.now() })
     } finally {
       setBusy(false)
@@ -111,26 +151,32 @@ export function LocalSetupCard({ onConnected }: { onConnected?: () => void }) {
         {rec.runtime === 'llamacpp' && (() => {
           const gb = fmt(rec.plan.downloadGb)
           const freeGb = probe.freeDiskBytes === null ? null : probe.freeDiskBytes / GB
-          const diskLow = !probe.server.reachable && freeGb !== null && freeGb < rec.plan.downloadGb + 5
+          // Schon installiert: kein Download mehr, also weder Hinweis noch Platzwarnung (agy F38).
+          const needsDownload = !probe.server.reachable && !probe.installed
+          const diskLow = needsDownload && freeGb !== null && freeGb < rec.plan.downloadGb + 5
+          // „Verbunden“ nur, wenn unser Modell antwortet — oder eben ein anderer Server bewusst übernommen wurde.
+          const connectedOk = chosen === 'up' || (justConnected && !usingIt)
           return (
             <>
               <Row label={t('localSetup.llamacpp.title', { model: rec.model })} hint={t(linux ? 'localSetup.llamacpp.whyLinux' : 'localSetup.llamacpp.why')} stacked>
                 {usingIt
-                  ? null
+                  ? (canStart ? <Button variant="primary" onClick={() => { void setup() }} disabled={busy || isStarting}>{t('localSetup.llamacpp.restart')}</Button> : null)
                   : probe.server.reachable
                     ? <Button variant="primary" onClick={() => { connect(probe) }}>{t('localSetup.llamacpp.use')}</Button>
                     : <Button variant="primary" onClick={() => { void setup() }} disabled={busy || waiting}>{t(probe.installed ? 'localSetup.llamacpp.restart' : 'localSetup.llamacpp.action')}</Button>}
               </Row>
               <Note tone="muted">{t(rec.plan.measured ? 'localSetup.llamacpp.measured' : linux ? 'localSetup.llamacpp.unmeasuredLinux' : 'localSetup.llamacpp.unmeasured')}</Note>
-              {!probe.server.reachable && <Note tone="muted">{t(linux ? 'localSetup.llamacpp.needsLinux' : 'localSetup.llamacpp.needs', { gb })}</Note>}
+              {needsDownload && <Note tone="muted">{t(linux ? 'localSetup.llamacpp.needsLinux' : 'localSetup.llamacpp.needs', { gb })}</Note>}
               {diskLow && <Note tone="warn">{t('localSetup.llamacpp.diskLow', { free: fmt(freeGb ?? 0), gb })}</Note>}
               {waiting && (
                 <Note tone="warn" action={t('localSetup.cancelWait')} onAction={() => setOllama({ localSetupPendingSince: undefined })}>
                   {t('localSetup.llamacpp.waiting')}
                 </Note>
               )}
-              {(justConnected || usingIt) && !cloudDefault && <Note tone="ok">{t('localSetup.llamacpp.done', { model: connectedModel })}</Note>}
-              {(justConnected || usingIt) && cloudDefault && (
+              {canStart && <Note tone="warn">{t(isStarting ? 'localSetup.llamacpp.starting' : 'localSetup.llamacpp.down', { model: connectedModel })}</Note>}
+              {chosen === 'other-model' && <Note tone="warn">{t('localSetup.llamacpp.otherModel', { port: probe.port, model: connectedModel })}</Note>}
+              {connectedOk && !cloudDefault && <Note tone="ok">{t('localSetup.llamacpp.done', { model: connectedModel })}</Note>}
+              {connectedOk && cloudDefault && (
                 <Note tone="warn" action={t('localSetup.cloudDefault.action')} onAction={() => setOllama({ defaultCloudProvider: null })}>
                   {t('localSetup.cloudDefault', { model: connectedModel, provider: CLOUD_PROVIDER_META[cloudDefault].label })}
                 </Note>

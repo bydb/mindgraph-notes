@@ -1725,7 +1725,7 @@ export const Settings: React.FC<SettingsProps> = ({ isOpen, onClose, initialTab,
                   )}
 
                   {/* Einsteiger zuerst: was passt auf diesen Rechner, mit einem Klick eingerichtet. */}
-                  <LocalSetupCard onConnected={checkLmstudioConnection} />
+                  <LocalSetupCard onConnected={checkLmstudioConnection} pageState={backendState} />
                   {/* Geführte Einrichtung einer zweiten lokalen Laufzeit — nur dort, wo sie läuft. */}
                   {window.electronAPI.platform === 'win32' && <PolystrataSetupCard onConnected={checkLmstudioConnection} />}
 

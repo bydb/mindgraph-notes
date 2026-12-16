@@ -7,6 +7,28 @@
 import { LLAMACPP_DEFAULT_PORT } from './localServer'
 import { AGENT_CONTEXT_DEFAULT, AGENT_CONTEXT_STEPS, normalizeAgentContextSetting } from './agentContext'
 import { driverMajor } from './polystrataSetup'
+import { isNonGenerativeModel, isCloudModel } from './modelCompatibility'
+
+/**
+ * Welche in Ollama geladenen Modelle vor dem Start des llama.cpp-Servers freigegeben werden.
+ *
+ * Anlass (16.12.2026): Ollama hält ein Textmodell nach der letzten Anfrage noch minutenlang im
+ * Speicher. Startete in dieser Zeit der llama.cpp-Server, lagen bei 32 GB rund 17 GB und rund
+ * 20 GB gleichzeitig im Speicher. Einbettungs- und Bewertungsmodelle bleiben: sie sind klein und
+ * werden bei llama.cpp weiter über Ollama gebraucht. Cloud-Modelle belegen hier keinen Speicher.
+ */
+export function ollamaModelsToRelease(loaded: readonly string[], keep: readonly string[] = []): string[] {
+  const bare = (n: string) => n.trim().toLowerCase().replace(/:latest$/, '')
+  const kept = new Set(keep.filter(n => typeof n === 'string' && n.trim() !== '').map(bare))
+  return [...new Set(loaded.filter(name =>
+    typeof name === 'string' && name.trim() !== '' &&
+    !kept.has(bare(name)) && !isNonGenerativeModel(name) && !EMBEDDING_NAME.test(name) && !isCloudModel(name)
+  ))]
+}
+// Einbettungsmodelle tragen „embed“ oft nicht im Namen (bge-m3). Angelehnt an die Auswahl
+// des Suchmodells in den Einstellungen.
+// Kurze Kürzel nur als eigener Namensteil — sonst bliebe ein Textmodell namens „longterm“ geladen (agy F32).
+const EMBEDDING_NAME = /embed|minilm|rerank|paraphrase-multilingual|(?:^|[^a-z0-9])(?:bge|gte|e5)(?:[^a-z0-9]|$)/i
 
 export const LLAMACPP_HF_REPO = 'unsloth/Qwen4-35B-A3B-GGUF'
 /** Name, unter dem der Server das Modell meldet — fest, damit die App es nach dem Start wiederfindet. */
@@ -450,6 +472,18 @@ export function classifyLlamaCppProbe(status: number, text: string): LlamaCppPro
     .map(m => (m && typeof m === 'object' ? (m as { id?: unknown }).id : null))
     .filter((id): id is string => typeof id === 'string')
   return { reachable: true, models }
+}
+
+/**
+ * Was die Empfehlungskarte zeigt, wenn llama.cpp mit unserem Modell schon gewählt ist (pur, getestet).
+ * `up` heißt: unser Modell antwortet — ein erreichbarer Server mit anderem Modell ist nicht „verbunden“
+ * (agy F36). `loading` ist kein „läuft nicht“ (F37).
+ */
+export type LlamaCppChosenState = 'up' | 'loading' | 'down' | 'port-busy' | 'other-model'
+export function llamacppChosenState(server: LlamaCppProbeResult['server']): LlamaCppChosenState {
+  if (server.reachable) return server.models.includes(LLAMACPP_MODEL_ALIAS) ? 'up' : 'other-model'
+  if (server.foreign) return 'port-busy'
+  return server.loading ? 'loading' : 'down'
 }
 
 export type LlamaCppActionResult = { ok: true } | { ok: false; error: string }
