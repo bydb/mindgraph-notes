@@ -20,6 +20,6 @@ ENV DB_PATH=/app/data/sync.db
 EXPOSE 8080
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s \
-  CMD wget -q -O /dev/null http://localhost:8080/health || exit 1
+  CMD wget -q -O /dev/null http://127.0.0.1:8080/health || exit 1
 
 CMD ["node", "dist/server.js"]
