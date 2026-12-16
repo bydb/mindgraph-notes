@@ -2,6 +2,19 @@
 
 Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert.
 
+## [1.4.36] - 2026-12-16
+
+**Auf dem Mac bleibt die App nach einem Update nicht mehr unsichtbar hängen.** Bisher konnte sie beim Beenden stehen bleiben: Das Update wurde dann nicht eingespielt, und die App ließ sich nicht mehr starten, ohne jede Meldung. Bleibt sie jetzt beim Beenden stehen, wird sie nach zehn Sekunden von selbst beendet, und das Update läuft weiter.
+
+### Hintergrund
+
+- **Auslöser:** Nach „Neu starten“ für ein Update startete die App auf einem Mac nicht mehr. Die alte Instanz hatte ihre Fenster geschlossen, endete aber auch nach vier Minuten nicht. Der Rechner stand dabei unter hoher Speicherlast.
+- **Zwei Folgen:** Der Update-Installer wartet auf das Ende der alten Instanz und spielt so lange nichts ein. Und weil je Profil nur eine Instanz laufen darf, beendete sich jeder neue Start sofort wieder.
+- **Der Wächter:** Beim Beenden startet die App einen kleinen Hilfsprozess. Er wartet zehn Sekunden und beendet die App hart, falls sie dann noch läuft. Beendet sie sich normal, tut er nichts. Zu diesem Zeitpunkt sind die Fenster geschlossen und alles ist gespeichert.
+- **Für Betroffene:** Der Wächter steckt erst in dieser Version. Bleibt die App beim Update von einer älteren Version hängen, hilft einmalig: in der Aktivitätsanzeige „MindGraph Notes“ sofort beenden. Das Update läuft danach von selbst weiter.
+- **Windows und Linux:** Dort ist der Hänger nicht beobachtet; der Wächter gilt nur für den Mac.
+- **Grenzen:** Warum die App beim Beenden stehen bleibt, ist nicht geklärt; der Wächter behebt die Folge, nicht die Ursache. Geprüft ist er mit einer künstlich angehaltenen App, nicht mit dem echten Hänger. Bleibt die App schon früher im Beenden stehen, greift er nicht.
+
 ## [1.4.35] - 2026-12-16
 
 **Mails aus einem Microsoft-365-Konto kommen wieder unversehrt beim Empfänger an.** Bisher fehlten in längeren Mails einzelne Buchstaben, und an ihrer Stelle stand ein Gleichheitszeichen. Wer über ein Microsoft-Konto versendet, sollte diese Version zeitnah installieren. Außerdem bringt die Hausstil-Vorlage für Präsentationen zehn weitere Folienformen mit.
