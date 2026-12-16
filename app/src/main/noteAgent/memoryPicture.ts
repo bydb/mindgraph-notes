@@ -73,7 +73,10 @@ async function contextProjection(model: string): Promise<OllamaContextProjection
   const dir = path.join(os.homedir(), '.ollama', 'logs')
   const [current, previous] = await Promise.all([logTail(path.join(dir, 'server.log')), logTail(path.join(dir, 'server-1.log'))])
   // Grenze der Grafikeinheit steht in denselben Logs; nach einem Ollama-Neustart gilt der letzte bekannte Wert.
-  lastGpuLimit = gpuLimitFromLog(current) ?? gpuLimitFromLog(previous) ?? lastGpuLimit
+  // Größter gesehener Wert aus beiden Logs und dem bisherigen Stand: kleinere Werte sind nur der
+  // Rest neben einem gerade geladenen Modell, keine Grenze.
+  const limits = [gpuLimitFromLog(current), gpuLimitFromLog(previous), lastGpuLimit].filter((v): v is number => v != null)
+  lastGpuLimit = limits.length ? Math.max(...limits) : null
   const found = latestContextProjection(current, model) ?? latestContextProjection(previous, model)
   const cache = await readProjectionCache()
   if (!found) {
