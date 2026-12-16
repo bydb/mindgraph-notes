@@ -88,11 +88,13 @@ describe('Systemangaben lesen', () => {
     ])
   })
 
-  it('Grenze der Grafikeinheit: jüngste Zeile, GiB und MiB', () => {
+  it('Grenze der Grafikeinheit: größter Wert, GiB und MiB', () => {
     const log = [
       'time=1 level=INFO source=sched.go:663 msg="gpu memory" id=0 library=Metal available="20.0 GiB" free="21.0 GiB"',
       'time=2 level=INFO source=sched.go:656 msg="system memory" total="32.0 GiB" free="3.2 GiB"',
-      'time=3 level=INFO source=sched.go:663 msg="gpu memory" id=0 library=Metal available="24.5 GiB" free="25.0 GiB"'
+      'time=3 level=INFO source=sched.go:663 msg="gpu memory" id=0 library=Metal available="24.5 GiB" free="25.0 GiB"',
+      // Jüngste Zeile mit einem anderen geladenen Modell: nur der Rest ist frei, die Grenze bleibt.
+      'time=4 level=INFO source=sched.go:683 msg="gpu memory" id=0 library=Metal available="3.9 GiB" free="4.4 GiB"'
     ].join('\n')
     expect(gpuLimitFromLog(log)).toBe(24.5 * GB)
     expect(gpuLimitFromLog('msg="gpu memory" available="512 MiB"')).toBe(512 * 1024 ** 2)

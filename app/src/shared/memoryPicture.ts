@@ -121,8 +121,12 @@ export function kvBytesPerTokenFromShow(show: unknown): number | null {
 
 /**
  * Obergrenze der Grafikeinheit aus dem Ollama-Log (`msg="gpu memory" … available="24.5 GiB"`),
- * jüngste Zeile. Modell und Kontext liegen bei gemeinsamem Speicher auf der Grafikeinheit; was
- * darüber hinausgeht, passt nicht, egal wie viele Programme geschlossen sind. null = nicht gefunden.
+ * GRÖSSTER Wert im Ausschnitt. Modell und Kontext liegen bei gemeinsamem Speicher auf der
+ * Grafikeinheit; was darüber hinausgeht, passt nicht, egal wie viele Programme geschlossen sind.
+ * Nicht die jüngste Zeile: `available` ist der im Augenblick freie Grafikspeicher. Liegt gerade ein
+ * anderes Modell im Speicher, stehen dort wenige GiB — als Obergrenze gelesen hieß es dann „passt
+ * nicht, auch wenn alle Programme geschlossen sind“, obwohl Ollama das andere Modell beim Laden
+ * entlädt (real, 16.12.2026: 3,9 statt 24,5 GiB). null = nicht gefunden.
  */
 export function gpuLimitFromLog(logText: string): number | null {
   let found: number | null = null
@@ -131,7 +135,7 @@ export function gpuLimitFromLog(logText: string): number | null {
     const m = /\bavailable="([\d.]+) (MiB|GiB)"/.exec(line)
     if (!m) continue
     const bytes = Number(m[1]) * (m[2] === 'GiB' ? 1024 ** 3 : 1024 ** 2)
-    if (Number.isFinite(bytes) && bytes > 0) found = Math.round(bytes)
+    if (Number.isFinite(bytes) && bytes > 0) found = Math.max(found ?? 0, Math.round(bytes))
   }
   return found
 }
