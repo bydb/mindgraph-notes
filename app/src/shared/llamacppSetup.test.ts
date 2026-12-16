@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { execFileSync } from 'child_process'
-import { recommendLocalSetup, llamacppServeArgs, llamacppStartScript, llamacppSetupStep, classifyLlamaCppProbe, shellQuote, LLAMACPP_MODEL_ALIAS, LLAMACPP_CONTEXT_MAX, llamacppContextFor, llamacppContextSteps, llamacppCommandLine, isOwnLlamaCppProcess, isOwnLlamaCppScript, llamacppLinuxStartScript, llamacppLinuxBuildFor, linuxQwen4Fits, llamacppSetupSupported, LLAMACPP_LINUX_PACKAGES, LLAMACPP_TAG, LINUX_TERMINALS } from './llamacppSetup'
+import { recommendLocalSetup, llamacppServeArgs, llamacppStartScript, llamacppSetupStep, classifyLlamaCppProbe, shellQuote, LLAMACPP_MODEL_ALIAS, LLAMACPP_CONTEXT_MAX, llamacppContextFor, llamacppContextSteps, llamacppCommandLine, isOwnLlamaCppProcess, isOwnLlamaCppScript, llamacppLinuxStartScript, llamacppLinuxBuildFor, linuxQwen4Fits, llamacppSetupSupported, ollamaModelsToRelease, llamacppChosenState, LLAMACPP_LINUX_PACKAGES, LLAMACPP_TAG, LINUX_TERMINALS } from './llamacppSetup'
 
 const GB = 1024 ** 3
 const mac = (gb: number) => recommendLocalSetup({ platform: 'darwin', arch: 'arm64', totalRamBytes: gb * GB })
@@ -75,6 +75,39 @@ describe('Startskript (agy F01/F02)', () => {
     expect(shellQuote('a b')).toBe("'a b'")
     expect(shellQuote('*')).toBe("'*'")
     expect(shellQuote("it's; rm -rf ~")).toBe("'it'\\''s; rm -rf ~'")
+  })
+})
+
+describe('ollamaModelsToRelease', () => {
+  it('gibt Textmodelle frei, lässt Einbettungs- und Bewertungsmodelle geladen', () => {
+    expect(ollamaModelsToRelease(['qwen3.8:27b-mlx', 'bge-m3:latest', 'nomic-embed-text', 'qwen3.5:4b']))
+      .toEqual(['qwen3.8:27b-mlx', 'qwen3.5:4b'])
+  })
+  it('nichts geladen, leere Namen und Doppelte', () => {
+    expect(ollamaModelsToRelease([])).toEqual([])
+    expect(ollamaModelsToRelease(['', 'qwen3.5:4b', 'qwen3.5:4b'])).toEqual(['qwen3.5:4b'])
+  })
+  it('das eingestellte Suchmodell bleibt, auch wenn sein Name nichts verrät', () => {
+    expect(ollamaModelsToRelease(['mein-suchmodell:latest', 'qwen3.8:27b-mlx'], ['mein-suchmodell'])).toEqual(['qwen3.8:27b-mlx'])
+    expect(ollamaModelsToRelease(['multilingual-e5-large', 'snowflake-arctic-embed2', 'bge-reranker-v2-m3', 'paraphrase-multilingual', 'dengcao/Qwen3-Reranker-0.6B:Q8_0', 'qwen3_reranker'])).toEqual([])
+  })
+  it('Textmodelle mit zufällig passenden Buchstaben werden freigegeben', () => {
+    const text = ['longterm:7b', 'ragtest', 'bigtext', 'nomic-gpt4all', 'glm-ocr:latest']
+    expect(ollamaModelsToRelease(text)).toEqual(text)
+  })
+})
+
+describe('llamacppChosenState', () => {
+  it('nur unser Modell gilt als verbunden', () => {
+    expect(llamacppChosenState({ reachable: true, models: [LLAMACPP_MODEL_ALIAS] })).toBe('up')
+    expect(llamacppChosenState({ reachable: true, models: ['anderes-modell'] })).toBe('other-model')
+    expect(llamacppChosenState({ reachable: true, models: [] })).toBe('other-model')
+  })
+  it('laden, fremdes Programm und aus sind drei verschiedene Zustände', () => {
+    expect(llamacppChosenState({ reachable: false, models: [], loading: true })).toBe('loading')
+    expect(llamacppChosenState({ reachable: false, models: [], foreign: true })).toBe('port-busy')
+    expect(llamacppChosenState({ reachable: false, models: [] })).toBe('down')
+    expect(llamacppChosenState(classifyLlamaCppProbe(503, '{"error":{"message":"Loading model"}}'))).toBe('loading')
   })
 })
 

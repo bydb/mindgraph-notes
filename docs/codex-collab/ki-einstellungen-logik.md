@@ -1330,6 +1330,263 @@ Vorschlag: Aus Hermes nur das Gute übernehmen — kurze Ein-Bildschirm-Seiten, 
 kompakte Zeilen in der Modell-Ausnahmeliste — und die sechs genannten MindGraph-Schutzmechanismen
 unverändert bewahren.
 
+Runde 4 (agy, 16.12.2026) — Ollama-Freigabe
+
+Code-Review gegen die uncommitteten Änderungen in `shared/llamacppSetup.ts`,
+`shared/llamacppSetup.test.ts`, `main/llamacpp/ipc.ts` und `renderer/utils/i18n/localSetup.ts`.
+
+**In Ordnung (ohne Befund):**
+- **Sicherheit (Punkt 4):** Feste Adresse `http://127.0.0.1:11434` (`app/src/main/llamacpp/ipc.ts:163`),
+  `redirect: 'error'` (`:176`), `isTrustedSender` (`:264`, `:280`), keine Eingaben oder Nutzdaten
+  aus dem Renderer (`:192`) — entspricht `.claude/rules/local-servers.md` und der Gehirn-Regel.
+- **`:latest`-Abgleich und Vision/OCR-Entscheidung (Teile von 1 & 2):** Der `:latest`- und
+  Kleinschreibungs-Abgleich in `ollamaModelsToRelease` (`app/src/shared/llamacppSetup.ts:20-26`)
+  passt; Vision/OCR- und Ollama-Bildmodelle (teils 6–12 GB, z. B. `qwen2.5-vl`, `gemma4`) vor dem
+  Serverstart ebenfalls freizugeben ist auf 32 GB grundsätzlich richtig, weil Ollama sie beim
+  nächsten OCR-Aufruf selbst wieder lädt.
+- **LM Studio (Teil von 5):** MindGraph startet LM Studio nicht selbst; ein Entladen ohne
+  Start-Hook (etwa beim bloßen Umschalten in den Einstellungen) wäre nicht angebracht.
+- **`lastStartAt` nach `openPath` (`ipc.ts:232`):** Dass die 20-s-Sperre erst nach erfolgreichem
+  Öffnen gesetzt wird, ist korrekt.
+
+### F31 — Aktive Ollama-Läufe, fremde Programme, neutral benannte Cloud-Modelle und fehlendes `stream: false`
+Schwere: mittel  
+ADR-Stelle: app/src/main/llamacpp/ipc.ts:170  
+Status: [OFFEN]
+
+Beschreibung: `releaseOllamaModels` (`app/src/main/llamacpp/ipc.ts:170-200`) entlädt pauschal jedes
+von `/api/ps` gemeldete Nicht-Embedding-Modell, ohne laufende Nutzung oder Modellmetadaten zu
+prüfen:
+
+1. **Laufende Ollama-Aufgaben in MindGraph:** MindGraph führt mit `ollamaForegroundCount()` bereits
+   einen Vordergrund-Zähler für Chat, Agentenlauf, Gehirn, Mail-Analyse und Vault-Abfragen
+   (`app/src/main/rag/ollamaActivity.ts:43-45`). `releaseOllamaModels` fragt ihn nicht ab. Bei
+   mehrstufigen Läufen (Notiz-Agent, Batch-Mail-Analyse mit 8 s Abkühlpause zwischen Mails,
+   `ollamaActivity.ts:109`, oder mehrseitiger OCR) trifft `keep_alive: 0` eine Pause zwischen zwei
+   Anfragen, entlädt das Modell — und der nächste Schritt lädt die ~17 GB sofort wieder, während
+   llama.cpp bereits ~20 GB lädt. Bei einer laufenden langen Antwort hängt `/api/generate` bis zum
+   8-s-Timeout (`ipc.ts:192`).
+2. **Modelle anderer Programme (besonders beim App-Mitstart):** `/api/ps` liefert alle im
+   systemweiten Ollama geladenen Modelle ohne Herkunft. Beim App-Mitstart ruft
+   `useLocalSetupAutoConnect.ts:118` still `llamacppSetup()` → `openStartScript()` auf und entlädt
+   ohne Rückfrage auch Modelle, die gerade von einem anderen Programm auf dem Rechner genutzt
+   werden (oder ein laufendes `ollama-generate-image` aus `app/src/main/index.ts:6934`).
+3. **Neutral benannte Ollama-Cloud-Modelle:** `isCloudModel(name)` (`app/src/shared/modelCompatibility.ts:1285-1289`)
+   erkennt Cloud-Modelle ohne `:-cloud`-Suffix nur über das In-Memory-Set `remoteOllamaModels`, das
+   erst nach einem `/api/tags`-Aufruf gefüllt wird (`:1298`). Beim App-Mitstart ist dieses Set im
+   Main leer; `releaseOllamaModels` liest aus `/api/ps` aber nur `m.name` (`ipc.ts:184-185`) und
+   ignoriert `size`, `remote_host` und `remote_model`.
+4. **Kein `stream: false` bei `/api/generate`:** `ipc.ts:192` sendet `{ model, keep_alive: 0 }` ohne
+   `stream: false` und parst mit `res.json()` (`:180`). Standardwert von `/api/generate` ist
+   `stream: true` (NDJSON); liefert eine Ollama-Version mehr als eine JSON-Zeile, wirft `res.json()`
+   einen `SyntaxError`.
+
+Vorschlag: `{ model, keep_alive: 0, stream: false }` senden; `/api/ps`-Einträge mit `size === 0`
+oder `remote_host`/`remote_model` vorab ausfiltern; bei `ollamaForegroundCount() > 0` das
+Entladen überspringen (mit Log-Hinweis), statt eine laufende MindGraph-Schleife zu stören.
+
+### F32 — `EMBEDDING_NAME` hat Fehlertreffer auf Textmodellnamen und verpasst `paraphrase-multilingual`
+Schwere: niedrig  
+ADR-Stelle: app/src/shared/llamacppSetup.ts:30  
+Status: [OFFEN]
+
+Beschreibung: `EMBEDDING_NAME = /embed|minilm|bge|gte|(?:^|[^a-z0-9])e5(?:[^a-z0-9]|$)|nomic/i`
+(`app/src/shared/llamacppSetup.ts:30`) übernimmt die Teilstring-Liste aus dem Settings-Picker
+(`Settings.tsx:1779`). Dort bedeutet ein Fehlertreffer nur eine extra Auswahlzeile; hier bleibt ein
+großes Textmodell im Speicher:
+
+1. **Falsche Treffer bei Textmodellen:** `gte` und `bge` ohne Wortgrenzen treffen normale
+   Wortbestandteile (`ragtest`, `longterm`, `bigtext`), `nomic` ohne `-embed` trifft auch
+   Nicht-Embedding-Modelle wie `nomic-gpt4all` (`nomic-embed-text` wird ohnehin schon von `embed`
+   getroffen), und `e5` trifft Tags wie `:e5` oder `-e5-`.
+2. **Fehlende Einbettungsmodelle:** Das offizielle Ollama-Einbettungsmodell `paraphrase-multilingual`
+   (sowie ein abweichend im Smart-Connections-Panel gewähltes Modell, weil `keep` in `ipc.ts:228`
+   nur `projectRagEmbeddingModel` liest) wird von `EMBEDDING_NAME` und `isNonGenerativeModel`
+   (`shared/modelCompatibility.ts:1344`, zudem mit `\b`, was Unterstriche wie `qwen3_reranker`
+   verpasst) nicht erkannt und unnötig entladen.
+
+Vorschlag: Trennzeichen-Grenzen für kurze Kürzel setzen (`(?:^|[^a-z0-9])(bge|gte)(?:[^a-z0-9]|$)`),
+`nomic` durch `nomic-embed` (oder weglassen, da `embed` schon trifft) ersetzen und
+`paraphrase-multilingual` ergänzen.
+
+### F33 — `llamacpp-restart` beendet den Server vor der `START_GUARD_MS`-Prüfung; serielles `N × 8 s`-Entladen blockiert den Start
+Schwere: hoch  
+ADR-Stelle: app/src/main/llamacpp/ipc.ts:288  
+Status: [OFFEN]
+
+Beschreibung: Zwei konkrete Zeit- und Reihenfolgefehler in `app/src/main/llamacpp/ipc.ts`:
+
+1. **`llamacpp-restart` tötet laufenden Server und scheitert danach an `START_GUARD_MS`:**
+   `llamacpp-restart` (`:279-302`) prüft weder `starting` noch `START_GUARD_MS` (20 s, `:160`),
+   sondern beendet bei `step === 'connected'` sofort Skript und `llama-server` per `SIGTERM`
+   (`:292-293`), wartet bis zu 15 s auf den freien Port (`:298`) und ruft erst dann
+   `openStartScript` (`:301`) auf. War der Server binnen 10–15 s bereit und der Nutzer stellt das
+   Kontextfenster um (oder läuft parallel ein Start in `releaseOllamaModels`), ist
+   `Date.now() - lastStartAt < 20_000` noch wahr: der laufende Server wurde bereits beendet,
+   `openStartScript` bricht mit Fehler ab (`:216-217`), und kein neuer Server startet.
+2. **Serielle 8-s-Timeouts vor dem Öffnen des Fensters:** `releaseOllamaModels` entlädt in einer
+   sequentiellen `for`-Schleife mit bis zu 8 s Timeout je Modell plus 2 s für `/api/ps`
+   (`ipc.ts:184-197`). Bei zwei blockierten oder trägen Modellen hängt `openStartScript` bis zu
+   18 s, bevor `shell.openPath` / `openInLinuxTerminal` (`:230`) überhaupt läuft. Währenddessen ist
+   der Knopf in `LocalSetupCard.tsx:71, 122` ohne Fortschrittshinweis gesperrt, und ein paralleler
+   Aufruf bekommt die irreführende Meldung „Das Server-Fenster wurde gerade erst geöffnet“
+   (`ipc.ts:217`), obwohl noch kein Fenster geöffnet wurde.
+
+Vorschlag: In `llamacpp-restart` vor dem `SIGTERM` gegen `starting` sperren und beim anschließenden
+Start `START_GUARD_MS` gezielt übergehen (der Server wurde soeben selbst beendet). Die
+Entlade-Aufrufe in `releaseOllamaModels` parallel über `Promise.allSettled` mit kurzem
+Gesamt-Timeout (z. B. 4–5 s) laufen lassen.
+
+### F34 — Gleicher Schutz fehlt bei PolyStrata unter Windows; Hinweistext in `localSetup.ts` zu eng
+Schwere: mittel  
+ADR-Stelle: app/src/main/polystrata/ipc.ts:306  
+Status: [OFFEN]
+
+Beschreibung:
+
+1. **PolyStrata (`app/src/main/polystrata/ipc.ts:276-337`):** Weder `polystrata-install` (`:306`)
+   noch `polystrata-start` (`:332`, samt App-Mitstart `useLocalSetupAutoConnect.ts:120`) geben vor
+   `launchWindow(...)` geladene Ollama-Modelle frei. Auf den Windows-Zielrechnern mit 12–16 GB
+   Grafikspeicher liegt ein noch geladenes Ollama-Modell genau in dem knappen VRAM, den PolyStrata
+   für Inkling 2 Mini oder Qwen 4 braucht.
+2. **Hinweistext in DE und EN (`app/src/renderer/utils/i18n/localSetup.ts:36`, `:82`):** Der Satz
+   ist verständlich, aber an zwei Stellen ungenau: (a) Er nennt nur „ein … Textmodell“ / „a text
+   model“, tatsächlich gibt MindGraph **alle** geladenen Ollama-Modelle außer Such-/Bewertungs-
+   und Cloud-Modellen frei — also auch Vision-/OCR-Modelle, Bildmodelle und Modelle anderer
+   Programme. (b) Im Deutschen steht „im Arbeitsspeicher“; derselbe Text erscheint auch unter Linux
+   mit NVIDIA-Karte (`LocalSetupCard.tsx:150`), wo es vorrangig um Grafikspeicher geht („im
+   Speicher“ trifft wie im Englischen „in memory“ beides).
+
+Vorschlag: `releaseOllamaModels` in einen geteilten Main-Helfer auslagern und vor `launchWindow` in
+`polystrata-install` und `polystrata-start` mitnutzen. Den Satz in `localSetup.ts` auf „geladene
+Ollama-Modelle (außer Suchmodellen)“ und „im Speicher“ (DE) bzw. „loaded Ollama models (except
+search models)“ (EN) anpassen.
+
+Runde 5 (agy, 16.12.2026) — Nachbesserungen
+
+Code-Review der Nachbesserungen zu F31–F34 sowie von Nachtrag 2 („Karte bei gestopptem Server“).
+
+**In Ordnung (ohne Befund):**
+- **F31–F32 behoben:** `ollamaForegroundCount() > 0` (`app/src/main/llamacpp/ipc.ts:181`),
+  `/api/ps`-Filter auf `size === 0` / `remote_host` / `remote_model` (`:201`), `stream: false`
+  (`:207`), `Promise.allSettled` mit 5-s-Zeitgrenze (`:179`, `:207`), striktes `byUser === true` in
+  Preload (`app/src/main/preload.ts:565`) und Main (`ipc.ts:281`, `:291`; nur `LocalSetupCard.tsx:101`
+  übergibt `true`, `useLocalSetupAutoConnect.ts:118` nicht) sowie die korrigierte `EMBEDDING_NAME`-Regel
+  samt Tests (`app/src/shared/llamacppSetup.ts:31`, `llamacppSetup.test.ts:91-98`) sind sauber.
+- **`afterOwnStop` bei `step !== 'connected'` (`ipc.ts:321`):** War der Server vor `llamacpp-restart`
+  bereits aus, bleibt `afterOwnStop` `false`, sodass `START_GUARD_MS` weiter schützt.
+- **Keine Endlosschleife in `LocalSetupCard`:** `wasUp` (`LocalSetupCard.tsx:90-95`) ruft
+  `onConnected` nur einmal beim Übergang `false → true` auf. Es entsteht keine Schleife, sondern
+  nur je ein zusätzlicher `runProbe()` über `pageState` beim Öffnen und beim Wiederverbinden (und
+  beim Ollama-Aktualisieren, weil `pageState={backendState}` dort `ollamaStatus` trägt,
+  `Settings.tsx:1638`, `:1728`).
+- **`cloudDefault`, `waiting` und `localSetupPendingSince`:** `cloudDefault` wird bei `serverDown`
+  ausgeblendet und nach dem Start wieder gezeigt (`LocalSetupCard.tsx:161-167`); beim automatischen
+  Verbinden räumt `connectLlamaCpp` `localSetupPendingSince` auf (`useLocalSetupAutoConnect.ts:40`),
+  beim manuellen Laufzeitwechsel löscht `clearLocalSetupPending` (`Settings.tsx:1738`).
+- **Texte DE/EN (`app/src/renderer/utils/i18n/localSetup.ts:26-27`, `:38`, `:74-75`, `:86`):**
+  Verständlich und in DE/EN deckungsgleich (kleine Nuance ohne eigenen Befund: auf unbenutzten
+  Rechnern heißt der Knopf „Mit einem Klick einrichten“ statt „Starten“, und die Freigabe gilt
+  auch beim Kontextfenster-Neustart).
+
+### F35 — `llamacpp-restart` hält `starting` während der bis zu 15 s dauernden Stop-Phase nicht
+Schwere: mittel  
+ADR-Stelle: app/src/main/llamacpp/ipc.ts:306  
+Status: [OFFEN]
+
+Beschreibung: `llamacpp-restart` prüft in `app/src/main/llamacpp/ipc.ts:306` zwar `if (starting)`,
+setzt `starting` aber erst später innerhalb von `openStartScript` (`:235`) auf `true`. Dazwischen
+liegen `await wantedContext()`, `await findOwnServer()`, `SIGTERM` (`:312-313`) und bis zu 15 s
+Warten in der `portFree()`-Schleife (`:318`).
+
+Zwei parallele `llamacpp-restart`-Aufrufe oder ein paralleler Klick auf „Server starten“ in
+`LocalSetupCard` (`llamacpp-setup`) während dieser Stop-Phase laufen beide an `:306` vorbei:
+- Ein zweiter Neustart trifft auf dieselbe PID und scheitert mit `ESRCH` im `process.kill` (`:313`).
+- Ein paralleles `llamacpp-setup` (oder App-Mitstart) sieht, sobald der Port frei wird,
+  `step === 'start'`, zieht `starting = true` an sich und öffnet das Fenster — und der ursprüngliche
+  `llamacpp-restart` scheitert unmittelbar danach an `if (starting)` (`:232`) mit einer
+  Fehlermeldung, obwohl er den Server selbst gestoppt hat.
+
+Vorschlag: Die Sperre `starting = true` (mit `try/finally`) bereits in `llamacpp-restart` vor dem
+`SIGTERM`-Block setzen und einen gemeinsamen internen Starter ohne erneute `starting`-Prüfung
+aufrufen.
+
+### F36 — `LocalSetupCard` erkennt bei `usingIt` weder einen fremden Modellserver noch einen belegten Port (`foreign`) sauber
+Schwere: hoch  
+ADR-Stelle: app/src/renderer/components/Settings/LocalSetupCard.tsx:46  
+Status: [OFFEN]
+
+Beschreibung: `serverDown` (`app/src/renderer/components/Settings/LocalSetupCard.tsx:46`) und `up`
+(`:89`) prüfen bei `usingIt === true` nur `probe.server.reachable`, nicht ob unser Modell
+`LLAMACPP_MODEL_ALIAS` wirklich geladen ist und nicht ob `probe.server.foreign` gilt:
+
+1. **Anderer OpenAI-Server auf Port 8080 (z. B. anderes Modell):** `classifyLlamaCppProbe` liefert
+   `{ reachable: true, models: ['anderes-modell'] }` (`app/src/shared/llamacppSetup.ts:474`). Bei
+   `usingIt === true` ist `serverDown === false` (`LocalSetupCard.tsx:46`), die Fremdserver-Warnung
+   in `:168` greift wegen `!usingIt` nicht, und `:162` zeigt **grün „Verbunden. Qwen4-35B-A3B ist
+   jetzt das Standardmodell für Chat und Agent.“**, obwohl `qwen4-35b-a3b` gar nicht geladen ist.
+2. **Fremdes Programm auf Port 8080 (`probe.server.foreign === true`):** `reachable` ist `false`,
+   also ist bei `usingIt === true` `serverDown === true` (`:46`). Die Karte zeigt gleichzeitig einen
+   aktiven Primärknopf „Server starten“ (`:148`), die Warnung `down` (`:161`) **und** die Warnung
+   `portBusy` (`:173`), und pollt den fremden Dienst über `:75-77` dauerhaft alle 10 s. Ein Klick auf
+   „Server starten“ schlägt sofort an `step === 'foreign'` (`main/llamacpp/ipc.ts:287-288`) fehl und
+   stapelt eine dritte Fehlermeldung darunter.
+
+Vorschlag: `ownUp = usingIt && !!probe && probe.server.reachable && probe.server.models.includes(LLAMACPP_MODEL_ALIAS)`
+und `portForeign = !!probe && (probe.server.foreign === true || (probe.server.reachable && !probe.server.models.includes(LLAMACPP_MODEL_ALIAS)))`.
+Bei `portForeign` kein grünes „Verbunden“, keinen aktiven Startknopf und kein 10-s-Polling, sondern
+eine klare Fremdprogramm-Meldung zeigen.
+
+### F37 — `probe.server.loading` wird bei `serverDown` ignoriert (Mitstarten und Schließen/Wiederöffnen zeigen fälschlich „läuft nicht“)
+Schwere: mittel  
+ADR-Stelle: app/src/renderer/components/Settings/LocalSetupCard.tsx:47  
+Status: [OFFEN]
+
+Beschreibung: `classifyLlamaCppProbe` unterscheidet bereits `loading: true` (HTTP 503 „Loading
+model“, `app/src/shared/llamacppSetup.ts:465`), aber `LocalSetupCard` wertet `probe.server.loading`
+nirgends aus (`app/src/renderer/components/Settings/LocalSetupCard.tsx:46-47, 148, 161`). Das führt
+in zwei alltäglichen Fällen zu falscher Anzeige:
+
+1. **Zusammenspiel mit `useLocalSetupAutoConnect` (Mitstarten beim App-Start):** Beim App-Start
+   startet `useLocalSetupAutoConnect.ts:118` den Server im Hintergrund. Öffnet der Nutzer während
+   der 20–60 s Ladezeit die Einstellungen, meldet die Probe `loading: true`, aber `startedAt` ist
+   `null` → die Karte zeigt `localSetup.llamacpp.down` („Der Modellserver läuft gerade nicht“) und
+   einen aktiven „Server starten“-Knopf.
+2. **Aushängen und Wiederöffnen der Karte:** Klickt der Nutzer auf „Server starten“, merkt sich
+   `setup()` den Zustand nur lokal in `startedAt` (`:105`), nicht im Store. Wechselt der Nutzer den
+   Einstellungs-Tab oder schließt und öffnet die Einstellungen während des Ladens, ist `startedAt`
+   wieder `null` — die Karte springt zurück auf „läuft gerade nicht“ + aktiven Knopf, obwohl der
+   Server laut `probe.server.loading === true` bereits lädt.
+
+Vorschlag: `const isStarting = startedAt !== null || probe?.server.loading === true` einführen und
+für Button-Sperre (`:148`), Hinweis (`:161`) und 3-s-Polling (`:76`) nutzen.
+
+### F38 — Wettlauf in `setup()` setzt `startedAt` trotz laufendem Server; „32 GB Download“-Warnung bei gestopptem Bestandsserver
+Schwere: niedrig  
+ADR-Stelle: app/src/renderer/components/Settings/LocalSetupCard.tsx:103  
+Status: [OFFEN]
+
+Beschreibung:
+
+1. **Veraltetes `usingIt` und `startedAt` trotz bereits bereitem Server:** In `setup()`
+   (`app/src/renderer/components/Settings/LocalSetupCard.tsx:101-106`) schreibt `await runProbe()`
+   zuerst `setProbe(result)`, sodass React den Übergang auf `up === true` samt `setStartedAt(null)`
+   (`:93`) bereits abarbeiten kann — erst danach setzt `:105` unbedingt `setStartedAt(Date.now())`,
+   selbst wenn `now?.server.reachable` schon `true` ist. Beendet der Nutzer den Server innerhalb der
+   nächsten 90 s, erscheint der Knopf ohne Grund gesperrt mit „lädt das Modell“. Außerdem liest
+   `:105` das gerenderte `usingIt` statt `useUIStore.getState().ollama`; wechselt die Einstellung
+   während der bis zu 7 s dauernden Ollama-Freigabe in `llamacppSetup(true)`, läuft der falsche
+   Zweig.
+2. **Download-Hinweis und Platzwarnung bei bereits installiertem gestopptem Server:** Bei
+   `serverDown === true` (llama.cpp und Modell sind längst installiert) zeigen `:143` und `:154-155`
+   über `!probe.server.reachable` weiter „Braucht einmalig etwa 32 GB Download“ und bei unter 37 GB
+   freiem Restplatz die gelbe `diskLow`-Warnung. (Randfall: Bei manuell geändertem Port
+   `lmStudioPort !== 8080` greift `usingIt` in `:19` trotzdem und pollt Port 8080 als `serverDown`.)
+
+Vorschlag: In `setup()` den Store frisch lesen (`useUIStore.getState().ollama`) und `startedAt` nur
+setzen, wenn `!now?.server.reachable` (sonst `onConnected?.()` aufrufen). `needs`/`diskLow` bei
+`usingIt` bzw. `probe.installed && serverDown` ausblenden.
+
 ## Claude-Antwort
 
 ### Runde 1 (16.12.2026)
@@ -1568,8 +1825,85 @@ Modell-Download, Serverneustart) aus dem Karten-Zustand heben, (c) Zustände der
 eigener Download des Suchmodells, (d) Liste „Abweichende Modelle“. Der Umbau der Seite selbst
 danach von einem Agenten in einem Zug; agy prüft jedes Teilstück.
 
+### Nachtrag 16.12.2026 — Ollama-Modelle vor dem llama.cpp-Start freigeben (zur Prüfung)
+
+Anlass (Nutzerfrage): Läuft alles über Ollama und der Nutzer klickt in der Empfehlung auf
+„Server starten“, lag ein noch geladenes Ollama-Textmodell (rund 17 GB) gleichzeitig mit dem
+llama.cpp-Modell (rund 20 GB) im Speicher eines 32-GB-Rechners. Die Einrichtung entlud nichts.
+
+Umgesetzt, uncommittet:
+- `shared/llamacppSetup.ts`: `ollamaModelsToRelease(loaded, keep)` — Textmodelle ja;
+  Einbettungs-/Bewertungsmodelle (Namensregel), das eingestellte Suchmodell und Cloud-Modelle nein.
+  Tests in `shared/llamacppSetup.test.ts`.
+- `main/llamacpp/ipc.ts`: `releaseOllamaModels` fragt `127.0.0.1:11434/api/ps` und schickt je
+  Modell `/api/generate` mit `keep_alive: 0`; läuft in `openStartScript` vor dem Öffnen des
+  Skripts (gilt damit für „Server starten“ und den Neustart). Fehler halten den Start nicht auf.
+- `i18n/localSetup.ts`: ein Satz im Hinweis der Karte.
+
+Belege: typecheck ohne Fehler, 5451 Tests bestanden. Gegen das echte Ollama mit qwen3.5:4b
+geprüft: `keep_alive: 0` antwortet `done_reason: unload`, bge-m3 bleibt geladen. **Nicht geprüft:**
+der Weg über den Knopf in der App, Linux, ein Modell, das gerade eine Antwort schreibt.
+
+### Runde 4 (agy, 16.12.2026) — Antworten
+
+Am Code nachgesehen: Vordergrund-Zähler (`ollamaActivity.ts:43`), Mitstart ruft `llamacppSetup()`
+(`useLocalSetupAutoConnect.ts:118`), `/api/ps` liefert `size`. Der Nutzer hat entschieden: beim
+stillen Mitstarten wird nichts entladen, nur beim Klick; PolyStrata erst am Windows-Rechner.
+
+- **F31 [ADRESSIERT]** Bei `ollamaForegroundCount() > 0` wird nichts freigegeben; `/api/ps`-Einträge
+  mit `size === 0` oder `remote_host`/`remote_model` fallen heraus; `stream: false`. Entladen nur
+  mit `byUser === true` aus dem Klick in `LocalSetupCard` und beim Neustart, nie beim Mitstarten.
+  **Rest:** Ein Modell, das ein fremdes Programm gerade nutzt, wird beim Klick weiter freigegeben
+  (steht im Hinweis der Karte).
+- **F32 [ADRESSIERT]** Kürzel `bge`/`gte`/`e5` nur als eigener Namensteil, `nomic` entfernt,
+  `rerank` und `paraphrase-multilingual` ergänzt; Tests für beide Richtungen. **Rest:** ein im
+  Smart-Connections-Panel gewähltes Modell mit nichtssagendem Namen wird nicht erkannt.
+- **F33 [ADRESSIERT]** Neustart prüft `starting` vor dem Beenden und übergeht danach die
+  20-Sekunden-Sperre (`afterOwnStop`). Entladen gleichzeitig mit 5 s Zeitgrenze. **Nicht behoben:**
+  die irreführende Meldung bei parallelem Aufruf während des Entladens.
+- **F34 [TEILWEISE]** Hinweissatz berichtigt (DE/EN). PolyStrata bewusst offen.
+
+Belege: typecheck ohne Fehler, 5452 Tests bestanden. **Nicht geprüft:** der Klick in der App mit
+einem großen geladenen Modell, der Neustart mit umgestelltem Fenster, Linux.
+
+### Nachtrag 2 (16.12.2026) — Karte bei gestopptem Server (zur Prüfung)
+
+Beim Bildschirmtest der Freigabe gefunden: Ist llama.cpp gewählt und der Server läuft nicht,
+zeigte `LocalSetupCard` weiter „Verbunden“ und keinen Startknopf; nach dem Verbinden blieb der
+Kopf der Seite auf „nicht erreichbar“, bis jemand „Aktualisieren“ klickte.
+
+Umgesetzt, uncommittet (`LocalSetupCard.tsx`, `Settings.tsx` Prop `pageState`, `i18n/localSetup.ts`):
+- `serverDown` (gewählt, nicht erreichbar): Knopf „Server starten“, Hinweis `down`/`starting`,
+  kein „Verbunden“. Nach dem Klick `startedAt` (Knopf gesperrt, Abfrage alle 3 s, nach 90 s frei).
+- Übergang nicht erreichbar → erreichbar ruft `onConnected` (Seite prüft neu).
+- `pageState`: prüft die Seite neu, fragt auch die Karte neu.
+
+Am Bildschirm in der Dev-App geprüft (macOS): Server beendet → Aktualisieren → Knopf und Hinweis
+→ Klick → gesperrt mit Ladehinweis → nach rund 20 s „läuft lokal“ und „Verbunden“ ohne weiteren
+Klick. Ebenso die Freigabe: qwen3.5:4b war 6 s nach dem Klick aus Ollama entladen, Protokollzeile
+vorhanden. **Nicht geprüft:** Linux, fremder Server auf dem Port, Cloud-Standardweg.
+
+### Runde 5 (agy, 16.12.2026) — Antworten
+
+- **F35 [ADRESSIERT]** Merker `restarting` über den ganzen Neustart (try/finally); ein zweiter
+  Neustart und `llamacpp-setup` werden währenddessen abgewiesen.
+- **F36 [ADRESSIERT]** `llamacppChosenState` (pur, getestet) unterscheidet `up` / `other-model` /
+  `port-busy` / `loading` / `down`. „Verbunden“ nur bei `up`; Startknopf und Abfragen nur bei
+  `down`/`loading`; bei anderem Modell ein eigener Hinweis, bei belegtem Port nur `portBusy`.
+  **Nicht am Bildschirm nachgestellt**, nur per Test.
+- **F37 [ADRESSIERT]** `loading` sperrt den Knopf und zeigt den Ladehinweis, auch ohne `startedAt`.
+- **F38 [ADRESSIERT, Rest OFFEN]** `setup()` liest den Store frisch und setzt `startedAt` nur bei
+  nicht erreichbarem Server; Download-Hinweis und Platzwarnung nur noch, wenn nicht installiert.
+  Offen: Randfall mit von Hand geändertem Port.
+
+Belege: typecheck ohne Fehler, 5454 Tests bestanden. In der Dev-App im Sekundentakt abgelesen:
+gestoppt → Knopf frei mit „läuft gerade nicht“; nach Klick gesperrt mit Ladehinweis; Einstellungen
+geschlossen und wieder geöffnet, während der Server mit 503 lud → weiter gesperrt mit Ladehinweis;
+3 s später ohne Klick „läuft lokal“ und „Verbunden“. Mitstarten beim App-Start: Server kam hoch,
+Karte „Verbunden“.
+
 ## Status
 
-Drei Prüfrunden abgeschlossen (Codex F01–F16, agy F17–F30). Stufe A, ihre Korrekturen und die
-Minimalfassung aus F29 umgesetzt, uncommittet, Abnahme durch den Nutzer offen. Windows-Durchlauf
-steht aus. Zielbild und Bauplan festgehalten, nicht begonnen.
+Fünf Prüfrunden (Codex F01–F16, agy F17–F38). Stufe A ist gemergt (PR 118). Uncommittet: Freigabe
+der Ollama-Modelle vor dem llama.cpp-Start, Neustart-Sperre, Karte bei gestopptem/ladendem/fremdem
+Server. Offen: Abnahme durch den Nutzer, PolyStrata-Freigabe und Windows-Durchlauf, Zielbild.
