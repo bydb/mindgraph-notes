@@ -202,6 +202,9 @@
   align-items: stretch;
   gap: 6px;
 }
+/* Segment-Control in einer gestapelten Zeile: nicht auf Kartenbreite strecken — der Rahmen stand
+   sonst rechts leer neben den Knöpfen. */
+.sui-row.is-stacked .sui-row-control > .sui-seg { align-self: flex-start; max-width: 100%; }
 .sui-row.is-disabled .sui-row-label,
 .sui-row.is-disabled .sui-row-hint { color: var(--text-muted); }
 

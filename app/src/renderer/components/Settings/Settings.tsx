@@ -1029,6 +1029,8 @@ export const Settings: React.FC<SettingsProps> = ({ isOpen, onClose, initialTab,
   const searchWebResearchEnabled = useIsModuleEnabled('web-research')
   const searchEmbedOllama = useUIStore(s => embeddingsOverOllama(s.ollama.backend, s.ollama.localServer))
   const searchLocalServer = useUIStore(s => s.ollama.backend === 'lm-studio')
+  // Ein Speicherbild gibt es nur für Ollama und PolyStrata (MemoryPictureCard liefert sonst nichts).
+  const searchMemoryPicture = useUIStore(s => s.ollama.backend !== 'lm-studio' || s.ollama.localServer === 'polystrata')
   const petrolWebLoop = useUIStore(s => s.petrolWebLoop)
   const setPetrolWebLoop = useUIStore(s => s.setPetrolWebLoop)
   const petrolVaultFollowUp = useUIStore(s => s.petrolVaultFollowUp)
@@ -1085,10 +1087,10 @@ export const Settings: React.FC<SettingsProps> = ({ isOpen, onClose, initialTab,
       { id: 'editor-backlinks', tab: 'editor', label: t('settings.editor.showBacklinks'), path: `${g.basics} → ${t('settings.tab.editor')}`, keywords: 'backlinks verknüpft kontextspalte' },
       { id: 'editor-header-actions', tab: 'editor', label: t('settings.editor.headerActions'), path: `${g.basics} → ${t('settings.tab.editor')}`, keywords: 'export pdf docx remarkable wordpress kopfzeile drucken print' },
       // KI & Modelle (vorher über 7 Tabs verstreut — Befund S1)
-      { id: 'ai-backend', tab: 'ai', label: t('settings.integrations.backend'), path: `${g.modules} → ${t('settings.tab.ai')}`, keywords: 'backend ollama lm studio lokal ki ai', anchor: 'ai-backend' },
+      { id: 'ai-backend', tab: 'ai', label: t('settings.aiTab.runtime'), path: `${g.modules} → ${t('settings.tab.ai')}`, keywords: 'backend laufzeit programm ollama lm studio polystrata llama.cpp lokal ki ai', anchor: 'ai-runtime' },
       { id: 'ai-default-model', tab: 'ai', label: t('settings.integrations.ollama.model'), path: `${g.modules} → ${t('settings.tab.ai')}`, keywords: 'standard modell default model chat analyse qwen', anchor: 'ai-default-model' },
       { id: 'ai-matrix', tab: 'ai', label: t('settings.integrations.compatibility.title'), path: `${g.modules} → ${t('settings.tab.ai')}`, keywords: 'modell kompatibilität matrix modul override brain aufgaben extraktion mail zusammenfassung eignung verdict', anchor: 'ai-matrix' },
-      { id: 'ai-embedding', tab: 'ai', label: t('settings.aiTab.embedding'), path: `${g.modules} → ${t('settings.tab.ai')}`, keywords: 'suchmodell ähnliche notizen embedding modell bge nomic smart connections ähnlichkeit rag projekt-rag', anchor: 'ai-embedding' },
+      { id: 'ai-embedding', tab: 'ai', label: t('settings.aiTab.embedding'), path: `${g.modules} → ${t('settings.tab.ai')}`, keywords: 'suchmodell embedding modell bge nomic vault-index projekt projekte rag projekt-rag', anchor: 'ai-embedding' },
       { id: 'ai-mcp', tab: 'ai', label: language === 'en' ? 'External services (MCP)' : 'Externe Dienste (MCP)', path: `${g.modules} → ${t('settings.tab.ai')}`, keywords: 'mcp externe dienste werkzeuge tools verbinden connector plaud diktiergerät aufnahmen notion linear atlassian jira confluence business central erp claude desktop cursor', anchor: 'ai-mcp' },
       { id: 'ai-openrouter', tab: 'ai', label: 'OpenRouter (Cloud)', path: `${g.modules} → ${t('settings.tab.ai')}`, keywords: 'openrouter cloud api opt-in claude gpt', anchor: 'ai-openrouter' },
       { id: 'ai-llmbase', tab: 'ai', label: L('LLMBase (europäischer Anbieter)', 'LLMBase (European provider)'), path: `${g.modules} → ${t('settings.tab.ai')}`, keywords: 'llmbase eu dsgvo cloud europa', anchor: 'ai-llmbase' },
@@ -1102,6 +1104,7 @@ export const Settings: React.FC<SettingsProps> = ({ isOpen, onClose, initialTab,
       { id: 'ai-local-only', tab: 'ai', label: L('KI nur auf diesem Rechner', 'AI on this computer only'), path: `${g.modules} → ${t('settings.tab.ai')}`, keywords: 'datenschutz privacy dsgvo lokal nur lokal cloud sperren vertraulich', anchor: 'ai-local-only' },
       { id: 'ai-agent-cloud-consent', tab: 'ai', label: L('Cloud-Läufe des Agenten: Zustimmung', 'Agent cloud runs: consent'), path: `${g.modules} → ${t('settings.tab.ai')}`, keywords: 'datenschutz zustimmung einwilligung cloud agent notizen privacy consent', anchor: 'ai-agent-cloud-consent' },
       { id: 'ai-agent-context', tab: 'ai', label: L('Kontextfenster des Agenten', 'Agent context window'), path: `${g.modules} → ${t('settings.tab.ai')}`, keywords: 'kontextfenster kontext context window token fenstergröße wie viel lesen', anchor: 'ai-agent-context' },
+      { id: 'ai-polystrata', tab: 'ai', label: L('PolyStrata einrichten', 'Set up PolyStrata'), path: `${g.modules} → ${t('settings.tab.ai')}`, keywords: 'polystrata nvidia grafikkarte windows einrichten gpu treiber', anchor: 'ai-polystrata' },
       { id: 'ai-memory-picture', tab: 'ai', label: L('Speicherbild', 'Memory picture'), path: `${g.modules} → ${t('settings.tab.ai')}`, keywords: 'speicher arbeitsspeicher ram memory auslagerung platz schaffen grafikspeicher', anchor: 'ai-memory-picture' },
       { id: 'ai-agent-memory', tab: 'ai', label: L('Gedächtnis des Agenten', 'Agent memory'), path: `${g.modules} → ${t('settings.tab.ai')}`, keywords: 'gedächtnis merken regeln memory agent speicher', anchor: 'ai-agent-memory' },
       { id: 'ai-agent-cost-limit', tab: 'ai', label: L('Kostengrenze für Cloud-Läufe', 'Cost limit for cloud runs'), path: `${g.modules} → ${t('settings.tab.ai')}`, keywords: 'kosten kostengrenze geld budget limit cloud preis', anchor: 'ai-agent-cost-limit' },
@@ -1133,15 +1136,17 @@ export const Settings: React.FC<SettingsProps> = ({ isOpen, onClose, initialTab,
       if (e.id === 'tab-remarkable') return searchRemarkableEnabled
       if (e.id === 'ai-webresearch') return searchWebResearchEnabled
       if (e.id === 'modules-webresearch') return !searchWebResearchEnabled
-      if (e.id === 'ai-vault-followup') return searchEmbedOllama && projectRagOn && !searchLocalServer
+      if (e.id === 'ai-vault-followup') return searchEmbedOllama && projectRagOn
       if (['ai-embedding', 'ai-vault-index'].includes(e.id)) return searchEmbedOllama && projectRagOn
       // Karten abgeschalteter Module gibt es nicht — kein Treffer, der ins Leere springt (agy F24).
       if (e.id === 'ai-agentshell') return agentShellModuleOn
       if (e.id === 'ai-agentcomputer') return agentComputerModuleOn
       if (e.id === 'ai-imagegen') return searchImageGenEnabled
+      if (e.id === 'ai-memory-picture') return searchMemoryPicture
+      if (e.id === 'ai-polystrata') return window.electronAPI.platform === 'win32'
       return true
     })
-  }, [t, language, searchEmailEnabled, searchSpeechEnabled, searchRemarkableEnabled, searchWebResearchEnabled, searchImageGenEnabled, searchEmbedOllama, searchLocalServer, projectRagOn, agentShellModuleOn, agentComputerModuleOn])
+  }, [t, language, searchEmailEnabled, searchSpeechEnabled, searchRemarkableEnabled, searchWebResearchEnabled, searchImageGenEnabled, searchEmbedOllama, searchLocalServer, searchMemoryPicture, projectRagOn, agentShellModuleOn, agentComputerModuleOn])
 
   // App Version
   const [appVersion, setAppVersion] = useState<string>('')
@@ -1681,22 +1686,6 @@ export const Settings: React.FC<SettingsProps> = ({ isOpen, onClose, initialTab,
                       }
                       actions={
                         <>
-                          <Segmented
-                            options={[{ value: 'ollama' as const, label: 'Ollama' }, { value: 'lm-studio' as const, label: 'LM Studio' }, { value: 'polystrata' as const, label: 'PolyStrata' }, { value: 'llamacpp' as const, label: 'llama.cpp' }]}
-                            value={backendChoice}
-                            onChange={b => {
-                              // Bewusster Wechsel der Laufzeit beendet das Warten auf eine laufende Einrichtung (agy F03).
-                              clearLocalSetupPending()
-                              if (b === 'ollama') setOllama({ backend: 'ollama', selectedModel: '' })
-                              else if (b === 'polystrata') setOllama({ backend: 'lm-studio', localServer: 'polystrata', lmStudioPort: POLYSTRATA_DEFAULT_PORT, selectedModel: '' })
-                              // llama.cpp: Port-Vorgabe nur beim Wechsel setzen — wer schon llama.cpp mit eigenem Port hat, behält ihn.
-                              else if (b === 'llamacpp') setOllama({ backend: 'lm-studio', localServer: 'llamacpp', selectedModel: '', ...(isLlamaCpp ? {} : { lmStudioPort: LLAMACPP_DEFAULT_PORT }) })
-                              // Zurück zu LM Studio: den Port des anderen Servers nicht mitnehmen, einen eigenen LM-Studio-Port behalten.
-                              else setOllama({ backend: 'lm-studio', localServer: 'lmstudio', selectedModel: '', ...(isPoly || isLlamaCpp ? { lmStudioPort: 1234 } : {}) })
-                            }}
-                            disabled={!ollama.enabled}
-                            ariaLabel={t('settings.integrations.backend')}
-                          />
                           <Button onClick={isLm ? checkLmstudioConnection : checkOllamaConnection} disabled={backendState === 'checking'}>
                             {t('settings.refresh')}
                           </Button>
@@ -1708,11 +1697,11 @@ export const Settings: React.FC<SettingsProps> = ({ isOpen, onClose, initialTab,
                   {/* Die Seite ist lang: Sprungleiste zu den Abschnitten (Bedientest 12/2026, agy F10). */}
                   <nav className="sui-jump" aria-label={t('settings.aiTab.jump')}>
                     <span>{t('settings.aiTab.jump')}</span>
-                    <button type="button" onClick={() => navigateToSetting('ai', 'ai-default-model')}>{t('settings.aiTab.models')}</button>
+                    <button type="button" onClick={() => navigateToSetting('ai', 'ai-runtime')}>{t('settings.aiTab.models')}</button>
+                    <button type="button" onClick={() => navigateToSetting('ai', 'ai-smart-connections')}>{t('settings.aiTab.smartConnections')}</button>
                     <button type="button" onClick={() => navigateToSetting('ai', 'ai-local-only')}>{t('settings.aiTab.cloud')}</button>
                     <button type="button" onClick={() => navigateToSetting('ai', 'ai-agent-context')}>{t('settings.aiTab.agent')}</button>
                     {searchWebResearchEnabled && <button type="button" onClick={() => navigateToSetting('ai', 'ai-webresearch')}>{t('settings.aiTab.jumpWeb')}</button>}
-                    <button type="button" onClick={() => navigateToSetting('ai', 'ai-smart-connections')}>{t('settings.aiTab.smartConnections')}</button>
                   </nav>
                   <p className="sui-hero-note">{t('settings.aiTab.brainLocal')}</p>
                   <Details title={t('settings.aiTab.privacyMore')}>
@@ -1743,10 +1732,30 @@ export const Settings: React.FC<SettingsProps> = ({ isOpen, onClose, initialTab,
                   {/* ── Modelle ── */}
                   <SectionTitle title={t('settings.aiTab.models')} />
                   <Card>
+                    {/* Programmwahl von Hand — bewusst NACH der Empfehlung: die nimmt Einsteigern die
+                        Wahl ab, die vier Produktnamen ganz oben sagten ihnen nichts (ki-einstellungen-logik.md). */}
+                    <Row label={t('settings.aiTab.runtime')} hint={t(ollama.enabled ? 'settings.aiTab.runtimeHint' : 'settings.aiTab.runtimeOffHint')} anchor="ai-runtime" stacked disabled={!ollama.enabled}>
+                      <Segmented
+                        options={[{ value: 'ollama' as const, label: 'Ollama' }, { value: 'lm-studio' as const, label: 'LM Studio' }, { value: 'polystrata' as const, label: 'PolyStrata' }, { value: 'llamacpp' as const, label: 'llama.cpp' }]}
+                        value={backendChoice}
+                        onChange={b => {
+                          // Bewusster Wechsel der Laufzeit beendet das Warten auf eine laufende Einrichtung (agy F03).
+                          clearLocalSetupPending()
+                          if (b === 'ollama') setOllama({ backend: 'ollama', selectedModel: '' })
+                          else if (b === 'polystrata') setOllama({ backend: 'lm-studio', localServer: 'polystrata', lmStudioPort: POLYSTRATA_DEFAULT_PORT, selectedModel: '' })
+                          // llama.cpp: Port-Vorgabe nur beim Wechsel setzen — wer schon llama.cpp mit eigenem Port hat, behält ihn.
+                          else if (b === 'llamacpp') setOllama({ backend: 'lm-studio', localServer: 'llamacpp', selectedModel: '', ...(isLlamaCpp ? {} : { lmStudioPort: LLAMACPP_DEFAULT_PORT }) })
+                          // Zurück zu LM Studio: den Port des anderen Servers nicht mitnehmen, einen eigenen LM-Studio-Port behalten.
+                          else setOllama({ backend: 'lm-studio', localServer: 'lmstudio', selectedModel: '', ...(isPoly || isLlamaCpp ? { lmStudioPort: 1234 } : {}) })
+                        }}
+                        disabled={!ollama.enabled}
+                        ariaLabel={t('settings.aiTab.runtime')}
+                      />
+                    </Row>
                     {isLm && (
-                      <Row label={t(isPoly ? 'settings.aiTab.polystrataPort' : isLlamaCpp ? 'settings.aiTab.llamacppPort' : 'settings.aiTab.lmPort')}>
-                        <NumberInput value={ollama.lmStudioPort} min={1} max={65535} onCommit={p => { clearLocalSetupPending(); setOllama({ lmStudioPort: p }) }} />
-                        <Button onClick={checkLmstudioConnection}>{t('settings.connect')}</Button>
+                      <Row label={t(isPoly ? 'settings.aiTab.polystrataPort' : isLlamaCpp ? 'settings.aiTab.llamacppPort' : 'settings.aiTab.lmPort')} disabled={!ollama.enabled}>
+                        <NumberInput value={ollama.lmStudioPort} min={1} max={65535} disabled={!ollama.enabled} onCommit={p => { clearLocalSetupPending(); setOllama({ lmStudioPort: p }) }} />
+                        <Button onClick={checkLmstudioConnection} disabled={!ollama.enabled}>{t('settings.connect')}</Button>
                       </Row>
                     )}
                     <Row label={t('settings.aiTab.defaultModel')} hint={t('settings.aiTab.defaultModelHint')} anchor="ai-default-model" stacked>
@@ -1797,6 +1806,11 @@ export const Settings: React.FC<SettingsProps> = ({ isOpen, onClose, initialTab,
                         </Row>
                       )
                     })()}
+                    {/* Ohne erreichbares Ollama gibt es keine Modellliste — die Zeile bleibt als Ziel stehen
+                        und sagt, warum hier nichts zu wählen ist (ki-einstellungen-logik.md F18/F29). */}
+                    {embedOllama && ollamaStatus !== 'connected' && projectRagOn && (
+                      <Row label={t('settings.aiTab.embedding')} hint={t(ollamaStatus === 'checking' ? 'settings.aiTab.embeddingChecking' : 'settings.aiTab.embeddingNoOllama', { model: ollama.projectRagEmbeddingModel || 'bge-m3' })} anchor="ai-embedding" disabled />
+                    )}
                     <Row label={t('settings.integrations.defaultTranslation')}>
                       <Select
                         value={ollama.defaultTranslateLanguage}
@@ -1884,21 +1898,52 @@ export const Settings: React.FC<SettingsProps> = ({ isOpen, onClose, initialTab,
                   </Card>
 
 
-                  {/* ── Cloud-Anbieter (Opt-in) ── */}
+                  {/* ── Notizen durchsuchen: Vault-Index ── */}
                   {embedOllama && projectRagOn && (
                     <>
                       <SectionTitle title={t('settings.vaultIndex.title')} />
                       <Card anchor="ai-vault-index">
                         <p className="sui-intro">{t('settings.vaultIndex.subtitle')}</p>
                         <VaultIndexSection />
-                        {/* Wirkt nur im Chat-Schalter „Notizen“, und den gibt es beim lokalen Server nicht (agy F25). */}
-                        {!isLm && (
-                          <Row label={t('petrolChat.vaultFollowUpLabel')} hint={t('petrolChat.vaultFollowUpHint')}>
-                            <Toggle checked={petrolVaultFollowUp} disabled={petrolVaultSaving} onChange={v => { void setPetrolVaultFollowUpDurable(v) }} ariaLabel={t('petrolChat.vaultFollowUpLabel')} />
-                          </Row>
-                        )}
+                        {/* Wirkt im Chat-Schalter „Notizen“ — seit 13.12.2026 auch bei gewähltem lokalen Server
+                            (local-servers.md). Vorher hier ausgeblendet: ein unter Ollama eingeschalteter Schalter
+                            ließ sich dann nicht mehr ausschalten (ki-einstellungen-logik.md F23). */}
+                        <Row label={t('petrolChat.vaultFollowUpLabel')} hint={t('petrolChat.vaultFollowUpHint')} anchor="ai-vault-followup">
+                          <Toggle checked={petrolVaultFollowUp} disabled={petrolVaultSaving} onChange={v => { void setPetrolVaultFollowUpDurable(v) }} ariaLabel={t('petrolChat.vaultFollowUpLabel')} />
+                        </Row>
                       </Card>
                     </>
+                  )}
+
+                  {/* ── Smart Connections — neben dem Vault-Index: beides durchsucht die Notizen ── */}
+                  <SectionTitle title={t('settings.aiTab.smartConnections')} />
+                  {!smartConnectionsEnabled ? (
+                    <ModuleOffCard
+                      icon={<IconTile bg="#7c5cff">{TILE_GLYPH.spark}</IconTile>}
+                      name="Smart Connections"
+                      onEnable={() => { void setModuleEnabled('smart-connections', true).catch(err => console.error('[settings] smart-connections:', err)) }}
+                      anchor="ai-smart-connections"
+                    />
+                  ) : (
+                    <Card anchor="ai-smart-connections">
+                      <ServiceHead
+                        icon={<IconTile bg="#7c5cff">{TILE_GLYPH.spark}</IconTile>}
+                        name="Smart Connections"
+                        desc={t('settings.integrations.smartConnectionsHint')}
+                      />
+                      <Row label={t('smartConnections.weights.title')} hint={t('smartConnections.weights.hint')} />
+                      {weightRow('embedding')}
+                      {weightRow('keyword')}
+                      {weightRow('wikilink')}
+                      {weightRow('tags')}
+                      {weightRow('folder')}
+                      <Row label={t('smartConnections.weights.total')}>
+                        <span style={{ fontWeight: 600, color: weightTotal === 100 ? 'var(--text-primary)' : 'var(--color-warning)' }}>{weightTotal}%</span>
+                      </Row>
+                      <Row label={t('settings.aiTab.rerankerTitle')} hint={t('settings.aiTab.rerankerHint')} htmlFor="sc-reranker">
+                        <Toggle id="sc-reranker" checked={smartConnectionsRerankerEnabled} onChange={setSmartConnectionsRerankerEnabled} />
+                      </Row>
+                    </Card>
                   )}
 
                   {/* Teil 1 (chat-verlauf-notizen-bilder.md): wie lange gespeicherte Gespräche bleiben. */}
@@ -1962,37 +2007,6 @@ export const Settings: React.FC<SettingsProps> = ({ isOpen, onClose, initialTab,
                       onEnable={() => { void setModuleEnabled('agent-mcp', true).catch(err => console.error('[settings] agent-mcp:', err)) }}
                       anchor="ai-mcp"
                     />
-                  )}
-
-                  {/* ── Smart Connections ── */}
-                  <SectionTitle title={t('settings.aiTab.smartConnections')} />
-                  {!smartConnectionsEnabled ? (
-                    <ModuleOffCard
-                      icon={<IconTile bg="#7c5cff">{TILE_GLYPH.spark}</IconTile>}
-                      name="Smart Connections"
-                      onEnable={() => { void setModuleEnabled('smart-connections', true).catch(err => console.error('[settings] smart-connections:', err)) }}
-                      anchor="ai-smart-connections"
-                    />
-                  ) : (
-                    <Card anchor="ai-smart-connections">
-                      <ServiceHead
-                        icon={<IconTile bg="#7c5cff">{TILE_GLYPH.spark}</IconTile>}
-                        name="Smart Connections"
-                        desc={t('settings.integrations.smartConnectionsHint')}
-                      />
-                      <Row label={t('smartConnections.weights.title')} hint={t('smartConnections.weights.hint')} />
-                      {weightRow('embedding')}
-                      {weightRow('keyword')}
-                      {weightRow('wikilink')}
-                      {weightRow('tags')}
-                      {weightRow('folder')}
-                      <Row label={t('smartConnections.weights.total')}>
-                        <span style={{ fontWeight: 600, color: weightTotal === 100 ? 'var(--text-primary)' : 'var(--color-warning)' }}>{weightTotal}%</span>
-                      </Row>
-                      <Row label={t('settings.aiTab.rerankerTitle')} hint={t('settings.aiTab.rerankerHint')} htmlFor="sc-reranker">
-                        <Toggle id="sc-reranker" checked={smartConnectionsRerankerEnabled} onChange={setSmartConnectionsRerankerEnabled} />
-                      </Row>
-                    </Card>
                   )}
 
                   {flashcardsEnabled && !hasAiRouteFor('quiz', ollama) && (
