@@ -121,7 +121,7 @@ import { CHAT_IMAGE_MAX_PER_MESSAGE, checkChatImagesWire } from '../shared/chatI
 import { ollamaNumCtxForImages } from '../shared/chatImageGate'
 import { assertCloudAllowed, assertLocalOllamaModel, configureLocalOnlyGuard } from './llm/localOnlyGuard'
 import { fetchLocalServerContext } from './llm/localServerProps'
-import { configureLocalRuntime, activeServerRoute, assertRuntimeUnchanged, selectedServerRuntime, serverComplete, serverStream, THINKING_RESERVE_TOKENS, type ServerRoute } from './llm/localRuntime'
+import { configureLocalRuntime, serverNameForUrl, activeServerRoute, assertRuntimeUnchanged, selectedServerRuntime, serverComplete, serverStream, THINKING_RESERVE_TOKENS, type ServerRoute } from './llm/localRuntime'
 import { starterVaultSources } from './starterVaultSources'
 import { listCloudModels, chat as llmChat, chatWithTools, streamCloudChat, catalogContextLength, catalogImageInput, type ChatOptions as LlmChatOptions, type CloudChatBackend, type ChatMessage } from './llm/chatClient'
 import { resolveContextWindow } from '../shared/contextBudget'
@@ -6126,7 +6126,8 @@ async function runPetrolWeb(event: IpcMainInvokeEvent, params: PetrolWebParams) 
           if (!resolved) throw new Error('Cloud ist gewählt, aber kein API-Key hinterlegt.')
           base = resolved.chatOptions
         } else if (backend === 'lmstudio') {
-          base = { backend: 'lmstudio', lmstudioUrl: getLMStudioUrl(params.lmStudioPort), lmstudioModel: params.model }
+          const lmstudioUrl = getLMStudioUrl(params.lmStudioPort)
+          base = { backend: 'lmstudio', lmstudioUrl, lmstudioModel: params.model, lmstudioServerName: await serverNameForUrl(lmstudioUrl) }
         } else {
           base = { backend: 'ollama', ollamaModel: params.model, numCtx: loopNumCtx, ollamaThink: false }
         }
