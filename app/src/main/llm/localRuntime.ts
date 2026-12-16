@@ -91,6 +91,21 @@ export async function selectedServerRuntime(what: string): Promise<ServerRuntime
 }
 
 /**
+ * Anzeigename des Servers hinter `url` — für Fehlermeldungen von Aufrufern, die den Weg selbst
+ * zusammensetzen (Notiz-Agent, Recherche-Schleife). Ohne ihn hieß jeder Server „LM Studio“, auch
+ * llama.cpp (real, 16.12.2026: „LM Studio API 500“ ohne laufendes LM Studio). Wirft nie; passt die
+ * Adresse nicht zur gewählten Laufzeit, bleibt der Name offen.
+ */
+export async function serverNameForUrl(url: string): Promise<string | undefined> {
+  try {
+    const runtime = await selectedServerRuntime('Servername')
+    return runtime && runtime.url === url ? runtime.name : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
  * Liefert den Serverweg, wenn ein lokaler Server die gewählte Laufzeit ist, sonst `null` (Ollama).
  * `what` ist der Name der Funktion für die Meldung („Das Gehirn“, „Die Mail-Analyse“).
  */

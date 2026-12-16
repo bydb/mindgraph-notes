@@ -3,7 +3,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 const chat = vi.fn()
 vi.mock('./chatClient', () => ({ chat: (...a: unknown[]) => chat(...a), friendlyLmStudioError: (status: number, _b: string, model: string, name: string) => `${name} ${status} ${model}` }))
 
-import { activeServerRoute, selectedServerRuntime, configureLocalRuntime, serverComplete, serverStream, sameServerRoute, assertRuntimeUnchanged, LocalRuntimeError } from './localRuntime'
+import { activeServerRoute, selectedServerRuntime, serverNameForUrl, configureLocalRuntime, serverComplete, serverStream, sameServerRoute, assertRuntimeUnchanged, LocalRuntimeError } from './localRuntime'
 
 const llamacpp = { ollama: { backend: 'lm-studio', localServer: 'llamacpp', lmStudioPort: 8080, selectedModel: 'qwen4-35b-a3b' } }
 const lmstudio = { ollama: { backend: 'lm-studio', localServer: 'lmstudio', lmStudioPort: 1234, selectedModel: 'qwen/qwen3.5-4b' } }
@@ -174,5 +174,23 @@ describe('Laufzeit zwischen Entscheidung und Versand', () => {
     configureLocalRuntime(async () => ({ ollama: { backend: 'ollama', selectedModel: 'qwen3.8:27b-mlx' } }))
     await expect(assertRuntimeUnchanged(decided, 'Fragen an die Notizen')).rejects.toBeInstanceOf(LocalRuntimeError)
     await expect(assertRuntimeUnchanged(null, 'Fragen an die Notizen')).resolves.toBeUndefined()
+  })
+})
+
+describe('serverNameForUrl', () => {
+  it('nennt den gewählten Server, wenn die Adresse passt', async () => {
+    configureLocalRuntime(async () => llamacpp)
+    const runtime = await selectedServerRuntime('Test')
+    expect(await serverNameForUrl(runtime!.url)).toBe(runtime!.name)
+    expect(runtime!.name).not.toBe('LM Studio')
+  })
+
+  it('bleibt offen bei fremder Adresse, bei Ollama und bei unlesbaren Einstellungen', async () => {
+    configureLocalRuntime(async () => llamacpp)
+    expect(await serverNameForUrl('http://127.0.0.1:1')).toBeUndefined()
+    configureLocalRuntime(async () => ({}))
+    expect(await serverNameForUrl('http://127.0.0.1:8080')).toBeUndefined()
+    configureLocalRuntime(async () => { throw new Error('kaputt') })
+    expect(await serverNameForUrl('http://127.0.0.1:8080')).toBeUndefined()
   })
 })

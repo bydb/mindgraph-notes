@@ -66,6 +66,7 @@ import { classifyRoute, evaluateCloudGate, type AgentRoute } from '../../shared/
 import { probeImageView, AGENT_IMAGE_VIEW_BUDGET } from './describeImage'
 import { isLocalOnlyInSettings } from '../llm/localOnlyGuard'
 import { verifyLlamaCppLocal } from '../llm/localServerProps'
+import { serverNameForUrl } from '../llm/localRuntime'
 
 
 // Adresse des lokalen OpenAI-kompatiblen Servers aus den Einstellungen; gesetzt beim Anmelden der
@@ -556,10 +557,12 @@ export function registerNoteAgentIpc(deps: NoteAgentIpcDeps): void {
         chatOptions = cloudResolved.chatOptions
         provenanceModel = `${cloudResolved.provider}/${cloudResolved.model}`
       } else if (localBackend === 'lmstudio') {
+        const lmstudioUrl = getLMStudioUrl(params.lmStudioPort)
         chatOptions = {
           backend: 'lmstudio',
           lmstudioModel: params.model,
-          lmstudioUrl: getLMStudioUrl(params.lmStudioPort)
+          lmstudioUrl,
+          lmstudioServerName: await serverNameForUrl(lmstudioUrl)
         }
       } else {
         chatOptions = { backend: 'ollama', ollamaModel: params.model }

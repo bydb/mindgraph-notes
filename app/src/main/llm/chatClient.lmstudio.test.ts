@@ -106,4 +106,11 @@ describe('friendlyLmStudioError', () => {
   it('reicht unbekannte Fehler lesbar durch', () => {
     expect(friendlyLmStudioError(500, 'boom', 'x/y')).toBe('LM Studio API 500: boom')
   })
+
+  it('erklärt einen Rechenfehler des Servers und nennt den Server beim Namen', () => {
+    const msg = friendlyLmStudioError(500, '{"error":{"code":500,"message":"Compute error.","type":"server_error"}}', 'qwen4-35b-a3b', 'llama.cpp')
+    expect(msg).toMatch(/^llama\.cpp: Der Modellserver konnte die Anfrage nicht berechnen/)
+    expect(msg).toMatch(/neu starten/)
+    expect(msg).not.toMatch(/LM Studio/)
+  })
 })

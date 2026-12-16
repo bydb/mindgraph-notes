@@ -593,6 +593,12 @@ export function friendlyLmStudioError(status: number, body: string, model: strin
   if (/tool|function[_ ]call/i.test(detail)) {
     return `${serverName}: „${model}" unterstützt keine Tool-Aufrufe (${status}) — der Agent-Loop braucht ein Modell mit Tool-Template (z. B. qwen3.x, llama3.1, mistral-nemo). (Details: ${detail})`
   }
+  // llama.cpp meldet so einen gescheiterten Rechenschritt (real, 16.12.2026: nach 14 Stunden Laufzeit
+  // bei vollem Auslagerungsspeicher scheiterte jede Anfrage, auch „Sag Hallo“, bis zum Neustart).
+  if (status >= 500 && /compute error/i.test(detail)) {
+    return `${serverName}: Der Modellserver konnte die Anfrage nicht berechnen (${status}, „${detail}“). ` +
+      'Das liegt am Server, nicht am Auftrag — meist ist der Arbeitsspeicher knapp. Den Server beenden und neu starten, vorher speicherhungrige Programme schließen.'
+  }
   return `${serverName} API ${status}: ${detail}`
 }
 
