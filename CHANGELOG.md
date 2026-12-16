@@ -2,6 +2,22 @@
 
 Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert.
 
+## [1.4.35] - 2026-12-16
+
+**Mails aus einem Microsoft-365-Konto kommen wieder unversehrt beim Empfänger an.** Bisher fehlten in längeren Mails einzelne Buchstaben, und an ihrer Stelle stand ein Gleichheitszeichen. Wer über ein Microsoft-Konto versendet, sollte diese Version zeitnah installieren. Außerdem bringt die Hausstil-Vorlage für Präsentationen zehn weitere Folienformen mit.
+
+### Hintergrund
+
+- **Auslöser:** Eine Antwort, die über ein Microsoft-365-Konto aus der App verschickt wurde, kam beschädigt an – etwa „=on“ statt „von“. Der Schaden stand schon in der zugestellten Mail; es war kein Anzeigefehler beim Empfänger.
+- **Ursache:** Die App übergab den Mailtext mit Zeilenenden, die Microsoft zwar annimmt, aber falsch liest. An jeder Stelle, an der eine lange Zeile für den Versand umbrochen wird, blieb ein Gleichheitszeichen stehen, und das erste Zeichen danach ging verloren. Kurze Mails waren nicht betroffen, ebenso wenig Konten mit Passwort (IMAP/SMTP).
+- **Korrektur:** Der Mailtext geht jetzt mit den Zeilenenden hinaus, die der Mail-Standard vorsieht. Eine längere Testmail über ein Microsoft-Konto an einen fremden Mailserver kam unversehrt an, mit Umlauten, Euro-Zeichen und einem langen Verweis.
+- **Bereits verschickte Mails:** Sie lassen sich nicht nachträglich reparieren. Wer über ein Microsoft-Konto längere Mails aus der App verschickt hat, sollte wichtige davon im Ordner „Gesendete Elemente“ ansehen.
+- **Hausstil-Vorlage:** Die mitgelieferte Präsentationsvorlage hat 35 statt 25 Folienformen. Neu sind unter anderem zwei Karten, vier Felder, drei und vier Spalten sowie eine Ampel mit Kopfband, ein Zitat mit Punkten und zwei Dokumente nebeneinander.
+- **Präsentationen mit lokalen Modellen:** Schickt ein Modell auf einer Folie ohne Diagramm ein leeres Diagramm-, Zeitleisten- oder Ablauf-Feld mit, wird die Präsentation nicht mehr abgelehnt.
+- **Fehlermeldungen lokaler Server:** Der Agent nannte jeden lokalen Modellserver „LM Studio“, auch llama.cpp. Jetzt steht der gewählte Server in der Meldung. Kann der Server eine Anfrage nicht berechnen, sagt die Meldung das und nennt den Neustart des Servers als nächsten Schritt.
+- **Sicherheit:** Zwei mitgelieferte Bibliotheken (für die Sync-Verbindung und für die Bereinigung von HTML) sind auf Fassungen ohne die gemeldeten Lücken angehoben.
+- **Grenzen:** Geprüft ist eine neue Mail ohne Anhang. Eine Antwort mit zitierter Originalmail, Anhänge und ein Signaturbild über ein Microsoft-Konto sind mit der Korrektur noch nicht einzeln geprüft.
+
 ## [1.4.34] - 2026-12-15
 
 **Auf dem Mac funktionieren automatische Updates jetzt auch mit großen Vaults.** Ab etwa 10 000 Dateien im Vault konnte ein bereitliegendes Update die App rund anderthalb Minuten nach jedem Start abstürzen lassen. Wer betroffen ist, installiert diese Version einmal von Hand über die Download-Seite; danach laufen Updates wieder von selbst.

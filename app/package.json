@@ -1,6 +1,6 @@
 {
   "name": "mindgraph-notes",
-  "version": "1.4.34",
+  "version": "1.4.35",
   "engines": {
     "node": ">=22"
   },
