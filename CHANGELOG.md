@@ -2,6 +2,21 @@
 
 Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert.
 
+## [1.4.37] - 2026-12-16
+
+**Wer von Ollama auf den empfohlenen llama.cpp-Server wechselt, füllt damit nicht mehr den Arbeitsspeicher.** Beim Klick auf „Server starten“ gibt die App die in Ollama geladenen Modelle vorher frei. Läuft der Server nicht, zeigt die Einstellungsseite das an und bietet den Start direkt an. Die Seite „KI & Modelle“ ist außerdem verständlicher geordnet.
+
+### Hintergrund
+
+- **Auslöser:** Auf einem Rechner mit 32 GB lagen nach dem Wechsel zwei große Modelle gleichzeitig im Speicher: das zuletzt genutzte in Ollama und das neue im llama.cpp-Server. Der Rechner wurde dadurch sehr langsam.
+- **Freigabe:** Die App gibt die Ollama-Modelle frei, wenn du in der Empfehlung auf „Server starten“ klickst oder den Server mit anderem Kontextfenster neu startest. Das Suchmodell für den Vault-Index bleibt geladen. Startet der Server beim Öffnen der App von selbst mit, wird nichts freigegeben, ebenso nicht, während die App gerade über Ollama arbeitet.
+- **Anzeige bei gestopptem Server:** Bisher stand in der Empfehlung „Verbunden“, auch wenn der Server nicht lief; zum Starten blieb nur ein Neustart der App. Jetzt gibt es den Knopf „Server starten“. Lädt der Server gerade sein Modell, steht das da. Sobald er antwortet, aktualisiert sich die Seite von selbst.
+- **Fremder Server:** Antwortet auf dem Port ein Server mit einem anderen Modell oder ein fremdes Programm, gilt das nicht mehr als „Verbunden“.
+- **Server neu starten:** Der Neustart konnte kurz nach einem Start scheitern, nachdem der alte Server schon beendet war. Das ist behoben.
+- **KI & Modelle:** Die Wahl des Programms (Ollama, LM Studio, PolyStrata, llama.cpp) steht jetzt unter der Empfehlung als erste Zeile der Karte „Modelle“. Smart Connections steht direkt unter dem Vault-Index. Das „Suchmodell für ähnliche Notizen“ heißt nach seinem Geltungsbereich „Suchmodell für Vault-Index und Projekte“. Der Schalter für Folgefragen an die Notizen ist auch bei lokalen Servern wieder sichtbar.
+- **Speicherbild:** Neben einem geladenen Modell las die App den gerade freien Grafikspeicher als feste Grenze und meldete, ein Kontextfenster passe auch ohne offene Programme nicht. Jetzt gilt der größte gemeldete Wert.
+- **Grenzen:** Die Freigabe gilt bisher für llama.cpp auf Mac und Linux, noch nicht für PolyStrata unter Windows. Geprüft ist sie auf einem Mac; Linux und die neue Ordnung der Seite unter Windows sind ungeprüft. Modelle, die ein anderes Programm in Ollama geladen hat, werden beim Klick ebenfalls freigegeben.
+
 ## [1.4.36] - 2026-12-16
 
 **Auf dem Mac bleibt die App nach einem Update nicht mehr unsichtbar hängen.** Bisher konnte sie beim Beenden stehen bleiben: Das Update wurde dann nicht eingespielt, und die App ließ sich nicht mehr starten, ohne jede Meldung. Bleibt sie jetzt beim Beenden stehen, wird sie nach zehn Sekunden von selbst beendet, und das Update läuft weiter.
