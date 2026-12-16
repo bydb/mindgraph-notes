@@ -107,7 +107,16 @@ describe('renderRawMessage', () => {
     expect(raw).toContain(`Message-ID: ${messageId}`)
     expect(raw).toContain('Subject: Testbetreff')
     expect(raw).toContain('filename=bericht.txt')
-    expect(raw.includes('\r\n')).toBe(false)
+  })
+
+  it('nutzt durchgehend CRLF, auch am weichen Umbruch langer Zeilen', async () => {
+    // Microsoft Graph las `=` + LF falsch und verschluckte das erste Zeichen der Folgezeile.
+    const input = base()
+    input.body = 'Vielen Dank für deine Nachricht und für die Vorstellung von Mindgraph, das Tool hat mich heute schon interessiert. '.repeat(4)
+    const { mailOptions } = await buildOutgoingMail(input, html)
+    const raw = (await renderRawMessage(mailOptions)).toString('latin1')
+    expect(raw).toMatch(/=\r\n/)
+    expect(raw).not.toMatch(/(?<!\r)\n/)
   })
 
   it('trägt Absender, Empfänger, CC und Antwort-Kopfzeilen', async () => {
