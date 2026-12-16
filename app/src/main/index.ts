@@ -134,6 +134,7 @@ import { registerPolystrataIpc } from './polystrata/ipc'
 import { registerLlamaCppIpc } from './llamacpp/ipc'
 import { classifyModelsResponse, localServerBaseUrl, type LocalModelsResult } from '../shared/localServer'
 import { registerUpdateIpc } from './update/ipc'
+import { registerQuitWatchdog } from './quitWatchdog'
 import { watchVaultTree } from './vaultWatcher/treeWatcher'
 import { registerNoteAgentIpc, classifyAgentRoute } from './noteAgent/ipc'
 import { recordLlmRun, getLlmRuns, setTelemetryVault, collectRunTotals } from './llm/telemetry'
@@ -9536,6 +9537,9 @@ ipcMain.handle('remove-custom-logo', async () => {
 })
 
 registerUpdateIpc({ getMainWindow: () => mainWindow })
+// Beenden-Wächter (main/quitWatchdog.ts): beendet unter macOS einen Hauptprozess hart, der nach
+// `quit` nicht endet — sonst blockiert er Update-Installer und Instanzsperre.
+registerQuitWatchdog(app)
 
 // PolyStrata: geführte Einrichtung unter Windows (main/polystrata/ipc.ts).
 registerPolystrataIpc({ isTrustedSender, getMainWindow: () => mainWindow })
