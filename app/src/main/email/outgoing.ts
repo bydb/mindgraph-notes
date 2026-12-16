@@ -203,7 +203,14 @@ export async function buildOutgoingMail(
 }
 
 /**
- * RFC-822-Bytes aus denselben Optionen (nodemailer streamTransport, Zeilenenden LF).
+ * RFC-822-Bytes aus denselben Optionen (nodemailer streamTransport, Zeilenenden CRLF).
+ *
+ * Die Zeilenenden MÜSSEN CRLF sein. Bis 16.12.2026 stand hier `newline: 'unix'`. Microsoft Graph
+ * nahm den Rohtext an, las aber jeden weichen Zeilenumbruch (`=` + LF) falsch: das `=` blieb
+ * stehen, der Umbruch und das erste Zeichen der Folgezeile fielen weg. Jede längere Mail eines
+ * Microsoft-Kontos kam so verstümmelt an („Vorstellung =on“ statt „Vorstellung von“ — real,
+ * 15.12.2026; die Schadstellen lokal Zeichen für Zeichen nachgestellt). Kurze Mails ohne
+ * umbrochene Zeile fielen bei der Abnahme nicht auf.
  *
  * Zwei Dinge, die der Name nicht verrät:
  *
@@ -225,7 +232,7 @@ export async function buildOutgoingMail(
  */
 export async function renderRawMessage(mailOptions: Record<string, unknown>): Promise<Buffer> {
   const nodemailer = await import('nodemailer')
-  const rawTransporter = nodemailer.default.createTransport({ streamTransport: true, buffer: true, newline: 'unix' })
+  const rawTransporter = nodemailer.default.createTransport({ streamTransport: true, buffer: true, newline: 'windows' })
   const rawInfo = await rawTransporter.sendMail(mailOptions)
   return Buffer.isBuffer(rawInfo.message) ? rawInfo.message : Buffer.from(String(rawInfo.message))
 }
