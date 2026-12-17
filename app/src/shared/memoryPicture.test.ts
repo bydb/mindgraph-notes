@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  nvidiaSmiMemory,
+  nvidiaSmiMemory, otherOllamaModels, llamaServerBytes,
   addMemorySample, contextBytes, footprintsFromTop, gpuLimitFromLog, memoryBar, fitModelMemory, groupProcesses, kvBytesPerTokenFromShow, latestContextProjection, memoryPicture, reliefPlan, roundTokens, swapUsedBytes, usedBytesFromVmStat
 } from './memoryPicture'
 
@@ -99,6 +99,45 @@ describe('Systemangaben lesen', () => {
     expect(gpuLimitFromLog(log)).toBe(24.5 * GB)
     expect(gpuLimitFromLog('msg="gpu memory" available="512 MiB"')).toBe(512 * 1024 ** 2)
     expect(gpuLimitFromLog('nichts')).toBeNull()
+  })
+})
+
+describe('andere geladene Modelle', () => {
+  const ps = { models: [
+    { name: 'qwen3.8:27b-mlx', model: 'qwen3.8:27b-mlx', size: 17 * GB },
+    { name: 'bge-m3:latest', model: 'bge-m3:latest', size: 1 * GB },
+    { name: 'qwen3.5:4b', model: 'qwen3.5:4b', size: 4 * GB },
+    { name: 'wolke:cloud', size: 0 },
+    { name: 'fern', size: 5 * GB, remote_host: 'https://example.invalid' }
+  ] }
+  it('nennt alle außer dem gefragten, das größte zuerst', () => {
+    expect(otherOllamaModels(ps, 'qwen3.8:27b-mlx')).toEqual([
+      { name: 'qwen3.5:4b', bytes: 4 * GB, server: 'ollama' },
+      { name: 'bge-m3:latest', bytes: 1 * GB, server: 'ollama' }
+    ])
+  })
+  it('erkennt das gefragte Modell auch ohne Tag', () => {
+    expect(otherOllamaModels(ps, 'bge-m3').map(m => m.name)).toEqual(['qwen3.8:27b-mlx', 'qwen3.5:4b'])
+  })
+  it('Grafikspeicher: nur was auf der Karte liegt; entfernte Modelle nie', () => {
+    const gpu = { models: [
+      { name: 'a', size: 10 * GB, size_vram: 4 * GB },
+      { name: 'b', size: 6 * GB, size_vram: 0 },
+      { name: 'c', size: 6 * GB },
+      { name: 'd', size: 3 * GB, size_vram: 3 * GB, remote_model: 'x' }
+    ] }
+    expect(otherOllamaModels(gpu, 'z', 'vram')).toEqual([{ name: 'a', bytes: 4 * GB, server: 'ollama' }])
+    expect(otherOllamaModels(gpu, 'z').map(m => m.name)).toEqual(['a', 'b', 'c'])
+  })
+  it('unlesbare Antwort: nichts', () => {
+    expect(otherOllamaModels(null, 'x')).toEqual([])
+    expect(otherOllamaModels({ models: 'nein' }, 'x')).toEqual([])
+  })
+  it('llama-server: Prozessgröße, mit der höheren Angabe aus top', () => {
+    const text = '  10  1000 /opt/homebrew/bin/llama-server\n  11  2000 /usr/bin/other\n  12  500 /x/llama-server-helper\n'
+    expect(llamaServerBytes(text)).toBe(1000 * 1024)
+    expect(llamaServerBytes(text, new Map([[10, 20 * GB]]))).toBe(20 * GB)
+    expect(llamaServerBytes('')).toBe(0)
   })
 })
 

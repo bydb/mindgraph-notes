@@ -110,7 +110,7 @@ export function MemoryPictureCard() {
       </Card>
     )
   }
-  const { picture, swapUsedBytes, apps, reopenable, sizesPartial, kind, offloadedBytes, gpuCount } = data
+  const { picture, swapUsedBytes, apps, reopenable, sizesPartial, kind, offloadedBytes, gpuCount, otherModels } = data
   const onGpu = kind === 'gpu'
   // Unter Windows/Linux kann die App keine Programme beenden — die Liste ist dort immer leer.
   const canRelieve = kind === 'unified'
@@ -266,6 +266,16 @@ export function MemoryPictureCard() {
       <Note tone={tone} action={t('settings.memoryPicture.refresh')} onAction={() => { void load(true) }} actionDisabled={busy}>
         {headline}
       </Note>
+      {/* Nur das kleine Suchmodell: kein Alarm — es gehört dazu und wird ohnehin wieder geladen (agy F44). */}
+      {otherModels.length > 0 && (
+        <Note tone={otherModels.reduce((sum, m) => sum + m.bytes, 0) >= 2 * GB ? 'warn' : 'muted'}>
+          {t('settings.memoryPicture.otherModels', {
+            label: otherLabel,
+            gb: gb(otherModels.reduce((sum, m) => sum + m.bytes, 0)),
+            list: otherModels.map(m => `${m.name} (${m.server === 'ollama' ? 'Ollama' : t('settings.memoryPicture.otherModelsServer')}, ${gb(m.bytes)} GB)`).join(', ')
+          })}
+        </Note>
+      )}
       {onGpu && picture.loaded && offloadedBytes != null && picture.modelBytes != null && picture.modelBytes > 0 && (
         offloadedBytes >= 0.05 * GB
           ? <Note tone="warn">{t('settings.memoryPicture.offloadGpu', { pct: String(Math.min(100, Math.max(1, Math.round((offloadedBytes / picture.modelBytes) * 100)))), gb: gb(offloadedBytes) })}</Note>

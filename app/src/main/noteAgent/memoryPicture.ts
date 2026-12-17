@@ -15,12 +15,12 @@ import { promises as fs } from 'fs'
 import { execFile } from 'child_process'
 import { app } from 'electron'
 import { OLLAMA_LOCAL_URL } from '../rag/localModel'
-import { loadedModelFromPs, ollamaLoadedModel } from './localContext'
+import { loadedModelFromPs } from './localContext'
 import { measuredModelMemory } from '../llm/modelMemory'
 import { offerAppsForRelief, ownBundlePath, reopenableApps } from './memoryRelief'
 import {
-  footprintsFromTop, gpuLimitFromLog, groupProcesses, kvBytesPerTokenFromShow, latestContextProjection, memoryPicture, nvidiaSmiMemory, swapUsedBytes, usedBytesFromVmStat,
-  type MemoryKind, type MemoryPicture, type OllamaContextProjection, type ProcessGroup
+  footprintsFromTop, gpuLimitFromLog, groupProcesses, llamaServerBytes, otherOllamaModels, kvBytesPerTokenFromShow, latestContextProjection, memoryPicture, nvidiaSmiMemory, swapUsedBytes, usedBytesFromVmStat,
+  type MemoryKind, type MemoryPicture, type OllamaContextProjection, type OtherLoadedModel, type ProcessGroup
 } from '../../shared/memoryPicture'
 
 const LOG_TAIL_BYTES = 2 * 1024 * 1024
@@ -140,6 +140,8 @@ export type MemoryPictureResult =
       offloadedBytes: number | null
       /** Zahl der NVIDIA-Karten, deren Speicher der Balken zusammenzählt (nur `kind: 'gpu'`). */
       gpuCount: number | null
+      /** Weitere geladene Modelle, die im Anteil „System und Programme“ stecken. */
+      otherModels: OtherLoadedModel[]
     }
 
 const SMI_ARGS = ['--query-gpu=memory.total,memory.used', '--format=csv,noheader,nounits']
@@ -165,15 +167,15 @@ async function readNvidiaSmi(): Promise<ReturnType<typeof nvidiaSmiMemory>> {
 }
 
 /** `/api/ps` einmal lesen: das angefragte Modell und ob irgendein geladenes Modell Grafikspeicher belegt. */
-async function ollamaPs(model: string): Promise<{ loaded: ReturnType<typeof loadedModelFromPs>; anyVram: boolean }> {
+async function ollamaPs(model: string): Promise<{ loaded: ReturnType<typeof loadedModelFromPs>; anyVram: boolean; json: unknown }> {
   try {
     const res = await fetch(`${OLLAMA_LOCAL_URL}/api/ps`, { signal: AbortSignal.timeout(3000) })
-    if (!res.ok) return { loaded: null, anyVram: false }
+    if (!res.ok) return { loaded: null, anyVram: false, json: null }
     const json = await res.json() as { models?: Array<{ size_vram?: unknown }> }
     const anyVram = (json.models ?? []).some(m => typeof m.size_vram === 'number' && m.size_vram > 0)
-    return { loaded: loadedModelFromPs(json, model), anyVram }
+    return { loaded: loadedModelFromPs(json, model), anyVram, json }
   } catch {
-    return { loaded: null, anyVram: false }
+    return { loaded: null, anyVram: false, json: null }
   }
 }
 
@@ -191,7 +193,9 @@ async function readDiscreteMemoryPicture(model: string): Promise<MemoryPictureRe
     architectureBytesPerToken(model)
   ])
   const loaded = ps.loaded
-  const base = { swapUsedBytes: null, apps: [], projectionContext: null, reopenable: [], sizesPartial: false }
+  // Im Grafikspeicher-Balken zählt nur, was auf der Karte liegt; ohne Karte die ganze Größe.
+  // Einen llama.cpp-Server erkennt dieser Zweig nicht (Windows, Linux) — bekannte Lücke.
+  const base = { swapUsedBytes: null, apps: [], projectionContext: null, reopenable: [], sizesPartial: false, otherModels: otherOllamaModels(ps.json, model, gpu ? 'vram' : 'size') }
   // GGUF belegt das Fenster beim Laden: mit dem geladenen Fenster lässt sich der feste Anteil
   // (Gewichte + Puffer) herausrechnen — ein anderes Fenster lädt Ollama neu (agy F09).
   const loadedContextTokens = loaded?.contextLength ?? null
@@ -240,7 +244,7 @@ async function readDiscreteMemoryPicture(model: string): Promise<MemoryPictureRe
 export async function readMemoryPicture(model: string): Promise<MemoryPictureResult> {
   if (process.platform === 'win32' || process.platform === 'linux') return readDiscreteMemoryPicture(model)
   if (process.platform !== 'darwin' || process.arch !== 'arm64') return { supported: false, reason: 'platform' }
-  const [vm, swap, ps, top, projection, weights, loaded, architecture, measured] = await Promise.all([
+  const [vm, swap, ps, top, projection, weights, architecture, measured, ollama] = await Promise.all([
     run('/usr/bin/vm_stat', []),
     run('/usr/sbin/sysctl', ['-n', 'vm.swapusage']),
     run('/bin/ps', ['-axo', 'pid=,rss=,comm=']),
@@ -248,9 +252,9 @@ export async function readMemoryPicture(model: string): Promise<MemoryPictureRes
     run('/usr/bin/top', ['-l', '1', '-stats', 'pid,mem'], 8000),
     contextProjection(model),
     modelWeightsBytes(model),
-    ollamaLoadedModel(model),
     architectureBytesPerToken(model),
-    measuredModelMemory(model)
+    measuredModelMemory(model),
+    ollamaPs(model)
   ])
   const usedBytes = usedBytesFromVmStat(vm)
   if (usedBytes == null) return { supported: false }
@@ -262,13 +266,19 @@ export async function readMemoryPicture(model: string): Promise<MemoryPictureRes
   // Geladen zählt Ollamas eigene Angabe. Die Prozessgröße taugt dafür nicht: `ps` sieht den
   // Grafikanteil nicht (0,3 GB bei 19 GB belegt), `top` rechnet Ausgelagertes mit ein, das in
   // der Belegung aus `vm_stat` nicht steckt (agy F05).
+  const loaded = ollama.loaded
   const loadedBytes = loaded ? loaded.sizeBytes : null
-  return {
-    supported: true,
-    picture: memoryPicture({
+  const picture = memoryPicture({
       totalBytes: os.totalmem(), usedBytes, modelBytes: weights, loadedBytes, projection,
       architectureBytesPerToken: architecture, measured, gpuLimitBytes: lastGpuLimit
-    }),
+  })
+  const others = otherOllamaModels(ollama.json, model)
+  // `top` zählt Ausgelagertes mit, die Belegung aus `vm_stat` nicht: mehr als der Anteil der
+  // anderen Programme (abzüglich der Ollama-Modelle darin) kann der Server dort nicht belegen (agy F43).
+  const llamaBytes = Math.min(llamaServerBytes(ps, footprints), Math.max(0, picture.otherBytes - others.reduce((sum, m) => sum + m.bytes, 0)))
+  return {
+    supported: true,
+    picture,
     swapUsedBytes: swapUsedBytes(swap),
     apps: offered,
     projectionContext: projection?.contextLength ?? null,
@@ -276,6 +286,7 @@ export async function readMemoryPicture(model: string): Promise<MemoryPictureRes
     sizesPartial: footprints.size === 0,
     kind: 'unified',
     offloadedBytes: null,
-    gpuCount: null
+    gpuCount: null,
+    otherModels: [...others, ...(llamaBytes >= MIN_APP_BYTES ? [{ name: 'llama.cpp', bytes: llamaBytes, server: 'llamacpp' as const }] : [])]
   }
 }

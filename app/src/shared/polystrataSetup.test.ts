@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import {
+import { polystrataHardwareBlocked,
   assessPolystrata, driverMajor, installedPolystrataTag, parseNvidiaSmiGpus, parsePolystrataMarker, planFor, planForVram,
   plannedModelInstalled, polystrataCommandLine, polystrataSetupArgs, POLYSTRATA_LEGACY_TAG, POLYSTRATA_TAG,
   type PolystrataFacts
@@ -17,6 +17,17 @@ const rtx4080: PolystrataFacts = {
 }
 
 const statusOf = (facts: PolystrataFacts, id: string) => assessPolystrata(facts).checks.find(c => c.id === id)
+
+describe('polystrataHardwareBlocked', () => {
+  const check = (code: string, status: 'ok' | 'warn' | 'fail' = 'fail') => ({ id: 'gpu' as const, status, code, values: {} })
+  it('nur fehlende oder zu kleine Karte zählt', () => {
+    expect(polystrataHardwareBlocked({ checks: [check('gpu.none')], plan: null, gpu: null })).toBe(true)
+    expect(polystrataHardwareBlocked({ checks: [check('vram.small')], plan: null, gpu: null })).toBe(true)
+    expect(polystrataHardwareBlocked({ checks: [check('disk.low')], plan: null, gpu: null })).toBe(false)
+    expect(polystrataHardwareBlocked({ checks: [check('driver.old')], plan: null, gpu: null })).toBe(false)
+    expect(polystrataHardwareBlocked({ checks: [check('gpu.found', 'ok')], plan: null, gpu: null })).toBe(false)
+  })
+})
 
 describe('parseNvidiaSmiGpus', () => {
   it('liest Name, Grafikspeicher und Treiber je Karte', () => {

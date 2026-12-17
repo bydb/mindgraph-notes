@@ -6,7 +6,7 @@
 // anderen Modell (Nutzerbefund 25.11.2026). Deshalb: ein kurzlebiger Zwischenstand je Modell und
 // eine Übergabe, welches Modell und welches Fenster die Karte zeigen soll.
 
-import type { MemoryKind, MemoryPicture, ProcessGroup } from '../../shared/memoryPicture'
+import type { OtherLoadedModel, MemoryKind, MemoryPicture, ProcessGroup } from '../../shared/memoryPicture'
 
 export interface MemoryPictureData {
   picture: MemoryPicture
@@ -21,6 +21,8 @@ export interface MemoryPictureData {
   offloadedBytes: number | null
   /** Zahl der NVIDIA-Karten im Balken (nur Grafikspeicher). */
   gpuCount: number | null
+  /** Weitere geladene Modelle, die im Anteil der anderen Programme stecken. */
+  otherModels: OtherLoadedModel[]
 }
 
 export interface MemoryPictureRequest { model: string; targetTokens: number | null }
@@ -61,7 +63,8 @@ export function loadMemoryPicture(model: string, fresh = false): Promise<MemoryP
       const data: MemoryPictureData = {
         picture: res.picture, swapUsedBytes: res.swapUsedBytes ?? null, apps: res.apps ?? [],
         reopenable: res.reopenable ?? [], sizesPartial: res.sizesPartial === true,
-        kind: res.kind ?? 'unified', offloadedBytes: res.offloadedBytes ?? null, gpuCount: res.gpuCount ?? null
+        kind: res.kind ?? 'unified', offloadedBytes: res.offloadedBytes ?? null, gpuCount: res.gpuCount ?? null,
+        otherModels: res.otherModels ?? []
       }
       const known = cache.get(model)
       if (!known || known.started <= startedAt) cache.set(model, { at: Date.now(), started: startedAt, data })

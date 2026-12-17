@@ -209,6 +209,44 @@ export function groupProcesses(psText: string, ownPath = '', footprints?: Map<nu
   return { apps: [...groups.values()].sort((a, b) => b.bytes - a.bytes), ollamaBytes }
 }
 
+/**
+ * Ein weiteres Modell, das gerade Speicher belegt, aber nicht das gefragte ist. Im Balken steckt
+ * es in „System und Programme“ — ohne diese Angabe sah das aus, als bräuchten die Programme
+ * plötzlich 20 GB mehr (real, 16.12.2026: zweites Ollama-Modell, llama.cpp-Server).
+ */
+export interface OtherLoadedModel { name: string; bytes: number; server: 'ollama' | 'llamacpp' }
+
+/**
+ * Pur: alle in Ollama geladenen Modelle außer dem gefragten (Antwort von `/api/ps`). Cloud-Modelle
+ * belegen nichts. `measure: 'vram'` für den Grafikspeicher-Balken: dort zählt nur, was auf der Karte
+ * liegt — ein Modell auf dem Prozessor steckt nicht im Anteil der anderen Programme (agy F42).
+ */
+export function otherOllamaModels(psJson: unknown, model: string, measure: 'size' | 'vram' = 'size'): OtherLoadedModel[] {
+  const models = (psJson as { models?: unknown } | null)?.models
+  if (!Array.isArray(models)) return []
+  const wanted = model.includes(':') ? model : `${model}:latest`
+  const out: OtherLoadedModel[] = []
+  for (const raw of models) {
+    const m = raw as { name?: unknown; model?: unknown; size?: unknown; size_vram?: unknown; remote_host?: unknown; remote_model?: unknown }
+    const bytes = measure === 'vram' ? m.size_vram : m.size
+    if (typeof m.name !== 'string' || typeof bytes !== 'number' || bytes <= 0 || m.remote_host || m.remote_model) continue
+    if (m.name === model || m.name === wanted || m.model === model || m.model === wanted) continue
+    out.push({ name: m.name, bytes, server: 'ollama' })
+  }
+  return out.sort((a, b) => b.bytes - a.bytes)
+}
+
+/** Pur: Speicher laufender `llama-server`-Prozesse aus `ps -axo pid=,rss=,comm=` (mit `top`-Größen, falls da). */
+export function llamaServerBytes(psText: string, footprints?: Map<number, number>): number {
+  let bytes = 0
+  for (const line of psText.split('\n')) {
+    const m = /^\s*(\d+)\s+(\d+)\s+(.+)$/.exec(line)
+    if (!m || !/(^|\/)llama-server$/.test(m[3].trim())) continue
+    bytes += Math.max(Number(m[2]) * 1024, footprints?.get(Number(m[1])) ?? 0)
+  }
+  return bytes
+}
+
 // ─── Selbst gemessen ────────────────────────────────────────────────────────────
 //
 // Ollamas Vorausrechnung ist für MLX-Modelle deutlich zu hoch: für qwen3.8:27b-mlx nennt sie

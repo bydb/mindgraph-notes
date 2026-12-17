@@ -177,6 +177,16 @@ export function planForVram(vramBytes: number): PolystrataModelPlan | null {
   return null
 }
 
+/**
+ * Trägt dieser Rechner PolyStrata grundsätzlich nicht (keine NVIDIA-Karte oder zu wenig
+ * Grafikspeicher)? Nur dann darf die Karte sagen „läuft hier nicht, nimm Ollama“. Ein alter
+ * Treiber oder eine volle Platte sperren zwar die Einrichtung, sind aber behebbar — und nach der
+ * Installation eines 35-GB-Modells ist die Platte oft voll, während PolyStrata läuft (agy F41).
+ */
+export function polystrataHardwareBlocked(assessment: PolystrataAssessment): boolean {
+  return assessment.checks.some(c => c.status === 'fail' && (c.code === 'gpu.none' || c.code === 'vram.small'))
+}
+
 export function assessPolystrata(facts: PolystrataFacts): PolystrataAssessment {
   const checks: PolystrataCheck[] = []
   const add = (id: PolystrataCheckId, status: PolystrataCheckStatus, code: string, values: Record<string, string | number> = {}) =>
