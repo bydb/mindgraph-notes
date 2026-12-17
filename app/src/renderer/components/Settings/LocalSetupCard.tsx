@@ -162,7 +162,7 @@ export function LocalSetupCard({ onConnected, pageState }: { onConnected?: () =>
                 {usingIt
                   ? (canStart ? <Button variant="primary" onClick={() => { void setup() }} disabled={busy || isStarting}>{t('localSetup.llamacpp.restart')}</Button> : null)
                   : probe.server.reachable
-                    ? <Button variant="primary" onClick={() => { connect(probe) }}>{t('localSetup.llamacpp.use')}</Button>
+                    ? <Button variant="primary" onClick={() => { if (connect(probe)) void window.electronAPI.ollamaReleaseModels().catch(() => undefined) }}>{t('localSetup.llamacpp.use')}</Button>
                     : <Button variant="primary" onClick={() => { void setup() }} disabled={busy || waiting}>{t(probe.installed ? 'localSetup.llamacpp.restart' : 'localSetup.llamacpp.action')}</Button>}
               </Row>
               <Note tone="muted">{t(rec.plan.measured ? 'localSetup.llamacpp.measured' : linux ? 'localSetup.llamacpp.unmeasuredLinux' : 'localSetup.llamacpp.unmeasured')}</Note>

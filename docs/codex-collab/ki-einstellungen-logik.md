@@ -1902,6 +1902,22 @@ geschlossen und wieder geöffnet, während der Server mit 503 lud → weiter ges
 3 s später ohne Klick „läuft lokal“ und „Verbunden“. Mitstarten beim App-Start: Server kam hoch,
 Karte „Verbunden“.
 
+### Nachtrag 3 (17.12.2026) — Windows: PolyStrata und Ollama teilen sich den Grafikspeicher
+
+Beobachtung des Nutzers mit 1.4.37 unter Windows: Empfehlung und Einrichtung von PolyStrata
+stimmen. Nach dem Umschalten auf Ollama brauchte eine Begrüßung mit qwen3.5:4b 68 s, zurück auf
+PolyStrata 15 s. PolyStrata geschlossen und das Modell in Ollama neu geladen: 149 Token/s. Ursache
+also der vom jeweils anderen Server belegte Grafikspeicher (F34, dazu die Gegenrichtung).
+
+Umgesetzt: Freigabe in `main/llm/ollamaRelease.ts` (aus `llamacpp/ipc.ts` gezogen), genutzt vor
+`polystrata-install`/`polystrata-start` (nur `byUser`), neuer Handler `ollama-release-models` beim
+Umschalten der Programmwahl weg von Ollama und beim Verbinden in beiden Karten. Gegenrichtung:
+`OtherServerNote` unter der Programmwahl, wenn Ollama gewählt ist und PolyStrata (Windows) bzw. der
+eigene llama.cpp-Server noch läuft. Die App beendet den Server nicht selbst.
+
+Geprüft auf dem Mac mit llama.cpp anstelle von PolyStrata (Hinweis erscheint, Modell nach dem
+Zurückschalten entladen). **Unter Windows nicht gelaufen.** Kein Prüfdurchgang durch agy.
+
 ## Status
 
 Fünf Prüfrunden (Codex F01–F16, agy F17–F38). Stufe A ist gemergt (PR 118). Uncommittet: Freigabe

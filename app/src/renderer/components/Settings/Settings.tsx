@@ -51,6 +51,7 @@ import { VaultIndexSection } from './VaultIndexSection'
 import { ExternalLink } from '../Shared/ExternalLink'
 import { PolystrataSetupCard } from './PolystrataSetupCard'
 import { LocalSetupCard } from './LocalSetupCard'
+import { OtherServerNote } from './OtherServerNote'
 import { PolystrataMemoryCard } from './PolystrataMemoryCard'
 import { POLYSTRATA_DEFAULT_PORT, POLYSTRATA_REPO_URL } from '../../../shared/polystrataSetup'
 import { LLAMACPP_DEFAULT_PORT, LLAMACPP_REPO_URL, localRuntimeName, embeddingsOverOllama } from '../../../shared/localServer'
@@ -1741,6 +1742,8 @@ export const Settings: React.FC<SettingsProps> = ({ isOpen, onClose, initialTab,
                         onChange={b => {
                           // Bewusster Wechsel der Laufzeit beendet das Warten auf eine laufende Einrichtung (agy F03).
                           clearLocalSetupPending()
+                          // Weg von Ollama: dessen geladenes Modell freigeben, sonst liegt es neben dem des Servers.
+                          if (b !== 'ollama' && !isLm) void window.electronAPI.ollamaReleaseModels().catch(() => undefined)
                           if (b === 'ollama') setOllama({ backend: 'ollama', selectedModel: '' })
                           else if (b === 'polystrata') setOllama({ backend: 'lm-studio', localServer: 'polystrata', lmStudioPort: POLYSTRATA_DEFAULT_PORT, selectedModel: '' })
                           // llama.cpp: Port-Vorgabe nur beim Wechsel setzen — wer schon llama.cpp mit eigenem Port hat, behält ihn.
@@ -1752,6 +1755,7 @@ export const Settings: React.FC<SettingsProps> = ({ isOpen, onClose, initialTab,
                         ariaLabel={t('settings.aiTab.runtime')}
                       />
                     </Row>
+                    {!isLm && ollama.enabled && <OtherServerNote pageState={backendState} />}
                     {isLm && (
                       <Row label={t(isPoly ? 'settings.aiTab.polystrataPort' : isLlamaCpp ? 'settings.aiTab.llamacppPort' : 'settings.aiTab.lmPort')} disabled={!ollama.enabled}>
                         <NumberInput value={ollama.lmStudioPort} min={1} max={65535} disabled={!ollama.enabled} onCommit={p => { clearLocalSetupPending(); setOllama({ lmStudioPort: p }) }} />
