@@ -2,6 +2,18 @@
 
 Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert.
 
+## [1.4.38] - 2026-12-17
+
+**Wer zwischen Ollama und PolyStrata oder llama.cpp wechselt, bekommt wieder schnelle Antworten.** Beim Wechsel zu einem lokalen Server gibt die App das in Ollama geladene Modell frei. Beim Wechsel zu Ollama sagt sie, wenn der andere Server noch läuft und geschlossen werden sollte.
+
+### Hintergrund
+
+- **Auslöser:** Auf einem Windows-Rechner brauchte eine kurze Begrüßung nach dem Umschalten von PolyStrata auf Ollama über eine Minute. Mit geschlossenem PolyStrata lief dasselbe Modell mit rund 150 Token pro Sekunde.
+- **Ursache:** Beide Programme hielten ihr Modell gleichzeitig im Grafikspeicher. Das zweite fand dort keinen Platz mehr und rechnete auf dem Prozessor.
+- **Wechsel zu PolyStrata, llama.cpp oder LM Studio:** Schaltest du in den Einstellungen von Ollama weg, oder klickst du in der Einrichtung auf Einrichten, Starten oder Verbinden, gibt die App die in Ollama geladenen Modelle frei. Das Suchmodell für den Vault-Index bleibt geladen. Startet der Server beim Öffnen der App von selbst mit, wird nichts freigegeben.
+- **Wechsel zu Ollama:** Läuft PolyStrata oder der llama.cpp-Server noch, steht unter der Programmwahl ein Hinweis, dessen Fenster zu schließen. Die App beendet den Server nicht selbst, weil er in einem eigenen Fenster läuft und auch von anderen Programmen genutzt werden kann.
+- **Grenzen:** Geprüft ist das auf einem Mac mit llama.cpp; unter Windows mit PolyStrata ist diese Fassung noch nicht gelaufen. Modelle, die ein anderes Programm in Ollama geladen hat, werden beim Wechsel ebenfalls freigegeben. Ein laufendes LM Studio erkennt der Hinweis nicht.
+
 ## [1.4.37] - 2026-12-16
 
 **Wer von Ollama auf den empfohlenen llama.cpp-Server wechselt, füllt damit nicht mehr den Arbeitsspeicher.** Beim Klick auf „Server starten“ gibt die App die in Ollama geladenen Modelle vorher frei. Läuft der Server nicht, zeigt die Einstellungsseite das an und bietet den Start direkt an. Die Seite „KI & Modelle“ ist außerdem verständlicher geordnet.
