@@ -2,6 +2,19 @@
 
 Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert.
 
+## [1.4.39] - 2026-12-17
+
+**Die Einstellungen unter „KI & Modelle“ sagen jetzt an fünf Stellen genauer, was los ist.** Das Speicherbild nennt, wie viel Speicher weitere geladene Modelle belegen. Wird das Fenster des llama.cpp-Servers geschlossen, merkt die Seite das von selbst. Auf Windows-Rechnern ohne passende Grafikkarte führt ein Knopf direkt zu Ollama.
+
+### Hintergrund
+
+- **Speicherbild:** Läuft neben dem gewählten Modell ein weiteres, steckte dessen Speicher bisher unerklärt im Anteil „System und Programme“. Jetzt steht dabei, wie viel davon auf weitere geladene Modelle entfällt und welche das sind. Auf Rechnern mit eigener Grafikkarte zählt nur, was auf der Karte liegt.
+- **Geschlossenes Server-Fenster:** Die Empfehlung sieht bei geöffneten Einstellungen alle zehn Sekunden nach, ob der llama.cpp-Server noch antwortet. Erst zwei ausgebliebene Antworten nacheinander gelten als „läuft nicht“, damit ein Server, der gerade rechnet, nicht fälschlich als beendet gilt.
+- **Hinweis bei nicht erreichbarem llama.cpp:** Er nennt „Server starten“, wenn die App den Server auf diesem Rechner eingerichtet hat. Sonst bleibt es beim Weg über das Terminal.
+- **Kopf der Seite:** Die Zahl der Modelle steht nur noch da, wenn die Verbindung besteht. Vorher stand eine alte Zahl neben „nicht erreichbar“.
+- **Windows ohne passende Grafikkarte:** Ist PolyStrata gewählt, obwohl der Rechner keine oder eine zu kleine NVIDIA-Karte hat, steht in der PolyStrata-Karte ein Hinweis mit dem Knopf „Auf Ollama umstellen“.
+- **Grenzen:** Die Zahl für den llama.cpp-Server im Speicherbild ist eine Untergrenze, weil sich sein Anteil im Grafikspeicher nicht vollständig messen lässt. Unter Windows und Linux erkennt das Speicherbild einen llama.cpp-Server noch nicht. Das geschlossene Server-Fenster und die beiden Windows-Fälle sind per Test abgesichert, aber nicht am Bildschirm geprüft.
+
 ## [1.4.38] - 2026-12-17
 
 **Wer zwischen Ollama und PolyStrata oder llama.cpp wechselt, bekommt wieder schnelle Antworten.** Beim Wechsel zu einem lokalen Server gibt die App das in Ollama geladene Modell frei. Beim Wechsel zu Ollama sagt sie, wenn der andere Server noch läuft und geschlossen werden sollte.
