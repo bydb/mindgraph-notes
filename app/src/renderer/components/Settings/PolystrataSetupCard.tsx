@@ -6,7 +6,7 @@ import { useUIStore } from '../../stores/uiStore'
 import { useTranslation, type TranslationKey } from '../../utils/translations'
 import { firstChatModel } from '../../../shared/chatModels'
 import { connectPolystrata, isLocalSetupPending } from '../../utils/useLocalSetupAutoConnect'
-import { NVIDIA_DRIVER_URL, type PolystrataProbeResult, type PolystrataProgress } from '../../../shared/polystrataSetup'
+import { polystrataHardwareBlocked, NVIDIA_DRIVER_URL, type PolystrataProbeResult, type PolystrataProgress } from '../../../shared/polystrataSetup'
 import { ExternalLink } from '../Shared/ExternalLink'
 import { Button, Card, Code, Note, Row, SectionTitle, Toggle } from './SettingsUI'
 
@@ -135,6 +135,12 @@ export function PolystrataSetupCard({ onConnected }: { onConnected?: () => void 
             {t('polystrata.oneClick.action')}
           </Button>
         </Row>
+        {/* Karte oder Treiber reichen nicht: nicht nur auf Ollama verweisen, sondern hinführen (agy F22). */}
+        {probe && !plan && usingServer && !checking && !busy && !probe.server.reachable && polystrataHardwareBlocked(probe.assessment) && (
+          <Note tone="warn" action={t('polystrata.noPlan.useOllama')} onAction={() => setOllama({ backend: 'ollama', selectedModel: '', polystrataPendingSince: undefined })}>
+            {t('polystrata.noPlan.switch')}
+          </Note>
+        )}
         {auto && (
           <Note tone="warn" action={t('localSetup.cancelWait')} onAction={() => setOllama({ polystrataPendingSince: undefined })}>
             {t('polystrata.oneClick.waiting')}

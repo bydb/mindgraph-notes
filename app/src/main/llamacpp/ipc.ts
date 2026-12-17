@@ -206,6 +206,13 @@ export function registerLlamaCppIpc(deps: LlamaCppIpcDeps): void {
     }
   }
 
+  // Nur „antwortet der Server noch?“ — für die Dauerabfrage der Karte. Die volle Probe prüft bei
+  // jedem Aufruf auch Platte, Installation und Fenstergröße (agy F39).
+  ipcMain.handle('llamacpp-alive', async (event): Promise<LlamaCppProbeResult['server'] | null> => {
+    if (!deps.isTrustedSender(event)) return null
+    return readServer()
+  })
+
   ipcMain.handle('llamacpp-probe', async (event): Promise<LlamaCppProbeResult | null> => {
     if (!deps.isTrustedSender(event)) return null
     const facts = await readFacts()

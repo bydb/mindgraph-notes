@@ -1587,6 +1587,158 @@ Vorschlag: In `setup()` den Store frisch lesen (`useUIStore.getState().ollama`) 
 setzen, wenn `!now?.server.reachable` (sonst `onConnected?.()` aufrufen). `needs`/`diskLow` bei
 `usingIt` bzw. `probe.installed && serverDown` ausblenden.
 
+Runde 6 (agy, 17.12.2026) — fünf kleine Reste
+
+Code-Review der uncommitteten Änderungen aus Nachtrag 4 in `Settings.tsx`, `LocalSetupCard.tsx`,
+`PolystrataSetupCard.tsx`, `MemoryPictureCard.tsx`, `localSetup.ts`, `polystrata.ts`,
+`settingsPages.ts`, `memoryPictureClient.ts`, `shared/memoryPicture.ts`, `memoryPicture.test.ts`,
+`shared/types.ts` und `main/noteAgent/memoryPicture.ts`.
+
+**In Ordnung (ohne Befund):**
+- **Kopf ohne Modellzahl bei fehlender Verbindung (`Settings.tsx:1685`):** Verhindert veraltete
+  Angaben wie „1 Modelle“ neben „nicht erreichbar“.
+- **Keine Endlosschleife in `LocalSetupCard` (`LocalSetupCard.tsx:74-104`):** Beim Übergang
+  `up: true → false` wird `onConnected` nur einmal aufgerufen und `wasUp.current = false` gesetzt;
+  die Antwort über `pageState` triggert genau einen weiteren `runProbe()`, keine Schleife.
+- **IPC-/Typ-/Client-Durchreichen und keine Doppelzählung mit `apps`:** `otherModels` wird sauber
+  durchgereicht (`main/noteAgent/ipc.ts:393`, `shared/types.ts:1030`, `memoryPictureClient.ts:25`,
+  `:67`); `groupProcesses` (`shared/memoryPicture.ts:174`, `:203-204`) schließt Ollama und
+  CLI-Binaries wie `llama-server` aus, sodass nichts doppelt in der Schließliste landet. Ist das
+  gefragte Modell selbst nicht geladen (`shared/memoryPicture.ts:403-405`), stecken weitere
+  geladene Modelle im einheitlichen Speicher bzw. im RAM tatsächlich in `otherBytes`.
+- **`llamaServerBytes`-Muster auf macOS (`shared/memoryPicture.ts:235-243`):** `/(^|\/)llama-server$/`
+  trennt sauber gegen `llama-server-helper` ab (`ps -o comm=` liefert auf macOS den vollen Pfad
+  ohne Argumente).
+
+### F39 — `LocalSetupCard`: Dauerabfrage bei `chosen === 'up'` erzeugt Fehlalarm/Flackern bei 1,5-s-Zeitüberschreitung und ruft alle 10 s das volle `llamacpp-probe` auf
+Schwere: mittel  
+ADR-Stelle: app/src/renderer/components/Settings/LocalSetupCard.tsx:82  
+Status: [OFFEN]
+
+Beschreibung:
+
+1. **Sofortiger Fehlalarm bei einer einzelnen Zeitüberschreitung unter Last:** `readServer()`
+   (`app/src/main/llamacpp/ipc.ts:125-131`) bricht nach 1,5 s ab und liefert bei Zeitüberschreitung
+   `{ reachable: false, models: [] }`. Rechnet `llama-server` (`--parallel 1`,
+   `shared/llamacppSetup.ts:171`) gerade einen langen Prompt durch (gemessen bis 109 s bei 64k,
+   `.claude/rules/local-servers.md:61`), kippt ein einzelner 1,5-s-Hänger `chosen` ohne Hysterese
+   von `'up'` auf `'down'`: die Karte springt auf „läuft gerade nicht“ + „Server starten“, ruft
+   sofort `onConnected()` (`LocalSetupCard.tsx:102`) und lässt den Seitenkopf über `checking`
+   flackern (und 10 s später wieder zurück mit erneutem `onConnected()`).
+2. **Hohe Kosten je 10-s-Takt:** `llamacpp-probe` (`main/llamacpp/ipc.ts:209-227`) führt alle 10 s
+   nicht nur `/v1/models` aus, sondern auch `freeDisk()` (`statfs`), `wantedContext()` (liest und
+   parst `ui-settings.json` von Platte), `fetchLocalServerContext()` (zweiter HTTP-Aufruf `/props`
+   an `llama-server`) und `isInstalled()` (rekursives `fs.readdirSync` bis Tiefe 4, `:135-143`).
+
+Vorschlag: Für den Übergang `up → down` mindestens zwei aufeinanderfolgende Fehlschläge verlangen
+und für die 10-s-Dauerabfrage einen leichtgewichtigen Liveness-Check (nur `/v1/models`) statt des
+vollen `llamacpp-probe` verwenden.
+
+### F40 — `llamacppOfflineStart` verweist auf „Server starten“, obwohl Macs < 30 GB, Intel-Macs und Linux ohne geeignete GPU gar keinen Knopf haben
+Schwere: niedrig  
+ADR-Stelle: app/src/renderer/components/Settings/Settings.tsx:1719  
+Status: [OFFEN]
+
+Beschreibung: `Settings.tsx:1719` wählt `settings.integrations.llamacppOfflineStart` allein nach
+`llamacppSetupSupported(window.electronAPI.platform)` (`app/src/shared/llamacppSetup.ts:397`:
+`darwin || linux`). Auf Apple-Silicon-Macs unter 30 GB, Intel-Macs und Linux-Rechnern ohne
+geeignete NVIDIA-Karte/Treiber empfiehlt `recommendLocalSetup` (`shared/llamacppSetup.ts:83-99`)
+aber Ollama — `LocalSetupCard.tsx:208-216` zeigt dort gar keinen Knopf „Server starten“ (und auf
+einem 32-GB-Mac vor der Ersteinrichtung heißt der Knopf „Mit einem Klick einrichten“). Wer dort
+von Hand `llama.cpp` wählt, bekommt trotzdem den Hinweis auf „Server starten“ in der Empfehlung
+(`app/src/renderer/utils/i18n/localSetup.ts:26`, `:77`).
+
+Vorschlag: `llamacppOfflineStart` nur verwenden, wenn `LocalSetupCard` auf diesem Rechner auch
+wirklich `llamacpp` empfiehlt (bzw. installiert ist), sonst bei `llamacppOffline` bleiben.
+
+### F41 — `PolystrataSetupCard`: „läuft auf diesem Rechner aber nicht“ erscheint auch bei laufendem PolyStrata, sobald nach der Installation < 40 GB Platte frei sind
+Schwere: hoch  
+ADR-Stelle: app/src/renderer/components/Settings/PolystrataSetupCard.tsx:139  
+Status: [OFFEN]
+
+Beschreibung: `assessPolystrata` setzt `plan` auf `null`, sobald **irgendein** Prüfpunkt `fail`
+meldet (`app/src/shared/polystrataSetup.ts:226-227`) — einschließlich `disk.low` (`freeDiskBytes <
+plan.diskNeededGb * GIB`, für Qwen 4 also < 40 GB frei, `:222`) und `driver.old` (`:202`).
+
+Ist PolyStrata samt Qwen 4 (~35–40 GB) auf einem Windows-Rechner bereits eingerichtet und **läuft
+gerade (`probe.server.reachable === true`)**, bleiben oft weniger als 40 GB auf der Platte frei.
+Dann wird `plan === null`, und `PolystrataSetupCard.tsx:139` (`{probe && !plan && usingServer &&
+...}`) zeigt fälschlich die Warnung „PolyStrata ist gewählt, läuft auf diesem Rechner aber nicht.
+Mit Ollama arbeiten die KI-Funktionen auch ohne passende Grafikkarte“ (`i18n/polystrata.ts:11`,
+`:100`) samt aktivem Knopf „Auf Ollama umstellen“ — selbst während `busy` oder `checking` aktiv
+sind (`:140`).
+
+Vorschlag: Den Hinweis nur zeigen, wenn `!checking && !busy && !probe.server.reachable` gilt und
+ein echter Hardware-Blocker vorliegt (`gpu.none` oder `vram.small`); bei `driver.old` oder
+`disk.low` eines bereits installierten Modells nicht behaupten, PolyStrata laufe auf diesem
+Rechner nicht bzw. es fehle die passende Grafikkarte.
+
+### F42 — Speicherbild `kind === 'gpu'`: `otherOllamaModels` zählt Gesamtgröße `size` statt `size_vram` und übergeht `remote_model`
+Schwere: hoch  
+ADR-Stelle: app/src/shared/memoryPicture.ts:220  
+Status: [OFFEN]
+
+Beschreibung: Unter Windows und Linux mit NVIDIA-Karte (`kind === 'gpu'`,
+`app/src/main/noteAgent/memoryPicture.ts:200-222`) misst der Balken ausschließlich den
+**Grafikspeicher** (`nvidia-smi`), `otherLabel` ist „Andere Programme“ (`i18n/settingsPages.ts:96`).
+`otherOllamaModels` (`app/src/shared/memoryPicture.ts:220-232`) liest aber für jedes weitere
+Ollama-Modell immer `m.size` (Gesamtgröße aus RAM + VRAM) statt `m.size_vram`.
+
+Läuft ein zweites Ollama-Modell ganz auf dem Prozessor (`size_vram === 0`) oder teilweise ausgelagert
+(z. B. `size = 10 GB`, `size_vram = 4 GB`), meldet `MemoryPictureCard.tsx:269-277` dennoch: „Im
+Anteil ‚Andere Programme‘ stecken rund 10,0 GB für weitere geladene Modelle“ — obwohl im
+Grafikspeicher-Anteil `otherBytes` 0 GB bzw. 4 GB davon liegen und die genannte Zahl den Balken
+übersteigen kann. Außerdem filtert `:227` nur `m.remote_host`, nicht `m.remote_model` (anders als
+F31 in `ollamaRelease`).
+
+Vorschlag: Für `kind === 'gpu'` in `otherOllamaModels` nach `size_vram` messen (und Modelle mit
+`size_vram <= 0` im GPU-Balken nicht als Grafikspeicher-Anteil melden). Zusätzlich `m.remote_model`
+wie `m.remote_host` ausschließen.
+
+### F43 — Speicherbild: doppelter `/api/ps`-Abruf auf dem Mac, mögliche Überhöhung von `llamaServerBytes` durch `top` und fehlende Server-Erkennung unter Windows/Linux
+Schwere: mittel  
+ADR-Stelle: app/src/main/noteAgent/memoryPicture.ts:253  
+Status: [OFFEN]
+
+Beschreibung:
+
+1. **Unnötiger zweiter `/api/ps`-Abruf auf dem Mac:** `readMemoryPicture` ruft in `Promise.all`
+   parallel `ollamaLoadedModel(model)` (`app/src/main/noteAgent/memoryPicture.ts:253`) **und**
+   `ollamaPs(model)` (`:256`) auf. Beide holen `GET /api/ps`; `ollama.loaded` wird berechnet und
+   verworfen (und zwei zeitversetzte Abrufe können bei einem Modellwechsel sogar uneinheitliche
+   Stände liefern). `readDiscreteMemoryPicture` nutzt bereits nur `ps.loaded` (`:195`).
+2. **`llamaServerBytes` gegen `vm_stat`:** `memoryPicture.ts:266` hält selbst fest, dass `top`
+   Ausgelagertes mitzählt, das in `usedBytesFromVmStat` nicht steckt. `llamaServerBytes(ps,
+   footprints)` (`:269`, `shared/memoryPicture.ts:240`) nimmt dennoch `Math.max(rss, topFootprint)`.
+   Bei `mmap`/Auslagerung kann die gemeldete GB-Zahl für `llama.cpp` den Balken-Anteil „System und
+   Programme“ (`otherBytes`) übersteigen.
+3. **Windows und Linux erkennen `llama-server` nicht:** `readDiscreteMemoryPicture` (`:188-240`)
+   ruft `llamaServerBytes` gar nicht auf (und `/(^|\/)llama-server$/` in
+   `shared/memoryPicture.ts:239` träfe `llama-server.exe` unter Windows ohnehin nicht). Gerade unter
+   Linux mit NVIDIA-Karte (wo MindGraph selbst `llama-server` startet) fehlt dieser Anteil im Bild.
+
+Vorschlag: Auf dem Mac `ollamaLoadedModel(model)` entfernen und `ollama.loaded` nutzen. Die
+`llama.cpp`-Zahl im Hinweis entweder auf `otherBytes` begrenzen oder als inkl. Auslagerung
+kennzeichnen; Linux/Windows bei Bedarf gesondert nachziehen.
+
+### F44 — Speicherbild-Anzeige: dauerhafte gelbe Warnung wegen `bge-m3` ohne Speichernot und englische Formulierung „own server“
+Schwere: niedrig  
+ADR-Stelle: app/src/renderer/components/Settings/MemoryPictureCard.tsx:269  
+Status: [OFFEN]
+
+Beschreibung:
+
+1. `MemoryPictureCard.tsx:269-277` zeigt bei jedem `otherModels.length > 0` eine gelbe Warnung
+   (`tone="warn"`), selbst wenn nur das kleine Suchmodell `bge-m3:latest` (~1,2 GB) geladen ist und
+   das gefragte Modell grün mit reichlich Reserve passt. Für jeden Vault-Index-Nutzer entsteht damit
+   eine ständige Warnung samt Satz „wenn das Modell entladen … wird“ — obwohl MindGraph `bge-m3` bei
+   der nächsten Suche sofort wieder lädt.
+2. Im Englischen (`app/src/renderer/utils/i18n/settingsPages.ts:557`) wirkt `'own server'`
+   (`llama.cpp (own server, 13.5 GB)`) wie eine wörtliche Übersetzung von „eigener Server“.
+
+Vorschlag: `tone="warn"` nur bei Speichernot oder größeren Modellen (z. B. `tone !== 'ok'` oder
+Summe ≥ 2 GB), sonst `tone="muted"`; im Englischen `'separate server'` statt `'own server'`.
+
 ## Claude-Antwort
 
 ### Runde 1 (16.12.2026)
@@ -1917,6 +2069,49 @@ eigene llama.cpp-Server noch läuft. Die App beendet den Server nicht selbst.
 
 Geprüft auf dem Mac mit llama.cpp anstelle von PolyStrata (Hinweis erscheint, Modell nach dem
 Zurückschalten entladen). **Unter Windows nicht gelaufen.** Kein Prüfdurchgang durch agy.
+
+### Nachtrag 4 (17.12.2026) — fünf kleine Reste (zur Prüfung)
+
+Unter Windows mit 1.4.38 vom Nutzer bestätigt: Freigabe beim Wechsel zu PolyStrata und Hinweis
+beim Wechsel zu Ollama. Danach, uncommittet auf `master`:
+
+1. **Alter Terminal-Hinweis** (`Settings.tsx`, Karte bei `disconnected`): wo die App llama.cpp
+   einrichten kann, nennt er zuerst „Server starten“ in der Empfehlung (`llamacppOfflineStart`).
+2. **Kopf**: die Modellzahl steht nur noch bei bestehender Verbindung (vorher „1 Modelle“ neben
+   „nicht erreichbar“).
+3. **Geschlossenes Server-Fenster** (`LocalSetupCard.tsx`): die Karte fragt auch bei `chosen === 'up'`
+   alle 10 s; beim Übergang erreichbar → nicht erreichbar ruft sie `onConnected` (Seite prüft neu).
+4. **F22.3, Windows ohne passende Karte** (`PolystrataSetupCard.tsx`): ist PolyStrata gewählt und
+   gibt es keinen Plan, steht ein Hinweis mit Knopf „Auf Ollama umstellen“.
+5. **Speicherbild**: `otherOllamaModels` und `llamaServerBytes` (pur, getestet) liefern weitere
+   geladene Modelle; die Karte nennt, wie viel davon in „System und Programme“ steckt.
+
+Belege: typecheck ohne Fehler, 5458 Tests. Dev-App (macOS): Port auf 8099 → Kopf ohne Modellzahl,
+neuer Hinweistext; Speicherbild für qwen3.8:27b-mlx mit geladenem qwen3.5:4b und laufendem
+llama.cpp-Server → „rund 18,7 GB für weitere geladene Modelle: qwen3.5:4b (Ollama, 5,3 GB),
+llama.cpp (eigener Server, 13,5 GB)“. **Nicht am Bildschirm geprüft:** Punkt 3 (der laufende
+Server wird von der installierten App genutzt und wurde nicht beendet), Punkt 4 (Windows ohne
+passende Karte), der Windows-/Linux-Zweig von Punkt 5.
+
+### Runde 6 (agy, 17.12.2026) — Antworten
+
+- **F39 [ADRESSIERT]** Eigener Handler `llamacpp-alive` (nur `/v1/models`); die Dauerabfrage bei
+  `chosen === 'up'` nutzt ihn und holt die volle Probe erst nach zwei Fehlschlägen nacheinander.
+- **F40 [ADRESSIERT]** `LocalSetupCard` meldet über `onLlamaCppOffered`, ob sie llama.cpp empfiehlt
+  UND es eingerichtet ist; nur dann nennt der Hinweis „Server starten“.
+- **F41 [ADRESSIERT]** `polystrataHardwareBlocked` (pur, getestet: nur `gpu.none`/`vram.small`);
+  Hinweis nur noch, wenn zusätzlich nicht geprüft/gearbeitet wird und der Server nicht antwortet.
+- **F42 [ADRESSIERT]** `otherOllamaModels(…, 'vram')` im Grafikspeicher-Zweig; `remote_model`
+  ausgeschlossen.
+- **F43 [ADRESSIERT, Rest OFFEN]** Mac: ein `/api/ps`-Abruf; llama.cpp-Anteil auf den Rest von
+  „System und Programme“ begrenzt. Offen: Windows/Linux erkennen den Server nicht. Die Zahl für
+  den Server schwankt (in zwei Messungen 13,5 und 7,5 GB bei rund 20 GB Modell): `ps`/`top` sehen
+  den Grafikanteil nicht vollständig. Sie ist eine Untergrenze, kein Messwert.
+- **F44 [ADRESSIERT]** Gelb erst ab 2 GB Summe, sonst gedämpft; EN „separate server“.
+
+Belege: typecheck ohne Fehler, 5460 Tests. Dev-App (macOS): `llamacpp-alive` liefert den
+Serverzustand; Kopf blieb über 24 s bei laufendem Server unverändert. Nicht am Bildschirm:
+geschlossenes Server-Fenster (Server wird von der installierten App genutzt), F41/F42 (Windows).
 
 ## Status
 

@@ -13,7 +13,7 @@ import { Button, Card, Code, Details, Note, Row, SectionTitle, Toggle } from './
 const GB = 1024 ** 3
 const POLL_MS = 10_000
 
-export function LocalSetupCard({ onConnected, pageState }: { onConnected?: () => void; /** Verbindungszustand der Seite: ändert er sich (Aktualisieren, Seitenwechsel), fragt die Karte neu. */ pageState?: string }) {
+export function LocalSetupCard({ onConnected, pageState, onLlamaCppOffered }: { onConnected?: () => void; /** Meldet, ob die Karte auf diesem Rechner llama.cpp samt Startknopf anbietet. */ onLlamaCppOffered?: (offered: boolean) => void; /** Verbindungszustand der Seite: ändert er sich (Aktualisieren, Seitenwechsel), fragt die Karte neu. */ pageState?: string }) {
   const { t, language } = useTranslation()
   const setOllama = useUIStore(s => s.setOllama)
   const usingIt = useUIStore(s => s.ollama.backend === 'lm-studio' && s.ollama.localServer === 'llamacpp' && s.ollama.selectedModel === LLAMACPP_MODEL_ALIAS)
@@ -82,6 +82,23 @@ export function LocalSetupCard({ onConnected, pageState }: { onConnected?: () =>
     return () => clearInterval(timer)
   }, [waiting, canStart, isStarting, runProbe])
 
+  // Auch bei laufendem Server weiter nachsehen: wird sein Fenster geschlossen, während die
+  // Einstellungen offen sind, stand hier sonst bis zum nächsten „Aktualisieren“ „Verbunden“.
+  // Leichte Abfrage, und erst zwei Fehlschläge nacheinander zählen: rechnet der Server an einer
+  // langen Anfrage, bleibt eine einzelne Antwort aus, ohne dass er weg wäre (agy F39).
+  useEffect(() => {
+    if (chosen !== 'up') return
+    let misses = 0
+    const timer = setInterval(() => {
+      void window.electronAPI.llamacppAlive().catch(() => null).then(server => {
+        if (!alive.current) return
+        if (server && llamacppChosenState(server) === 'up') { misses = 0; return }
+        if (++misses >= 2) { misses = 0; void runProbe() }
+      })
+    }, POLL_MS)
+    return () => clearInterval(timer)
+  }, [chosen, runProbe])
+
   // Kommt der Server nicht hoch, wird der Knopf nach anderthalb Minuten wieder frei.
   useEffect(() => {
     if (startedAt === null) return
@@ -96,8 +113,10 @@ export function LocalSetupCard({ onConnected, pageState }: { onConnected?: () =>
   useEffect(() => {
     if (!probe) return
     if (wasUp.current === false && up) { setStartedAt(null); onConnected?.() }
+    // Server weg: auch der Kopf der Seite soll das sagen.
+    if (wasUp.current === true && !up && usingIt) onConnected?.()
     wasUp.current = up
-  }, [up, probe, onConnected])
+  }, [up, probe, usingIt, onConnected])
 
   const setup = async (): Promise<void> => {
     setBusy(true)
@@ -119,6 +138,11 @@ export function LocalSetupCard({ onConnected, pageState }: { onConnected?: () =>
       setBusy(false)
     }
   }
+
+  // Der Hinweis der Seite bei „antwortet nicht“ nennt „Server starten“ nur, wenn es den Knopf hier
+  // auch gibt: llama.cpp empfohlen UND eingerichtet (agy F40).
+  const offersStart = !!probe && probe.recommendation.runtime === 'llamacpp' && probe.installed
+  useEffect(() => { onLlamaCppOffered?.(offersStart) }, [offersStart, onLlamaCppOffered])
 
   const fmt = (n: number): string => n.toLocaleString(language === 'en' ? 'en-US' : 'de-DE', { maximumFractionDigits: 0 })
 

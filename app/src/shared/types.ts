@@ -1026,6 +1026,8 @@ export interface ElectronAPI {
     offloadedBytes?: number | null;
     /** Zahl der NVIDIA-Karten, deren Speicher der Balken zusammenzählt. */
     gpuCount?: number | null;
+    /** Weitere geladene Modelle im Anteil „System und Programme“. */
+    otherModels?: import('./memoryPicture').OtherLoadedModel[];
     /** Bei `supported: false`: 'platform' = dieser Rechner hat gar kein Speicherbild (Intel-Mac). */
     reason?: 'platform';
     error?: string;
@@ -1223,6 +1225,8 @@ export interface ElectronAPI {
 
   // PolyStrata: geführte Einrichtung unter Windows (main/polystrata/ipc.ts)
   llamacppProbe: () => Promise<import('./llamacppSetup').LlamaCppProbeResult | null>;
+  /** Nur der Serverzustand, ohne Platte und Installation — für wiederholte Abfragen. */
+  llamacppAlive: () => Promise<import('./llamacppSetup').LlamaCppProbeResult['server'] | null>;
   /** In Ollama geladene Modelle freigeben (Suchmodelle bleiben); nur auf ausdrücklichen Klick aufrufen. */
   ollamaReleaseModels: () => Promise<string[]>;
   /** `byUser` nur beim Klick: dann gibt der Main vorher in Ollama geladene Modelle frei. */

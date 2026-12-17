@@ -986,6 +986,8 @@ export const Settings: React.FC<SettingsProps> = ({ isOpen, onClose, initialTab,
   const integrationStatus = useIntegrationStatus(isOpen && (activeTab === 'integrations' || activeTab === 'modules'))
   const [ollamaStatus, setOllamaStatus] = useState<'checking' | 'connected' | 'disconnected'>('checking')
   const [lmstudioStatus, setLmstudioStatus] = useState<'checking' | 'connected' | 'disconnected'>('checking')
+  // Bietet die Empfehlungskarte auf diesem Rechner den Knopf „Server starten“ für llama.cpp an?
+  const [llamacppStartOffered, setLlamacppStartOffered] = useState(false)
   const [ollamaModels, setOllamaModels] = useState<Array<{ name: string; size: number; capabilities?: string[] }>>([])
   const [lmstudioModels, setLmstudioModels] = useState<Array<{ name: string; size: number }>>([])
 
@@ -1681,7 +1683,7 @@ export const Settings: React.FC<SettingsProps> = ({ isOpen, onClose, initialTab,
                       dot={backendTone}
                       meta={
                         <>
-                          {isLm ? `localhost:${ollama.lmStudioPort}` : 'localhost:11434'} · {backendModels.length} {t('settings.models')}
+                          {isLm ? `localhost:${ollama.lmStudioPort}` : 'localhost:11434'}{connected && <> · {backendModels.length} {t('settings.models')}</>}
                           {ollama.selectedModel && <> · {t('settings.aiTab.defaultShort')}: <b>{ollama.selectedModel}</b></>}
                         </>
                       }
@@ -1715,7 +1717,7 @@ export const Settings: React.FC<SettingsProps> = ({ isOpen, onClose, initialTab,
                         {isPoly ? (
                           <><b>PolyStrata</b> {t('settings.integrations.polystrataOffline')} · <ExternalLink href={POLYSTRATA_REPO_URL}>PolyStrata</ExternalLink></>
                         ) : isLlamaCpp ? (
-                          <><b>llama.cpp</b> {t('settings.integrations.llamacppOffline', { port: ollama.lmStudioPort })} · <ExternalLink href={LLAMACPP_REPO_URL}>llama.cpp</ExternalLink></>
+                          <><b>llama.cpp</b> {t(llamacppStartOffered ? 'settings.integrations.llamacppOfflineStart' : 'settings.integrations.llamacppOffline', { port: ollama.lmStudioPort })} · <ExternalLink href={LLAMACPP_REPO_URL}>llama.cpp</ExternalLink></>
                         ) : isLm ? (
                           <><b>LM Studio</b> {t('settings.integrations.lmstudioDesc')} {t('settings.integrations.lmstudioSetup')} · <ExternalLink href="https://lmstudio.ai">lmstudio.ai</ExternalLink></>
                         ) : (
@@ -1726,7 +1728,7 @@ export const Settings: React.FC<SettingsProps> = ({ isOpen, onClose, initialTab,
                   )}
 
                   {/* Einsteiger zuerst: was passt auf diesen Rechner, mit einem Klick eingerichtet. */}
-                  <LocalSetupCard onConnected={checkLmstudioConnection} pageState={backendState} />
+                  <LocalSetupCard onConnected={checkLmstudioConnection} pageState={backendState} onLlamaCppOffered={setLlamacppStartOffered} />
                   {/* Geführte Einrichtung einer zweiten lokalen Laufzeit — nur dort, wo sie läuft. */}
                   {window.electronAPI.platform === 'win32' && <PolystrataSetupCard onConnected={checkLmstudioConnection} />}
 
