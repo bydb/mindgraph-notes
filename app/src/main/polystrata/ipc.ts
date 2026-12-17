@@ -14,6 +14,7 @@
 // Handler werden erst in registerPolystrataIpc() angemeldet, nicht beim Import.
 import { ipcMain, net, type BrowserWindow, type IpcMainInvokeEvent } from 'electron'
 import { execFile, spawn } from 'child_process'
+import { releaseOllamaModels } from '../llm/ollamaRelease'
 import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
@@ -33,6 +34,7 @@ import { nvidiaSmiMemory } from '../../shared/memoryPicture'
 export interface PolystrataIpcDeps {
   isTrustedSender: (event: IpcMainInvokeEvent) => boolean
   getMainWindow: () => BrowserWindow | null
+  loadUISettings: () => Promise<{ ollama?: unknown }>
 }
 
 // Im Benutzerordner, nicht unter AppData: Die Modelldateien (12 GB und mehr) legt PolyStrata
@@ -249,6 +251,16 @@ function launchWindow(args: string[]): Promise<void> {
   })
 }
 
+/**
+ * Nur auf ausdrücklichen Klick (`byUser`), nie beim Mitstarten der App: vor dem Start die in
+ * Ollama geladenen Modelle freigeben; das eingestellte Suchmodell bleibt.
+ */
+async function releaseBeforeStart(deps: PolystrataIpcDeps, byUser: unknown): Promise<void> {
+  if (byUser !== true) return
+  const embedding = await deps.loadUISettings().then(s => (s.ollama as { projectRagEmbeddingModel?: unknown } | undefined)?.projectRagEmbeddingModel).catch(() => undefined)
+  await releaseOllamaModels(typeof embedding === 'string' ? [embedding] : [], 'PolyStrata').catch(() => [])
+}
+
 const notWindows = (): PolystrataActionResult => ({ ok: false, error: 'Die geführte Einrichtung gibt es nur unter Windows.' })
 const message = (err: unknown): string => (err instanceof Error ? err.message : String(err))
 
@@ -273,7 +285,7 @@ export function registerPolystrataIpc(deps: PolystrataIpcDeps): void {
 
   // Laden (falls noch nicht da) und Setup starten. Die Angaben rechnet der Main selbst aus der
   // eigenen Messung — der Renderer löst nur aus.
-  ipcMain.handle('polystrata-install', async (event): Promise<PolystrataActionResult> => {
+  ipcMain.handle('polystrata-install', async (event, byUser?: unknown): Promise<PolystrataActionResult> => {
     if (!deps.isTrustedSender(event)) return { ok: false, error: 'Nicht autorisierter Aufrufer' }
     if (process.platform !== 'win32') return notWindows()
     if (installing) return { ok: false, error: 'Die Einrichtung läuft bereits.' }
@@ -303,6 +315,7 @@ export function registerPolystrataIpc(deps: PolystrataIpcDeps): void {
         tag = POLYSTRATA_TAG
       }
       sendProgress(deps, { phase: 'launch' })
+      await releaseBeforeStart(deps, byUser)
       await launchWindow(polystrataSetupArgs(plan))
       // Vermerk erst nach dem Start des Setups: bricht es ab, kommt kein Server hoch, und
       // „Einrichtung erneut ausführen“ bleibt in der Karte sichtbar.
@@ -324,11 +337,12 @@ export function registerPolystrataIpc(deps: PolystrataIpcDeps): void {
   })
 
   // Bereits eingerichtet: nur den Server wieder starten (START-HERE.bat ohne Angaben).
-  ipcMain.handle('polystrata-start', async (event): Promise<PolystrataActionResult> => {
+  ipcMain.handle('polystrata-start', async (event, byUser?: unknown): Promise<PolystrataActionResult> => {
     if (!deps.isTrustedSender(event)) return { ok: false, error: 'Nicht autorisierter Aufrufer' }
     if (process.platform !== 'win32') return notWindows()
     if (!fs.existsSync(startScript())) return { ok: false, error: 'PolyStrata ist noch nicht eingerichtet.' }
     try {
+      await releaseBeforeStart(deps, byUser)
       await launchWindow([])
       return { ok: true }
     } catch (err) {

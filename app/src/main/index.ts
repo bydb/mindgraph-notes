@@ -9542,7 +9542,7 @@ registerUpdateIpc({ getMainWindow: () => mainWindow })
 registerQuitWatchdog(app)
 
 // PolyStrata: geführte Einrichtung unter Windows (main/polystrata/ipc.ts).
-registerPolystrataIpc({ isTrustedSender, getMainWindow: () => mainWindow })
+registerPolystrataIpc({ isTrustedSender, getMainWindow: () => mainWindow, loadUISettings: readUISettingsOrThrow })
 // llama.cpp: Empfehlung für diesen Rechner und Ein-Klick-Einrichtung unter macOS (main/llamacpp/ipc.ts).
 registerLlamaCppIpc({ isTrustedSender, loadUISettings: readUISettingsOrThrow })
 

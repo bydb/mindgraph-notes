@@ -562,11 +562,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // PolyStrata: geführte Einrichtung unter Windows
   llamacppProbe: () => ipcRenderer.invoke('llamacpp-probe'),
+  ollamaReleaseModels: () => ipcRenderer.invoke('ollama-release-models'),
   llamacppSetup: (byUser?: boolean) => ipcRenderer.invoke('llamacpp-setup', byUser === true),
   llamacppRestart: () => ipcRenderer.invoke('llamacpp-restart'),
   polystrataProbe: () => ipcRenderer.invoke('polystrata-probe'),
-  polystrataInstall: () => ipcRenderer.invoke('polystrata-install'),
-  polystrataStart: () => ipcRenderer.invoke('polystrata-start'),
+  polystrataInstall: (byUser?: boolean) => ipcRenderer.invoke('polystrata-install', byUser === true),
+  polystrataStart: (byUser?: boolean) => ipcRenderer.invoke('polystrata-start', byUser === true),
   polystrataStatus: (port: number) => ipcRenderer.invoke('polystrata-status', port),
   onPolystrataProgress: (callback: (progress: { phase: 'download' | 'extract' | 'launch'; receivedBytes?: number; totalBytes?: number }) => void) => {
     const listener = (_event: unknown, progress: { phase: 'download' | 'extract' | 'launch'; receivedBytes?: number; totalBytes?: number }) => callback(progress)

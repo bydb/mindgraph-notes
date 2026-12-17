@@ -21,14 +21,14 @@ import * as os from 'os'
 import * as path from 'path'
 import { execFile, spawn } from 'child_process'
 import {
-  classifyLlamaCppProbe, ollamaModelsToRelease, isOwnLlamaCppProcess, isOwnLlamaCppScript, llamacppCommandLine, llamacppContextFor, llamacppLegacyLayoutValid, llamacppLinuxBuildDir, llamacppLinuxStartScript, llamacppSetupStep, llamacppSetupSupported, llamacppStartScript, recommendLocalSetup,
+  classifyLlamaCppProbe, isOwnLlamaCppProcess, isOwnLlamaCppScript, llamacppCommandLine, llamacppContextFor, llamacppLegacyLayoutValid, llamacppLinuxBuildDir, llamacppLinuxStartScript, llamacppSetupStep, llamacppSetupSupported, llamacppStartScript, recommendLocalSetup,
   LINUX_TERMINALS, LLAMACPP_BINARY_PLACES, LLAMACPP_LINUX_SCRIPT_NAME, LLAMACPP_LOCAL_BUILD_DIR, LLAMACPP_LOCAL_DIR, LLAMACPP_SCRIPT_NAME,
   type LlamaCppActionResult, type LlamaCppPlan, type LlamaCppProbeResult, type LocalRecommendation, type LocalSetupFacts, type LocalSetupGpu
 } from '../../shared/llamacppSetup'
 import { parseNvidiaSmiGpus } from '../../shared/polystrataSetup'
 import { LLAMACPP_DEFAULT_PORT, localServerBaseUrl } from '../../shared/localServer'
 import { fetchLocalServerContext } from '../llm/localServerProps'
-import { ollamaForegroundCount } from '../rag/ollamaActivity'
+import { releaseOllamaModels } from '../llm/ollamaRelease'
 
 export interface LlamaCppIpcDeps {
   isTrustedSender: (event: IpcMainInvokeEvent) => boolean
@@ -160,57 +160,6 @@ function isInstalled(recommendation: LocalRecommendation): boolean {
 // auf ein Fenster, das nicht aufging (agy F18).
 const START_GUARD_MS = 20_000
 
-// Ollama dieses Rechners — fest, wie beim Gehirn; kommt nie aus dem Renderer.
-const OLLAMA_LOCAL = 'http://127.0.0.1:11434'
-
-/**
- * Vor dem Serverstart: in Ollama geladene Modelle freigeben (`keep_alive: 0`), damit nicht zwei
- * große Modelle gleichzeitig im Speicher liegen. Suchmodelle bleiben geladen. Bestes Bemühen —
- * läuft Ollama nicht oder antwortet es nicht rechtzeitig, startet der Server trotzdem.
- *
- * Grenzen (agy F31/F33, ki-einstellungen-logik.md):
- * - Arbeitet MindGraph gerade selbst über Ollama (Agentenlauf, Mail-Analyse, Chat), wird nichts
- *   freigegeben: der nächste Schritt lüde das Modell sofort wieder, neben dem startenden Server.
- * - Alle Modelle gleichzeitig, mit einer gemeinsamen Zeitgrenze — das Server-Fenster soll nicht
- *   auf ein träges Modell warten.
- * - Nur auf ausdrücklichen Klick, nie beim Mitstarten der App (dort träfe es still auch Modelle
- *   anderer Programme).
- */
-const RELEASE_TIMEOUT_MS = 5000
-async function releaseOllamaModels(keep: string[]): Promise<string[]> {
-  if (ollamaForegroundCount() > 0) {
-    console.log('[llamacpp] Ollama arbeitet gerade für MindGraph — vor dem Serverstart wird nichts freigegeben.')
-    return []
-  }
-  const call = async (pathname: string, body: unknown | undefined, ms: number): Promise<unknown> => {
-    const res = await fetch(`${OLLAMA_LOCAL}${pathname}`, {
-      method: body ? 'POST' : 'GET',
-      headers: body ? { 'Content-Type': 'application/json' } : undefined,
-      body: body ? JSON.stringify(body) : undefined,
-      redirect: 'error',
-      signal: AbortSignal.timeout(ms)
-    })
-    if (!res.ok) throw new Error(`HTTP ${res.status}`)
-    return res.json()
-  }
-  let loaded: string[] = []
-  try {
-    const ps = await call('/api/ps', undefined, 2000) as { models?: Array<{ name?: unknown; size?: unknown; remote_host?: unknown; remote_model?: unknown }> }
-    // Cloud-Modelle belegen hier keinen Speicher; am Namen sind sie nicht immer zu erkennen.
-    loaded = (ps.models ?? [])
-      .filter(m => !(m.size === 0 || m.remote_host || m.remote_model))
-      .map(m => m.name).filter((n): n is string => typeof n === 'string')
-  } catch {
-    return []
-  }
-  const wanted = ollamaModelsToRelease(loaded, keep)
-  const results = await Promise.allSettled(wanted.map(model => call('/api/generate', { model, keep_alive: 0, stream: false }, RELEASE_TIMEOUT_MS)))
-  const released = wanted.filter((_, i) => results[i].status === 'fulfilled')
-  const failed = wanted.filter((_, i) => results[i].status === 'rejected')
-  if (failed.length) console.warn(`[llamacpp] In Ollama nicht freigegeben (keine Antwort in ${RELEASE_TIMEOUT_MS / 1000} s): ${failed.join(', ')}`)
-  if (released.length) console.log(`[llamacpp] Vor dem Serverstart in Ollama freigegeben: ${released.join(', ')}`)
-  return released
-}
 let starting = false
 // Ein Neustart beendet erst den alten Server (bis zu 15 s) — so lange darf kein zweiter Neustart
 // und kein Start dazwischenkommen (agy F35).
@@ -245,7 +194,7 @@ export function registerLlamaCppIpc(deps: LlamaCppIpcDeps): void {
       await fs.promises.chmod(script, 0o755)
       // Das eingestellte Suchmodell bleibt geladen; unlesbare Einstellungen → nur die Namensregel.
       const embedding = !opts.release ? undefined : await deps.loadUISettings().then(s => (s.ollama as { projectRagEmbeddingModel?: unknown } | undefined)?.projectRagEmbeddingModel).catch(() => undefined)
-      if (opts.release) await releaseOllamaModels(typeof embedding === 'string' ? [embedding] : [])
+      if (opts.release) await releaseOllamaModels(typeof embedding === 'string' ? [embedding] : [], 'llamacpp')
       const failure = linux ? await openInLinuxTerminal(script) : await shell.openPath(script)
       if (failure) return { ok: false, error: failure }
       lastStartAt = Date.now()
@@ -298,6 +247,15 @@ export function registerLlamaCppIpc(deps: LlamaCppIpcDeps): void {
   // Neustart mit dem Kontextfenster aus den Einstellungen. llama.cpp legt das Fenster beim Start
   // fest; ohne Neustart bleibt der Regler wirkungslos. Beendet wird nur unser eigener Server —
   // und vorher unser Startskript, das ihn sonst nach 15 Sekunden mit den alten Angaben neu startet.
+  // Der Nutzer stellt in den Einstellungen von Ollama auf einen lokalen Server um, der schon läuft:
+  // dann startet nichts, also gäbe sonst auch niemand das Ollama-Modell frei (real, 17.12.2026:
+  // zurück zu PolyStrata „wird alles ganz langsam“). Auf allen Plattformen, nur auf Klick.
+  ipcMain.handle('ollama-release-models', async (event): Promise<string[]> => {
+    if (!deps.isTrustedSender(event)) return []
+    const embedding = await deps.loadUISettings().then(s => (s.ollama as { projectRagEmbeddingModel?: unknown } | undefined)?.projectRagEmbeddingModel).catch(() => undefined)
+    return releaseOllamaModels(typeof embedding === 'string' ? [embedding] : [], 'Laufzeitwechsel').catch(() => [])
+  })
+
   ipcMain.handle('llamacpp-restart', async (event): Promise<LlamaCppActionResult> => {
     if (!deps.isTrustedSender(event)) return { ok: false, error: 'Nicht erlaubt.' }
     if (!llamacppSetupSupported(process.platform)) return { ok: false, error: 'Den llama.cpp-Server kann die App bisher nur unter macOS und Linux neu starten.' }

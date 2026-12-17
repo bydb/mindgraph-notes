@@ -52,8 +52,8 @@ export function PolystrataSetupCard({ onConnected }: { onConnected?: () => void 
     setWindowOpen(false)
     try {
       const result = action === 'install'
-        ? await window.electronAPI.polystrataInstall()
-        : await window.electronAPI.polystrataStart()
+        ? await window.electronAPI.polystrataInstall(true)
+        : await window.electronAPI.polystrataStart(true)
       if (result.ok) setWindowOpen(true)
       else setError(result.error)
       await runProbe()
@@ -71,6 +71,8 @@ export function PolystrataSetupCard({ onConnected }: { onConnected?: () => void 
     if (!model) { setConnect({ kind: 'noModel' }); return }
     // PolyStrata spricht dasselbe Protokoll wie LM Studio und nutzt deshalb denselben Weg.
     setOllama({ enabled: true, backend: 'lm-studio', localServer: 'polystrata', lmStudioPort: result.port, selectedModel: model })
+    // Das in Ollama geladene Modell freigeben, sonst liegt es neben dem von PolyStrata im Grafikspeicher.
+    void window.electronAPI.ollamaReleaseModels().catch(() => undefined)
     setConnect({ kind: 'done', model })
     onConnected?.()
   }

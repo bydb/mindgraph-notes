@@ -1223,12 +1223,14 @@ export interface ElectronAPI {
 
   // PolyStrata: geführte Einrichtung unter Windows (main/polystrata/ipc.ts)
   llamacppProbe: () => Promise<import('./llamacppSetup').LlamaCppProbeResult | null>;
+  /** In Ollama geladene Modelle freigeben (Suchmodelle bleiben); nur auf ausdrücklichen Klick aufrufen. */
+  ollamaReleaseModels: () => Promise<string[]>;
   /** `byUser` nur beim Klick: dann gibt der Main vorher in Ollama geladene Modelle frei. */
   llamacppSetup: (byUser?: boolean) => Promise<import('./llamacppSetup').LlamaCppActionResult>;
   llamacppRestart: () => Promise<import('./llamacppSetup').LlamaCppActionResult>;
   polystrataProbe: () => Promise<import('./polystrataSetup').PolystrataProbeResult | null>;
-  polystrataInstall: () => Promise<import('./polystrataSetup').PolystrataActionResult>;
-  polystrataStart: () => Promise<import('./polystrataSetup').PolystrataActionResult>;
+  polystrataInstall: (byUser?: boolean) => Promise<import('./polystrataSetup').PolystrataActionResult>;
+  polystrataStart: (byUser?: boolean) => Promise<import('./polystrataSetup').PolystrataActionResult>;
   polystrataStatus: (port: number) => Promise<import('./polystrataStatus').PolystrataLiveStatus | null>;
   onPolystrataProgress: (callback: (progress: import('./polystrataSetup').PolystrataProgress) => void) => () => void;
 
