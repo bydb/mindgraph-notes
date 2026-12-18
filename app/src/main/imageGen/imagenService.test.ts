@@ -75,10 +75,10 @@ describe('Nano-Banana-Bildgenerierung', () => {
       'x-goog-api-key': 'debug-api-key',
     }))
     expect(JSON.parse(String(init?.body))).toEqual({
-      model: 'gemini-3.1-flash-image',
+      model: 'gemini-nano-banana-3',
       input: [{ type: 'text', text: 'A conference room' }],
       response_format: {
-        // image/png beantwortet gemini-3.1-flash-image mit HTTP 400 — real verifiziert.
+        // Bewusst JPEG: Aufrufer und Skills rechnen mit .jpg (siehe IMAGE_MIME im Service).
         type: 'image',
         mime_type: 'image/jpeg',
         aspect_ratio: '4:3',
