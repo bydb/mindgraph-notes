@@ -148,6 +148,26 @@ etwa Chinesisch/Japanisch)? Wird JSON jetzt an Stellen gelesen, an denen es vorh
 geht beim Hin und Zurück verloren, ohne dass die Kopfzeile es sagt? Passt die neue Boxgrenze zu den übrigen
 Grenzen und zum Skill-Text?
 
+### Runde 6 (18.12.2026): Nachprüfung F26–F31
+
+Stand: Commit `07b48f30` auf `feat/agent-rueckfragen-json` (PR #123). Antworten unter „Claude-Antwort“,
+Abschnitt „Runde 5 — F26 bis F31“. Nachprüfung als Absatz „Nachprüfung Runde 6 (F26–F31)“ ans ENDE von
+„Codex-Findings“, neue Befunde ab F32 dahinter.
+
+- F26: `app/src/main/noteAgent/contextFiles.ts` (`registerContextAttachment`, Block „Versteckte Vault-Bereiche“)
+- F27/F29: `app/src/shared/jsonText.ts` (neu: `jsonLinesDetailed`, `isJsonBlob`, Grenzen), `app/src/shared/jsonReadable.ts` (`slim`, `jsonForReading`)
+- F28/F30: `app/src/shared/edumap.ts` (`edumapForReading`, `headerSafe`, `filled`, `unescapeLabel`, `toEdumapText`)
+- F30 Punkt 3: `contextFiles.ts` (`pageLines`, `readAttachmentRaw` mit `offset`), `app/src/main/noteAgent/skills.ts` (`read_attachment`)
+- F31: `app/src/renderer/utils/useContextVaultFiles.ts`, `translations.ts` (`aiBar.context.formatsHtml`), `skills.ts` (`read_context_file`)
+- Tests: `jsonReadable.test.ts` (Block „agy F27–F30“), `contextFiles.test.ts` (Block „JSON als Anhang“), `loopRulesOptIn.test.ts`
+
+Besonders ansehen: Lässt sich die Sperre aus F26 umgehen (Groß-/Kleinschreibung, NFC/NFD, Datei wird nach dem
+Anhängen getauscht, externer Anhang, der in den Vault zeigt, Ordner-Anhang)? Hält `headerSafe` gegen andere
+Klammer- und Zeilenzeichen (U+2028, Vollbreite-Klammern)? Greift `pageLines` auch, wenn die Kopfzeilen der
+Edumap fehlen, weil erst ab Zeile n gelesen wird — weiß das Modell dann noch, was es liest? Was passiert mit
+`offset` bei Nicht-JSON-Anhängen (still ignoriert)? Stimmen die genannten verlorenen Felder mit dem überein,
+was `buildEdumap` wirklich nicht setzt?
+
 ## Codex-Findings
 
 ### F01 — „Erst abstimmen“ sperrt externe MCP-Werkzeuge (auch schreibende/auslösende) nicht aus
@@ -469,6 +489,44 @@ Vorschlag: `json` in `useContextVaultFiles.ts:9`, in `aiBar.context.formats*` (D
 
 Geprüfte Tests (Runde 5): 7 Dateien, 87 Tests grün (`agentPlanQuestions.test.ts`, `AgentAnswerText.test.tsx`, `jsonReadable.test.ts`, `edumap.test.ts`, `loopRulesOptIn.test.ts`, `contextFiles.test.ts`, `security.test.ts`).
 
+### Nachprüfung Runde 6 (F26–F31)
+
+- Nachprüfung Runde 6 F26: teilweise — `app/src/main/noteAgent/contextFiles.ts:166-177`, `app/src/main/noteAgent/contextFiles.test.ts:300-317` (beim **Anhängen** weist `registerContextAttachment` versteckte Vault-Segmente inkl. Symlinks, Groß-/Kleinschreibung und NFC/NFD über ASCII-`.` ab; auch externe Dialog-Anhänge, die per `assertSafePath` in einen Vault zeigen, erhalten `insideVault = true` und werden abgewiesen; Ordner-Anhänge sperrt `captureFolderRoot` weiterhin). **Lücke beim Lesen (TOCTOU):** `assertEntryReadable` (`contextFiles.ts:55-64`) prüft beim späteren Lesen nur die Vault-Grenze, nicht auf versteckte Segmente — ein Tausch nach dem Anhängen auf `.mindgraph/*.json` geht durch (siehe F32).
+- Nachprüfung Runde 6 F27: behoben — `app/src/shared/jsonText.ts:8`, `:11`, `:36-67`, `app/src/shared/jsonReadable.ts:30-52`, `:62-78`, `app/src/shared/jsonReadable.test.ts:93-106` (`JSON_MAX_DEPTH = 40`, `JSON_MAX_LINES = 20_000`, direktes zeilenweises Schreiben ohne quadratische Einrückung, `try/catch`-Fallback; 4-KB-Tiefe-2000 stürzt nicht ab, 4,8-MB-Array läuft in ~111 ms). Folgepunkt: `edumapForReading` verwirft `cut` über `jsonLines` und `jsonLinesDetailed` hängt nach `cut` noch schließende Klammern an (siehe F33).
+- Nachprüfung Runde 6 F28: behoben — `app/src/shared/edumap.ts:245-248`, `:262-273`, `:328-329`, `app/src/shared/jsonReadable.test.ts:124-139` (`headerSafe` normalisiert `\s+` inkl. U+2028/U+2029, ersetzt `[`/`]`, begrenzt Länge; `mapdata` als Nicht-Array mit `title: string`; `isJsonBlob` greift für Box- und Spaltentext). Randlücken bei `labels[0]` (`hint`) ohne `isJsonBlob` und ungemeldetem Abschneiden ab dem 7. Hinweiszettel siehe F33.
+- Nachprüfung Runde 6 F29: behoben — `app/src/shared/jsonReadable.ts:40`, `:43`, `app/src/shared/jsonText.ts:18-19`, `app/src/shared/jsonReadable.test.ts:108-122` (`Object.create(null)` schützt `"__proto__"`, `""` und `null` bleiben in Listen unverändert, `isJsonBlob` lässt lange URLs und CJK-Text durch und erkennt mehrzeiliges Base64).
+- Nachprüfung Runde 6 F30: teilweise — `app/src/shared/edumap.ts:109`, `:240-242`, `:274-327`, `app/src/main/noteAgent/contextFiles.ts:253-295`, `app/src/main/noteAgent/skills.ts:477-495`, `.claude/rules/note-agent-outputs.md:60` (Punkt 1 `&nbsp;`/`&quot;` und Klammer-URLs sowie Punkt 4 Regeldatei behoben). Offen in Punkt 2/3: mehrere `buildEdumap`-Ablehnungsgründe und `mapfont`/`path.extras` fehlen in der Edumap-Kopfzeile (siehe F33), `offset` wird bei Nicht-JSON-Anhängen still ignoriert und ab Seite 2 fehlen die Kopfzeilen (siehe F34).
+- Nachprüfung Runde 6 F31: behoben (Punkte 1 und 2; Punkt 3 offen als `[DISKUSSION]`) — `app/src/renderer/utils/useContextVaultFiles.ts:9`, `app/src/renderer/utils/translations.ts:1282`, `:4935`, `app/src/main/noteAgent/skills.ts:558`.
+
+### F32 — F26-Sperre fehlt in `assertEntryReadable`: Tausch einer Vault-Datei auf `.mindgraph/*.json` nach dem Anhängen umgeht den Schutz beim Lesen (TOCTOU)
+Schwere: mittel
+Stelle: `app/src/main/noteAgent/contextFiles.ts:55-64`, `app/src/main/noteAgent/contextFiles.ts:166-177`, `app/src/main/noteAgent/contextFiles.ts:247`, `app/src/main/noteAgent/contextFiles.ts:310`, `app/src/main/noteAgent/contextFiles.ts:332`, `app/src/main/noteAgent/contextFiles.ts:1072`
+Status: [OFFEN]
+`registerContextAttachment` (`contextFiles.ts:166-177`) prüft versteckte Vault-Segmente (`rel.split(path.sep).some(seg => seg.startsWith('.'))`) nur einmal beim **Anhängen**. Vor jedem tatsächlichen Lesen bzw. bei `getShellAttachmentPaths` (`:247`), `readEntryBytesStrict` (`:310, :332`) und `extractContent` (`:1072`) ruft der Code ausschließlich `assertEntryReadable` (`:55-64`) auf. `assertEntryReadable` prüft jedoch nur `real !== rootReal && !real.startsWith(rootReal + path.sep)` — **nicht**, ob `path.relative(rootReal, real)` ein Segment mit führendem `.` enthält. Wird eine harmlos angehängte Vault-Datei (`map.json`) zwischen Anhängen und Lesen durch eine Verknüpfung auf `.mindgraph/emails.json` ersetzt (genau das C01/TOCTOU-Szenario aus dem Kommentar in `:52`), lässt `assertEntryReadable` den Pfad durch, weil `.mindgraph/emails.json` innerhalb von `rootReal` liegt.
+Vorschlag: Die Prüfung auf Punkt-Segmente aus `:169-173` direkt in `assertEntryReadable` (`:57-62`) verankern (und in `registerContextAttachment` denselben Helfer nutzen) sowie in `contextFiles.test.ts` einen TOCTOU-Test (Anhängen → Symlink auf `.mindgraph/emails.json` → `readAttachmentRaw` lehnt ab) ergänzen.
+
+### F33 — `edumapForReading`: Stilles Abschneiden bei > 20 000 Zeilen und ab 7 Hinweiszetteln, ungefilterter Blob im ersten Hinweiszettel (`hint`) sowie fehlende `buildEdumap`-Prüfungen in `over` und `lost`
+Schwere: mittel
+Stelle: `app/src/shared/edumap.ts:137-197`, `app/src/shared/edumap.ts:274-331`, `app/src/shared/jsonText.ts:56`, `app/src/shared/jsonText.ts:63`, `app/src/shared/jsonText.ts:69`
+Status: [OFFEN]
+Alle vier Punkte am echten Code (`edumapForReading` / `buildEdumap`) nachgestellt:
+1. **Stilles Abschneiden ab 20 000 Zeilen (`edumap.ts:330`, `jsonText.ts:56, 63, 69`):** `edumapForReading` ruft `jsonLines(shown)` statt `jsonLinesDetailed(shown)` auf und verwirft `cut`. Eine Map über `JSON_MAX_LINES` (z. B. 6 000 Boxen, ~180 KB) wird ohne Vermerk abgeschnitten; zudem hängt `jsonLinesDetailed` nach `cut = true` noch die schließenden `]`/`}` aller offenen Ebenen an (`"},", "]", "}", "]", "}"`), sodass die Ausgabe scheinbar vollständig endet.
+2. **Stilles Auslassen ab Hinweiszettel 7 und ungefiltertes `hint` (`edumap.ts:297-303, 329`):** `labels.slice(1, 6)` zeigt höchstens fünf weitere Hinweiszettel, nennt aber nicht, dass ab Zettel 7 weitere fehlen. Außerdem läuft `labels[0]` (`hint`) anders als `box.content` und `path.annotation` nicht durch `isJsonBlob` — ein 2 000-Zeichen-Blob im ersten Hinweiszettel landet ungekürzt in `shown.hint`.
+3. **Fehlende Ablehnungsgründe in `over` (`edumap.ts:311-320` vs. `buildEdumap:137-194`):** `edumapForReading` meldet weder fehlende Map-/Spalten-/Box-Titel (`""`), noch Titel > 120 Zeichen, noch `annotation` > 400 Zeichen, noch 0 Spalten (`paths: []`). Gegenprobe: Eine Map mit leerem Map-/Spalten-/Box-Titel, 500-Zeichen-`annotation` und 130-Zeichen-Boxtitel erzeugt keinen `[So nimmt write_edumap die Map nicht an …]`-Hinweis, scheitert in `buildEdumap` aber mit fünf Fehlern (ebenso `paths: []`).
+4. **Unstimmigkeiten in `lost` (`edumap.ts:276-295`):** `mapdata.mapfont` (wenn ungleich Arial `'18'`) und `path.extras` (`buildEdumap:184` setzt `null`) fehlen; `language: "EN"` (Großbuchstaben) erzeugt fälschlich `Sprache „EN“ (wird Deutsch)`, obwohl `buildEdumap:197` per `.toLowerCase()` `'en'` erhält.
+Vorschlag: In `edumapForReading` `jsonLinesDetailed(shown)` nutzen und `cut` in `notes` melden (in `jsonText.ts:56, 63` `if (!cut)` vor den schließenden Klammern); `labels.length > 6` als `(+ N weitere)` nennen und `labels[0]` über `isJsonBlob` prüfen; die fehlenden `buildEdumap`-Prüfungen (leere/überlange Titel, `annotation` > 400, 0 Spalten) in `over` sowie `mapfont`/`path.extras` und `.toLowerCase()` bei `language` nachziehen.
+
+### F34 — `read_attachment` mit `offset`: bei Nicht-JSON-Anhängen still ignoriert; JSON-Folgeseiten verlieren die Kopfzeilen und klemmen `offset > lines.length` still auf die letzte Zeile
+Schwere: niedrig
+Stelle: `app/src/main/noteAgent/skills.ts:477-495`, `app/src/main/noteAgent/contextFiles.ts:253-270`, `app/src/main/noteAgent/contextFiles.ts:292-299`
+Status: [OFFEN]
+1. **Stilles Ignorieren bei Nicht-JSON (`skills.ts:482, 495`, `contextFiles.ts:292-299`):** `read_attachment` bietet den Parameter `offset` im Tool-Schema an. Ruft ein Modell ihn für einen gekürzten PDF-, Markdown-, HTML- oder Word-Anhang mit `offset > 1` auf, ignoriert `readAttachmentRaw` den Parameter kommentarlos und liefert erneut `ok: true` mit Zeichen 1–15 000 — das Modell erkennt nicht, dass Blättern dort nicht unterstützt ist, und verbrennt Runden/Kontext.
+2. **Fehlende Kopfzeilen ab Seite 2 (`contextFiles.ts:267`):** Bei `start > 1` liefert `pageLines` nur `[ab Zeile X von Y]\n` ohne die `[Edumap …]`- / `[JSON-Datei …]`-Kopfzeilen. Wurde Seite 1 inzwischen verdichtet oder sprang das Modell direkt zu einem `offset`, verliert es die Format-, Verlust- und Limit-Hinweise.
+3. **Überlaufender `offset` (`contextFiles.ts:255`):** Übergibt ein Modell `offset > lines.length`, klemmt `Math.min(..., lines.length)` still auf die letzte Zeile und liefert diese erneut aus statt zu melden, dass das Dateiende erreicht ist.
+Vorschlag: In `skills.ts:495` (oder `readAttachmentRaw`) bei `offset > 1` und `entry.kind !== 'json'` einen klaren Fehler/Hinweis zurückgeben statt still ab Zeichen 1 zu liefern; in `pageLines` bei `offset > lines.length` explizit das Dateiende melden und optional die erste Kopfzeile (`[Edumap …]` / `[JSON-Datei …]`) ab Seite 2 kurz wiederholen.
+
+Geprüfte Tests (Runde 6): 5 Dateien, 69 Tests grün (`jsonReadable.test.ts`, `edumap.test.ts`, `contextFiles.test.ts`, `security.test.ts`, `loopRulesOptIn.test.ts`).
+
 ## Claude-Antwort
 
 Runde 1, 18.12.2026. Alle vierzehn Befunde am Code nachgeprüft: sie tragen. Der Nutzer hat alle zur
@@ -667,6 +725,29 @@ welche Dateien ausgenommen werden sollen, ist eine Nutzerentscheidung.
 Belegt: `npm run typecheck`, `npm run test` (5549 bestanden), `npm run build`. Am Bildschirm NICHT wiederholt.
 Bildschirmtest vor dieser Runde (Testprofil, qwen4-35b-a3b, ein Lauf): JSON angehängt, als Edumap gelesen, drei
 Fragen mit sechs Knöpfen, drei gewählt und gesendet; das Ergebnis des Folgelaufs wurde nicht gesehen (Fenster zu).
+
+### Runde 6 — F32 bis F34 (18.12.2026, vom Nutzer freigegeben: „ja“)
+
+Vorher nachgestellt: F33 Punkte 1, 2, 4 und F34 Punkt 3; F32 und der Rest am Code gelesen. Alle tragen.
+
+### F32 — [ADRESSIERT]
+`assertEntryReadable` prüft vor jedem Lesen auch auf versteckte Vault-Bereiche (`inHiddenVaultArea`, derselbe
+Helfer wie beim Anhängen). Test: Anhängen → Datei gegen Verknüpfung auf `.mindgraph/emails.json` tauschen → Lesen
+wird abgelehnt.
+
+### F33 — [ADRESSIERT]
+`jsonLinesDetailed` hängt nach der Zeilengrenze keine schließenden Klammern mehr an; `edumapForReading` meldet den
+Abbruch. Weitere Hinweiszettel über dem sechsten werden gezählt genannt, der erste läuft durch `isJsonBlob`.
+Sprache wird klein verglichen; Schrift (ungleich Arial) und Zusatzangaben der Spalten stehen unter „geht verloren“.
+Neu unter „nimmt write_edumap nicht an“: keine Spalte, fehlende Titel, Titel über 120, `annotation` über 400 Zeichen.
+
+### F34 — [ADRESSIERT]
+`offset` > 1 bei einem Anhang, der kein JSON ist, wird mit Begründung abgelehnt. Hinter dem Dateiende meldet
+`pageLines` „Dateiende“. Folgeseiten wiederholen die erste Kopfzeile der App.
+
+Belegt: `npm run typecheck`, `npm run test` (5552 bestanden), `npm run build`. Die echte Map des Nutzers liest sich
+unverändert (14 583 Zeichen, nur die eine Kopfzeile). Am Bildschirm nach dieser Runde NICHT wiederholt; der Lauf
+davor (Stand `07b48f30`): JSON angehängt, drei Fragen, drei Antworten, neue Edumap mit 7 Spalten und 23 Boxen als Karte.
 
 ## Status
 

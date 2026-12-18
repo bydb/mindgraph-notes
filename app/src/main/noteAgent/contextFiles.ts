@@ -59,8 +59,18 @@ async function assertEntryReadable(entry: { absPath: string; insideVault: boolea
     if (real !== rootReal && !real.startsWith(rootReal + path.sep)) {
       throw new Error(`Anhang "${entry.name}" liegt nicht mehr im Vault (Symlink?) — abgelehnt`)
     }
+    // Dieselbe Sperre wie beim Anhängen, hier vor JEDEM Lesen: sonst ließe sich eine harmlos
+    // angehängte Datei danach gegen eine Verknüpfung auf .mindgraph/… tauschen (agy F32).
+    if (inHiddenVaultArea(rootReal, real)) {
+      throw new Error(`Anhang "${entry.name}" zeigt in einen versteckten Vault-Bereich (z. B. .mindgraph) — abgelehnt`)
+    }
   }
   return real
+}
+
+/** Liegt der (kanonische) Pfad im Vault unter einem Ordner oder Namen mit Punkt am Anfang? */
+function inHiddenVaultArea(vaultReal: string, fileReal: string): boolean {
+  return path.relative(vaultReal, fileReal).split(path.sep).some(seg => seg.startsWith('.') && seg !== '.' && seg !== '..')
 }
 
 // ── Limits (Startwerte laut Plan §2 / Offene Frage 1 — nach Praxistest justieren) ──
@@ -168,7 +178,7 @@ export async function registerContextAttachment(
       const [vaultReal, fileReal] = await Promise.all([fs.realpath(vaultRoot), fs.realpath(absPath)])
       const rel = path.relative(vaultReal, fileReal)
       if (rel.startsWith('..') || path.isAbsolute(rel)) return { ok: false, error: `Datei liegt nicht im Vault: ${baseName}` }
-      if (rel.split(path.sep).some(seg => seg.startsWith('.'))) {
+      if (inHiddenVaultArea(vaultReal, fileReal)) {
         return { ok: false, error: `Dateien in versteckten Vault-Bereichen (z. B. .mindgraph) können nicht angehängt werden: ${baseName}` }
       }
     } catch {
@@ -252,7 +262,9 @@ export async function getShellAttachmentPaths(senderId: number, ids: string[]): 
 /** Ganze Zeilen ab `offset` (1-basiert), bis das Zeichenbudget voll ist; nennt die nächste Zeile. */
 export function pageLines(full: string, offset: number, maxChars: number): { content: string; truncated: boolean } {
   const lines = full.split('\n')
-  const start = Math.min(Math.max(1, Math.floor(offset) || 1), lines.length)
+  const wanted = Math.max(1, Math.floor(offset) || 1)
+  if (wanted > lines.length) return { content: `[Dateiende: die Datei hat ${lines.length} Zeilen, ab Zeile ${wanted} steht nichts mehr]`, truncated: false }
+  const start = wanted
   const taken: string[] = []
   let used = 0
   for (let i = start - 1; i < lines.length; i++) {
@@ -264,7 +276,10 @@ export function pageLines(full: string, offset: number, maxChars: number): { con
   }
   const next = start + taken.length
   const truncated = next <= lines.length
-  const head = start > 1 ? `[ab Zeile ${start} von ${lines.length}]\n` : ''
+  // Auf Folgeseiten die erste Kopfzeile der App wiederholen: nach einem Verdichten wüsste das
+  // Modell sonst nicht mehr, was es liest und was dabei fehlt (agy F34).
+  const first = start > 1 && lines[0].startsWith('[') ? `${lines[0].slice(0, 600)}\n` : ''
+  const head = start > 1 ? `${first}[ab Zeile ${start} von ${lines.length}]\n` : ''
   const tail = truncated ? `\n[gekürzt: Zeilen ${start}–${next - 1} von ${lines.length}; weiter mit offset=${next}]` : ''
   return { content: head + taken.join('\n') + tail, truncated }
 }
@@ -283,6 +298,11 @@ export async function readAttachmentRaw(
   if (entry.kind === 'folder') {
     const res = await readFolderContext(entry, instruction, MAX_CHARS_TOTAL, true, ocr)
     return { name: entry.name, content: res.content, truncated: res.truncated }
+  }
+  // Blättern gibt es nur bei JSON. Still ab Zeichen 1 zu liefern, hieße: das Modell liest dasselbe
+  // noch einmal und merkt es nicht (agy F34).
+  if (offset > 1 && entry.kind !== 'json') {
+    throw new Error(`offset gilt nur für JSON-Dateien; "${entry.name}" wird immer von Anfang an gelesen und nach dem Datei-Budget gekürzt`)
   }
   const meta: ExtractMeta = {}
   const full = hygieneText(await extractContent(entry, ocr, meta)).trim()

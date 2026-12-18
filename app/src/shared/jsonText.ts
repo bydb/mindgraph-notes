@@ -31,7 +31,8 @@ export interface JsonLinesResult {
 /**
  * Je Angabe eine Zeile, ohne Einrückung: Zeilen braucht das Blättern, Leerzeichen davor kosten nur
  * Platz. Schreibt direkt, statt erst einzurücken und die Einrückung wieder zu entfernen — das
- * kostete bei tiefen Dateien Hunderte Megabyte. Gültiges JSON, solange nichts gekürzt wurde.
+ * kostete bei tiefen Dateien Hunderte Megabyte. Gültiges JSON, solange nichts gekürzt wurde; nach
+ * der Zeilengrenze bricht die Ausgabe offen ab, statt mit schließenden Klammern vollständig auszusehen.
  */
 export function jsonLinesDetailed(value: unknown): JsonLinesResult {
   const out: string[] = []
@@ -53,14 +54,14 @@ export function jsonLinesDetailed(value: unknown): JsonLinesResult {
       if (v.length === 0) { out.push(`${prefix}[]${suffix}`); return }
       out.push(`${prefix}[`)
       v.forEach((item, i) => emit(item, '', i < v.length - 1 ? ',' : '', depth + 1))
-      out.push(`]${suffix}`)
+      if (!cut) out.push(`]${suffix}`)
       return
     }
     const keys = Object.keys(v as object).filter(k => (v as Record<string, unknown>)[k] !== undefined)
     if (keys.length === 0) { out.push(`${prefix}{}${suffix}`); return }
     out.push(`${prefix}{`)
     keys.forEach((k, i) => emit((v as Record<string, unknown>)[k], `${JSON.stringify(k)}: `, i < keys.length - 1 ? ',' : '', depth + 1))
-    out.push(`}${suffix}`)
+    if (!cut) out.push(`}${suffix}`)
   }
   emit(value, '', '', 0)
   return { text: out.join('\n'), tooDeep, cut }

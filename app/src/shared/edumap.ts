@@ -1,4 +1,4 @@
-import { isJsonBlob, jsonBlobNote, jsonLines } from './jsonText'
+import { isJsonBlob, jsonBlobNote, jsonLinesDetailed } from './jsonText'
 // Edumaps-Export für den Notiz-Agenten (Werkzeug `write_edumap`, Skill „Edumap erstellen").
 //
 // Edumaps (edumaps.de, in Hessen über das Edupool der Medienzentren) importiert Maps
@@ -275,6 +275,7 @@ export function edumapForReading(parsed: unknown): string | null {
   const columns = map.paths.map(p => {
     const path = (p && typeof p === 'object' && !Array.isArray(p) ? p : {}) as Record<string, unknown>
     if (filled(path.showdate)) lost.add('Datumsanzeige')
+    if (filled(path.extras)) lost.add('Zusatzangaben der Spalten')
     const boxes = (Array.isArray(path.boxes) ? path.boxes : []).map(b => {
       const box = (b && typeof b === 'object' ? b : {}) as Record<string, unknown>
       if (filled(box.subject)) lost.add('Fach/Thema je Box')
@@ -291,12 +292,14 @@ export function edumapForReading(parsed: unknown): string | null {
   })
   if (filled(data.tags)) lost.add('Schlagwörter')
   if (filled(data.maptype) || filled(data.mapformat)) lost.add('Darstellungsart (wird zur Pinnwand)')
-  const language = str(data.language) || 'de'
+  if (filled(data.mapfont) && str(data.mapfont) !== '18') lost.add('Schrift (wird Arial)')
+  const language = (str(data.language) || 'de').toLowerCase()
   if (language !== 'de' && language !== 'en') lost.add(`Sprache „${headerSafe(language, 20)}“ (wird Deutsch)`)
 
   const labels = (Array.isArray(map.labels) ? map.labels : [])
     .map(l => unescapeLabel(str((l as Record<string, unknown> | null)?.content)).trim())
     .filter(Boolean)
+    .map(l => { if (isJsonBlob(l)) { blobs++; return jsonBlobNote(l) } return l })
   const subtitle = str(data.subtitle).trim()
   const shown = {
     title: str(data.title),
@@ -309,6 +312,14 @@ export function edumapForReading(parsed: unknown): string | null {
   // Was write_edumap so nicht annimmt: die Kopfzeile verspricht sonst eine Form, die abgelehnt wird.
   const L = EDUMAP_LIMITS
   const over: string[] = []
+  if (columns.length === 0) over.push('keine Spalte')
+  const titles = [shown.title, ...columns.map(c => c.title), ...columns.flatMap(c => c.boxes.map(b => b.title))]
+  const untitled = titles.filter(t => !t.trim()).length
+  if (untitled) over.push(`${untitled} fehlende Titel (Map, Spalte oder Box)`)
+  const longTitles = titles.filter(t => t.length > L.maxTitleChars).length
+  if (longTitles) over.push(`${longTitles} Titel über ${L.maxTitleChars} Zeichen`)
+  const longNotes = columns.filter(c => (c.annotation ?? '').length > L.maxAnnotationChars).length
+  if (longNotes) over.push(`${longNotes} Spalten mit annotation über ${L.maxAnnotationChars} Zeichen`)
   if (columns.length > L.maxColumns) over.push(`${columns.length} Spalten (höchstens ${L.maxColumns})`)
   if (boxCount > L.maxTotalBoxes) over.push(`${boxCount} Boxen (höchstens ${L.maxTotalBoxes})`)
   const crowded = columns.filter(c => c.boxes.length > L.maxBoxesPerColumn).length
@@ -326,6 +337,8 @@ export function edumapForReading(parsed: unknown): string | null {
   if (over.length) notes.push(`[So nimmt write_edumap die Map nicht an, vorher kürzen oder teilen: ${over.join('; ')}.]`)
   if (blobs) notes.push(`[${blobs} eingebettete Daten durch einen Vermerk ersetzt.]`)
   if (subtitle) notes.push(`[Untertitel der Map (kann write_edumap nicht setzen): ${headerSafe(subtitle)}]`)
-  if (labels.length > 1) notes.push(`[Weitere Hinweiszettel (write_edumap setzt nur einen): ${labels.slice(1, 6).map(l => headerSafe(l, 200)).join(' | ')}]`)
-  return `${notes.join('\n')}\n${jsonLines(shown)}`
+  if (labels.length > 1) notes.push(`[Weitere Hinweiszettel (write_edumap setzt nur einen): ${labels.slice(1, 6).map(l => headerSafe(l, 200)).join(' | ')}${labels.length > 6 ? ` (+ ${labels.length - 6} weitere, hier nicht gezeigt)` : ''}]`)
+  const body = jsonLinesDetailed(shown)
+  if (body.cut) notes.push('[Sehr große Map: der Rest fehlt hier, die Ausgabe bricht mitten in der Map ab. So nicht neu schreiben.]')
+  return `${notes.join('\n')}\n${body.text}`
 }

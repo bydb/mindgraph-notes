@@ -156,4 +156,25 @@ describe('Befunde aus der Prüfung (agy F27–F30)', () => {
     const built = buildEdumap({ title: 'T', columns: [{ title: 'S', boxes: [{ title: 'B', content: link }] }] })
     expect(built.json).toContain('{Zelle}{https://de.wikipedia.org/wiki/Zelle_(Biologie)}')
   })
+
+  it('F33: große Map bricht offen ab und sagt es; Hinweiszettel, Sprache, Schrift, Ablehnungsgründe', () => {
+    const big = edumapForReading({ mapdata: { title: 'T' }, paths: [{ title: 'S', boxes: Array.from({ length: 6000 }, (_, i) => ({ title: `B${i}`, content: 'x y' })) }] })!
+    expect(big).toContain('Sehr große Map')
+    expect(big.endsWith('}')).toBe(false)
+
+    const odd = edumapForReading({
+      mapdata: { title: '', language: 'EN', mapfont: '6' },
+      paths: [{ title: '', annotation: 'a '.repeat(250), extras: 'x', boxes: [{ title: 'x'.repeat(130) }] }],
+      labels: [{ content: 'QUJD'.repeat(500) }, ...Array.from({ length: 8 }, (_, i) => ({ content: `z${i}` }))]
+    })!
+    expect(odd).not.toContain('Sprache „')
+    expect(odd).toContain('Schrift (wird Arial)')
+    expect(odd).toContain('Zusatzangaben der Spalten')
+    expect(odd).not.toContain('QUJDQUJD')
+    expect(odd).toContain('(+ 3 weitere, hier nicht gezeigt)')
+    expect(odd).toContain('2 fehlende Titel')
+    expect(odd).toContain('1 Titel über 120 Zeichen')
+    expect(odd).toContain('1 Spalten mit annotation über 400 Zeichen')
+    expect(edumapForReading({ mapdata: { title: 'T' }, paths: [] })).toContain('keine Spalte')
+  })
 })
