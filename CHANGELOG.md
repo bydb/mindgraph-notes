@@ -2,6 +2,18 @@
 
 Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert.
 
+## [1.4.41] - 2026-12-18
+
+**Der Agent stellt seine Rückfragen jetzt mit Antworten zum Anklicken, und er liest JSON-Dateien.** Nach „Erst abstimmen“ wählst du je Frage einen Vorschlag und ergänzt bei Bedarf einen Satz. Eine aus Edumaps exportierte Map lässt sich anhängen, überarbeiten und als neue Map zurückschreiben.
+
+### Hintergrund
+
+- **Auslöser:** Auf drei Fragen des Agenten musste man bisher einen Text tippen, auch wenn die Antwort „ja, wie vorgeschlagen“ lautete. Und eine exportierte Edumap ließ sich nicht anhängen: „Dateityp nicht unterstützt“.
+- **Antworten anklicken:** Unter jeder Frage stehen zwei bis vier Vorschläge als Knöpfe, der empfohlene zuerst. Ein zweiter Klick nimmt die Wahl zurück. Ohne jede Eingabe heißt der Knopf „Passt so – bauen lassen“. Hält ein Modell das Format nicht ein, steht der Fragenteil wie bisher als Text da.
+- **JSON lesen:** Der Agent liest `.json`-Dateien, je Angabe eine Zeile. Leere Angaben und eingebettete Daten lässt er weg und sagt das. Eine Edumap zeigt er in der Form, in der er sie auch schreibt, und nennt, was beim Neuschreiben verloren geht (etwa Hintergrund und Sichtbarkeit).
+- **Edumaps:** Eine Box darf jetzt 1 500 statt 800 Zeichen lang sein, damit sich in Edumaps gewachsene Maps zurückschreiben lassen.
+- **Grenzen:** Die Knöpfe gibt es nur nach „Erst abstimmen“. Eine größere Map belegt bei einem lokalen Modell schnell das halbe Kontextfenster; der Agent fasst sie dann zusammen und weist darauf hin. Für eine wörtliche Übernahme das Kontextfenster in den Einstellungen anheben. Interne Dateien des Vaults lassen sich nicht anhängen.
+
 ## [1.4.40] - 2026-12-18
 
 **Du kannst den Agenten jetzt begleiten, statt erst das fertige Ergebnis nachzuarbeiten.** Während er arbeitet, gibst du ihm Hinweise mit. Mit „Erst abstimmen“ zeigt er zuerst seinen Entwurf und höchstens drei Fragen und baut erst nach deiner Antwort. Eine neue Fassung ersetzt die vorige, statt weitere Karten anzulegen.
