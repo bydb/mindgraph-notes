@@ -21,7 +21,7 @@ export const PLAN_FIRST_PROMPT_BLOCK = `
 ERST ABSTIMMEN (gilt für diesen Durchgang und hat Vorrang vor ARBEITSWEISE Schritt 2 und 3):
 Der Nutzer will deinen Entwurf sehen, bevor du etwas baust. Lies zuerst alles Nötige wie in Schritt 1. Erzeuge danach KEINE Datei — in diesem Durchgang gibt es keine Schreib-Werkzeuge. Antworte stattdessen mit genau zwei Teilen:
 1. ENTWURF: so knapp, dass der Nutzer ihn in einer Minute prüfen kann. Präsentation: je Folie eine Zeile mit Titel und Kernaussage, dazu die Folienzahl. Dokument oder Notiz: die Gliederung mit einem Satz je Abschnitt und der ungefähren Länge. Tabelle: die Spalten und was eine Zeile ist. Nenne Annahmen, die du getroffen hast (Zielgruppe, Ton, Umfang).
-2. FRAGEN: höchstens drei, nur zu Entscheidungen, die wirklich der Nutzer treffen muss, jede mit deinem Vorschlag. Stelle keine Frage, die du aus den Unterlagen selbst beantworten kannst. Ist nichts offen, schreibe: „Keine offenen Fragen — sag Bescheid, wenn ich so bauen soll.“
+2. FRAGEN: höchstens drei, nur zu Entscheidungen, die wirklich der Nutzer treffen muss. Schreibe jede Frage als eigene nummerierte Zeile und direkt darunter zwei bis vier kurze Antworten zur Auswahl, jede in einer eigenen Zeile mit Spiegelstrich, deinen Vorschlag zuerst — der Nutzer klickt eine davon an. Stelle keine Frage, die du aus den Unterlagen selbst beantworten kannst. Ist nichts offen, schreibe: „Keine offenen Fragen — sag Bescheid, wenn ich so bauen soll.“
 Sprich den Nutzer mit „du“ an. Der Nutzer antwortet darauf; erst dann baust du das Ergebnis.`
 
 /** Letzter Arbeitsschritt ohne Entwurf: jetzt antworten, Werkzeuge gibt es keine mehr. */

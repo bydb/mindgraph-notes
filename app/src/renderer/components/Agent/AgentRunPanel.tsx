@@ -5,12 +5,13 @@
 // unter der Notiz und Agent-Tab). Zwei Implementierungen derselben Karten wären
 // zwei Orte für dieselben Fehler.
 
-import { AgentAnswerText } from './AgentAnswerText'
+import { AgentAnswerText, planQuestionsOf } from './AgentAnswerText'
+import { composePlanReply } from '../../../shared/agentPlanQuestions'
 import { AgentRulesCheck } from './AgentRulesCheck'
 import { useUIStore } from '../../stores/uiStore'
 import { computerStepLabel } from '../../../shared/computerControl'
 import { agentStepLabel } from '../../../shared/agentStepLabels'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { findPluginEditorClaim, isPluginResultFormat, needsExternalApp, type PluginEditorClaim } from '../../utils/resultFormats'
 import { useTranslation } from '../../utils/translations'
 import { ModelLogo } from '../Shared/ModelLogo'
@@ -193,8 +194,22 @@ export function AgentRunPanel({ run, onCancel, onAccept, onDiscard, onPreview, o
   // Arbeitsschritte sind eingeklappt: während des Laufs steht nur der jüngste da, danach nur die Zahl.
   const [stepsOpen, setStepsOpen] = useState(false)
   // Nach „Erst abstimmen“ ist die Antwort der nächste Schritt: Feld gleich groß zeigen.
-  const awaitsPlanAnswer = run.planFirst === true && run.phase === 'review' && run.outcome === 'ok'
+  // Nicht nach einem Halt am Rundenlimit oder an der Kostengrenze: dann steht kein Entwurf da, und
+  // „Passt so – bauen lassen“ würde etwas freigeben, das niemand gesehen hat (agy F24).
+  const awaitsPlanAnswer = run.planFirst === true && run.phase === 'review' && run.outcome === 'ok' && !run.hitMaxIterations && !run.stoppedAtCostLimit
   useEffect(() => { if (awaitsPlanAnswer) setReplyLarge(true) }, [awaitsPlanAnswer])
+  // Rückfragen mit Antworten zum Anklicken: je Frage höchstens eine Antwort, ein zweiter Klick nimmt sie zurück.
+  const planQuestions = useMemo(
+    () => (awaitsPlanAnswer && canContinue ? planQuestionsOf(run.text || '')?.questions ?? [] : []),
+    [awaitsPlanAnswer, canContinue, run.text])
+  const [picks, setPicks] = useState<Record<number, string>>({})
+  const pickOption = (question: number, option: string) => setPicks(cur => {
+    const next = { ...cur }
+    if (next[question] === option) delete next[question]
+    else next[question] = option
+    return next
+  })
+  const pickedCount = planQuestions.filter(q => picks[q.number] && q.options.includes(picks[q.number])).length
   const replyRef = useRef<HTMLTextAreaElement>(null)
   const asksBack = run.outcome === 'ok' && endsWithQuestion(run.text || '')
   useEffect(() => {
@@ -212,6 +227,8 @@ export function AgentRunPanel({ run, onCancel, onAccept, onDiscard, onPreview, o
   // Sperren gegen doppeltes Enter/Doppelklick, solange der Aufruf läuft (agy F13).
   const sendingNote = useRef(false)
   const sendingReply = useRef(false)
+  const shownRunId = useRef(run.runId)
+  shownRunId.current = run.runId
   const submitNote = async () => {
     if (!onInterject || !noteText.trim() || sendingNote.current) return
     sendingNote.current = true
@@ -225,9 +242,13 @@ export function AgentRunPanel({ run, onCancel, onAccept, onDiscard, onPreview, o
   useEffect(() => {
     setNoteText('')
     setNoteError('')
+    // Auch die angefangene Antwort: sie ginge sonst mit dem nächsten Lauf oder Tab hinaus (agy F25).
+    // Läuft vor dem Vorbefüllen mit verpassten Hinweisen weiter unten.
+    setReplyText('')
     // Nicht pauschal zuklappen: beim Wiederkommen in den Tab läuft dieser Effekt auch, und beim Abstimmen bleibt das Feld groß (agy F20).
     setReplyLarge(awaitsPlanAnswer)
     setStepsOpen(false)
+    setPicks({})
   }, [run.runId])
   useEffect(() => {
     const el = noteRef.current
@@ -244,14 +265,23 @@ export function AgentRunPanel({ run, onCancel, onAccept, onDiscard, onPreview, o
     setReplyText(cur => (cur.trim() ? cur : missedKey))
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [missedKey, run.runId])
-  const submitReply = async () => {
-    if (!onContinue || !replyText.trim() || sendingReply.current) return
+  // `agree`: der Knopf nach „Erst abstimmen“ geht auch ohne Eingabe und heißt dann „Passt so“.
+  // Enter im leeren Feld tut das nicht — ein Bau-Durchgang soll nicht versehentlich starten.
+  const submitReply = async (agree = false) => {
+    if (!onContinue || sendingReply.current) return
+    const composed = composePlanReply(planQuestions, picks, replyText, { question: t('aiBar.agent.planQuestionWord') })
+    const text = composed || (agree && awaitsPlanAnswer ? t('aiBar.agent.replyPlanOkText') : '')
+    if (!text) return
     sendingReply.current = true
+    const sentFor = run.runId
     try {
       // Nur bei gestartetem Folgelauf leeren — sonst wäre die Antwort nach einer Ablehnung weg.
-      if (await onContinue(replyText.trim())) setReplyText('')
+      // Und nur, wenn noch derselbe Lauf angezeigt wird: nach einem Tabwechsel gehören Feld und
+      // Auswahl einem anderen Lauf (agy F25).
+      if (await onContinue(text) && shownRunId.current === sentFor) { setReplyText(''); setPicks({}) }
     } finally { sendingReply.current = false }
   }
+  const replyEmpty = !replyText.trim() && pickedCount === 0
 
   // Mitlernen (Stufe 3): Merksatz-Eingabe in der Review-Phase.
   const memoryEnabled = useUIStore(st => st.noteAgentMemoryEnabled)
@@ -410,7 +440,7 @@ export function AgentRunPanel({ run, onCancel, onAccept, onDiscard, onPreview, o
       {run.phase === 'review' && (
         <>
           {finalText && (run.outcome === 'ok'
-            ? <AgentAnswerText text={finalText} plan={run.planFirst === true} />
+            ? <AgentAnswerText text={finalText} plan={awaitsPlanAnswer} choose={awaitsPlanAnswer && canContinue ? { picks, onPick: pickOption } : undefined} />
             : <div className="ai-bar-agent-text">{finalText}</div>)}
           {missedNotes.length > 0 && (
             <div className="ai-bar-agent-note-missed">
@@ -432,7 +462,7 @@ export function AgentRunPanel({ run, onCancel, onAccept, onDiscard, onPreview, o
                 ref={replyRef}
                 className="ai-bar-context-search ai-bar-agent-reply-input"
                 rows={replyLarge ? 8 : 2}
-                placeholder={t(awaitsPlanAnswer ? 'aiBar.agent.replyPlaceholderPlan' : 'aiBar.agent.replyPlaceholder')}
+                placeholder={t(planQuestions.some(q => q.options.length > 0) ? 'aiBar.agent.replyPlaceholderPicks' : awaitsPlanAnswer ? 'aiBar.agent.replyPlaceholderPlan' : 'aiBar.agent.replyPlaceholder')}
                 value={replyText}
                 onChange={e => setReplyText(e.target.value)}
                 onKeyDown={e => {
@@ -441,9 +471,11 @@ export function AgentRunPanel({ run, onCancel, onAccept, onDiscard, onPreview, o
                 }}
               />
               <div className="ai-bar-agent-reply-foot">
-                <span className="ai-bar-agent-reply-hint">{openCards ? t('aiBar.agent.replyKeepsCards') : t('aiBar.agent.replyKeys')}</span>
-                <button type="button" className="ai-bar-send" onClick={() => void submitReply()} disabled={!replyText.trim()}>
-                  {t(awaitsPlanAnswer ? 'aiBar.agent.replyBuild' : 'aiBar.agent.reply')}
+                <span className="ai-bar-agent-reply-hint">
+                  {pickedCount > 0 ? `${t('aiBar.agent.replyPicked')}: ${pickedCount} · ` : ''}{openCards ? t('aiBar.agent.replyKeepsCards') : t('aiBar.agent.replyKeys')}
+                </span>
+                <button type="button" className="ai-bar-send" onClick={() => void submitReply(true)} disabled={replyEmpty && !awaitsPlanAnswer}>
+                  {t(awaitsPlanAnswer ? (replyEmpty ? 'aiBar.agent.replyPlanOk' : 'aiBar.agent.replyBuild') : 'aiBar.agent.reply')}
                 </button>
               </div>
             </div>

@@ -69,6 +69,8 @@ export interface AgentRunUiState {
   text: string
   errorText: string
   hitMaxIterations: boolean
+  /** Halt an der Kostengrenze: `text` ist dann die Meldung der App, kein Entwurf. */
+  stoppedAtCostLimit: boolean
   /** Abgleich mit dem Regelwerk-Ordner — nur wenn der Vault einen hat. */
   rules?: import('../../shared/agentRules').AgentRulesRunStatus
   /** Startzeitpunkt (Renderer-Uhr) — für die laufende Zeitanzeige im Panel. */
@@ -183,6 +185,7 @@ export const EMPTY_AGENT_RUN: AgentRunUiState = {
   text: '',
   errorText: '',
   hitMaxIterations: false,
+  stoppedAtCostLimit: false,
   startedAt: null,
   model: '',
   cloudLabel: null
@@ -735,6 +738,7 @@ export function initNoteAgentEvents(): void {
       text: p.text || '',
       errorText: p.error || '',
       hitMaxIterations: !!p.hitMaxIterations,
+      stoppedAtCostLimit: !!p.stoppedAtCostLimit,
       rules: p.rules
     })) ?? {})
   })

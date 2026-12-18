@@ -7,7 +7,9 @@ import {
   collectFolderTable,
   countFolderTables,
   listFolderManifest,
+  pageLines,
   readAttachmentRaw,
+  registerContextAttachment,
   readFolderFile,
   registerContextFolder
 } from './contextFiles'
@@ -291,5 +293,92 @@ describe('Frist für pdfjs-Schritte (Codex F55)', () => {
     ac.abort()
     await expect(p).rejects.toThrow('Abgebrochen')
     await expect(withPdfDeadline(Promise.resolve(7), Date.now() + 1000)).resolves.toBe(7)
+  })
+})
+
+describe('JSON als Anhang (agy F26, F30)', () => {
+  it('weist Dateien in versteckten Vault-Bereichen ab, auch über eine Verknüpfung', async () => {
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'mindgraph-hidden-json-')))
+    try {
+      await fs.mkdir(path.join(root, '.mindgraph'))
+      await fs.writeFile(path.join(root, '.mindgraph', 'emails.json'), '{"geheim":1}')
+      await fs.writeFile(path.join(root, 'map.json'), '{"a":1}')
+      await fs.symlink(path.join(root, '.mindgraph', 'emails.json'), path.join(root, 'harmlos.json'))
+      const hidden = await registerContextAttachment(9101, path.join(root, '.mindgraph', 'emails.json'), true, root)
+      expect(hidden.ok).toBe(false)
+      const linked = await registerContextAttachment(9101, path.join(root, 'harmlos.json'), true, root)
+      expect(linked.ok).toBe(false)
+      const plain = await registerContextAttachment(9101, path.join(root, 'map.json'), true, root)
+      expect(plain.ok).toBe(true)
+    } finally {
+      clearContextAttachments(9101)
+      await fs.rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('blättert einen langen JSON-Einzelanhang zeilenweise bis zum Ende', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'mindgraph-json-paging-'))
+    try {
+      const file = path.join(root, 'gross.json')
+      await fs.writeFile(file, JSON.stringify({ liste: Array.from({ length: 900 }, (_, i) => `Eintrag ${i} mit etwas Text dahinter`) }))
+      const reg = await registerContextAttachment(9102, file, false)
+      if (!reg.ok) throw new Error(reg.error)
+      const first = await readAttachmentRaw(9102, reg.attachment.id)
+      expect(first.truncated).toBe(true)
+      const next = Number(/weiter mit offset=(\d+)\]$/.exec(first.content)?.[1])
+      expect(next).toBeGreaterThan(1)
+      let seen = first.content
+      let offset = next
+      for (let i = 0; i < 10 && offset; i++) {
+        const page = await readAttachmentRaw(9102, reg.attachment.id, '', undefined, offset)
+        seen += page.content
+        offset = Number(/weiter mit offset=(\d+)\]$/.exec(page.content)?.[1] ?? 0)
+      }
+      expect(seen).toContain('"Eintrag 0 mit')
+      expect(seen).toContain('"Eintrag 899 mit')
+    } finally {
+      clearContextAttachments(9102)
+      await fs.rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('pageLines kappt eine überlange Zeile, statt stehenzubleiben', () => {
+    const page = pageLines(`${'x'.repeat(50)}\nkurz`, 1, 20)
+    expect(page.content).toContain('[Zeile gekürzt]')
+    expect(page.content).toContain('weiter mit offset=2')
+  })
+
+  it('F32: eine nach dem Anhängen untergeschobene Verknüpfung auf .mindgraph wird nicht gelesen', async () => {
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'mindgraph-hidden-swap-')))
+    try {
+      await fs.mkdir(path.join(root, '.mindgraph'))
+      await fs.writeFile(path.join(root, '.mindgraph', 'emails.json'), '{"geheim":1}')
+      const file = path.join(root, 'map.json')
+      await fs.writeFile(file, '{"a":1}')
+      const reg = await registerContextAttachment(9103, file, true, root)
+      if (!reg.ok) throw new Error(reg.error)
+      await fs.rm(file)
+      await fs.symlink(path.join(root, '.mindgraph', 'emails.json'), file)
+      await expect(readAttachmentRaw(9103, reg.attachment.id)).rejects.toThrow(/versteckten Vault-Bereich|abgelehnt/)
+    } finally {
+      clearContextAttachments(9103)
+      await fs.rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('F34: offset bei Nicht-JSON wird abgelehnt, hinter dem Ende steht „Dateiende“, Folgeseiten tragen die Kopfzeile', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'mindgraph-offset-'))
+    try {
+      const file = path.join(root, 'text.md')
+      await fs.writeFile(file, 'Hallo')
+      const reg = await registerContextAttachment(9104, file, false)
+      if (!reg.ok) throw new Error(reg.error)
+      await expect(readAttachmentRaw(9104, reg.attachment.id, '', undefined, 5)).rejects.toThrow(/nur für JSON/)
+    } finally {
+      clearContextAttachments(9104)
+      await fs.rm(root, { recursive: true, force: true })
+    }
+    expect(pageLines('a\nb\nc', 99, 100).content).toBe('[Dateiende: die Datei hat 3 Zeilen, ab Zeile 99 steht nichts mehr]')
+    expect(pageLines('[JSON-Datei]\nb\nc', 2, 100).content).toBe('[JSON-Datei]\n[ab Zeile 2 von 3]\nb\nc')
   })
 })

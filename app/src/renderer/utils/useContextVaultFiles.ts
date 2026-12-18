@@ -6,7 +6,7 @@ import { useMemo } from 'react'
 import { useNotesStore } from '../stores/notesStore'
 import type { FileEntry } from '../../shared/types'
 
-const SUPPORTED = /\.(xlsx|xls|docx|pptx|pdf|md|markdown|txt|csv|html|htm)$/i
+const SUPPORTED = /\.(xlsx|xls|docx|pptx|pdf|md|markdown|txt|csv|html|htm|json)$/i
 // Bilder (JPEG, PNG) liest nur der Agent-Auftrag, per lokaler Texterkennung (main/ocr/agentOcr.ts).
 // Notiz-Chat und Umschreib-Vorschlag haben keine Erkennung — dort ein Bild anzubieten, hieße
 // eine Anfrage, die mit Fehler endet.

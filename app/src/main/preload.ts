@@ -369,6 +369,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     error?: string
     text?: string
     hitMaxIterations?: boolean
+    stoppedAtCostLimit?: boolean
     rules?: import('../shared/agentRules').AgentRulesRunStatus
     results: Array<{ resultId: string; suggestedName: string; kind: string; summary: string; sources: string[] }>
     web?: {

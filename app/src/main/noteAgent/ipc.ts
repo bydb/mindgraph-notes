@@ -170,7 +170,7 @@ export function registerNoteAgentIpc(deps: NoteAgentIpcDeps): void {
   // der Freigabe-Akt (gleiche Logik wie open-vault) — der Renderer kann sich keine
   // Freigaben selbst erteilen.
   const NOTE_AGENT_FILE_FILTERS = [
-    { name: 'Dokumente und Bilder', extensions: ['xlsx', 'xls', 'docx', 'pptx', 'pdf', 'md', 'markdown', 'txt', 'csv', 'html', 'htm', 'png', 'jpg', 'jpeg'] }
+    { name: 'Dokumente und Bilder', extensions: ['xlsx', 'xls', 'docx', 'pptx', 'pdf', 'md', 'markdown', 'txt', 'csv', 'html', 'htm', 'json', 'png', 'jpg', 'jpeg'] }
   ]
   const noteAgentCleanupHooked = new Set<number>()
 
@@ -955,6 +955,8 @@ export function registerNoteAgentIpc(deps: NoteAgentIpcDeps): void {
               ok: true,
               text: res.text,
               hitMaxIterations: res.hitMaxIterations,
+              // Die Oberfläche bietet nach einem Halt an der Kostengrenze kein „Passt so – bauen lassen“ an (agy F24).
+              ...(res.stoppedAtCostLimit ? { stoppedAtCostLimit: true } : {}),
               results: publicResults(run),
               web: webRunProvenance(run),
               mcp: mcpProvenance(run.mcp),
