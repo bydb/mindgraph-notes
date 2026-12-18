@@ -9,6 +9,7 @@
 //
 // „Bereich" (scopeId) ist die Notiz-ID (Editor) oder die Tab-ID (Agent-Tab).
 
+import { INTERJECTION_STEP } from '../../shared/agentInterjection'
 import type { AgentRoute } from '../../shared/agentRoute'
 import type { ContextSnapshot } from '../../shared/contextBudget'
 import { dropComposeMeasurement } from '../utils/activeTimeTracker'
@@ -41,6 +42,8 @@ export interface AgentUiResult {
    *  (der Name kann sich beim Übernehmen ändern, Codex F14). */
   finalRelPath?: string
   error?: string
+  /** Karte aus einem früheren Durchgang, die beim Antworten offen war — sie gehört zu DIESEM Lauf im Main. */
+  fromRunId?: string
 }
 
 export interface AgentUiWeb {
@@ -98,6 +101,12 @@ export interface AgentRunUiState {
   vaultKey?: string
   /** Folgelauf: die Antwort des Nutzers, mit der dieser Lauf fortgesetzt wurde. */
   followUp?: string
+  /** Dazwischenreden: in diesem Lauf mitgegebene Hinweise; `delivered`, sobald der Main den Protokollschritt meldet. */
+  interjections?: Array<{ id?: string; text: string; delivered: boolean }>
+  /** Offene Karten früherer Durchgänge: Antworten sperrt nicht mehr, die alte Fassung bleibt übernehmbar. */
+  earlier?: AgentUiResult[]
+  /** Durchgang „Erst abstimmen“: endet mit Entwurf und Fragen statt mit einer Datei. */
+  planFirst?: boolean
 }
 
 /**
@@ -208,6 +217,8 @@ export interface AgentStartParams {
   comparisonCaseId?: string
   /** Folgelauf: `instruction` ist die Antwort auf die letzte Nachricht dieses Laufs. */
   continueFromRunId?: string
+  /** „Erst abstimmen“: erst Entwurf und Fragen, gebaut wird nach der Antwort. */
+  planFirst?: boolean
   /** Externe Server (MCP). Fehlt die Angabe, gilt die Auswahl des Bereichs (prefs.mcpServers). */
   mcpServers?: string[]
 }
@@ -237,6 +248,8 @@ interface NoteAgentStoreState {
   startRun: (scopeId: string, params: AgentStartParams) => Promise<boolean>
   /** Antwort auf die letzte Nachricht des Laufs — startet einen Folgelauf mit dessen Verlauf. */
   continueRun: (scopeId: string, answer: string) => Promise<boolean>
+  /** Hinweis an den laufenden Lauf. Liefert den Ablehnungsgrund, wenn er nicht angenommen wurde. */
+  interjectRun: (scopeId: string, text: string) => Promise<{ ok: true } | { ok: false; code: string }>
   cancelRun: (scopeId: string) => void
   /** `openAfter`: nach dem Übernehmen die Datei öffnen — `true` im Standardprogramm (DOCX,
    *  XLSX … Formate, die die App selbst nicht anzeigt), ein Plugin-Ziel im Plugin-Tab der App
@@ -327,6 +340,28 @@ function takeReviewMs(runId: string): number | undefined {
   return measurement.end()
 }
 
+/** Prüfzeit eines Laufs anhalten: Seine Karten sind während eines Folgelaufs nicht zu sehen (agy F09). */
+const pausedReviews = new Set<string>()
+function pauseReviewTimer(runId: string): void {
+  const measurement = reviewTimers.get(runId)
+  if (!measurement || pausedReviews.has(runId)) return
+  pausedReviews.add(runId)
+  keepMeasured(reviewTimers, runId, measurement.end())
+}
+
+/** …und weiterzählen, sobald die Karten wieder dastehen. */
+function resumeReviewTimer(runId: string): void {
+  const frozen = reviewTimers.get(runId)
+  if (!frozen || !pausedReviews.delete(runId)) return
+  const base = frozen.end()
+  const live = createActiveMeasurement()
+  live.begin()
+  reviewTimers.set(runId, { begin: () => {}, end: () => base + live.end(), peek: () => base + live.peek(), cancel: () => live.cancel() })
+}
+
+/** Vom Main weggeräumte Läufe: ihre Karten dürfen in keinem Folgelauf wieder auftauchen (agy F08). */
+const evictedRunIds = new Set<string>()
+
 /** Feste Zahl als Messung ablegen — zum Zurücklegen nach einem gescheiterten Aufruf. */
 function keepMeasured(store: Map<string, ActiveMeasurement>, runId: string, ms: number): void {
   store.set(runId, { begin: () => {}, end: () => ms, peek: () => ms, cancel: () => {} })
@@ -353,6 +388,19 @@ function settleTimings(
     return
   }
   if (weitereKartenOffen) startReviewTimer(runId)
+}
+
+/** Zu welchem Lauf im Main gehört die Karte — dem angezeigten oder einem früheren Durchgang? */
+function ownerOf(run: AgentRunUiState, resultId: string): { runId: string; siblings: AgentUiResult[] } | null {
+  if (run.runId && run.results.some(r => r.resultId === resultId)) return { runId: run.runId, siblings: run.results }
+  const old = run.earlier?.find(r => r.resultId === resultId)
+  if (!old?.fromRunId) return null
+  return { runId: old.fromRunId, siblings: run.earlier!.filter(r => r.fromRunId === old.fromRunId) }
+}
+
+function patchResult(run: AgentRunUiState, resultId: string, patch: Partial<AgentUiResult>): AgentRunUiState {
+  const apply = (list: AgentUiResult[]): AgentUiResult[] => list.map(r => (r.resultId === resultId ? { ...r, ...patch } : r))
+  return { ...run, results: apply(run.results), ...(run.earlier ? { earlier: apply(run.earlier) } : {}) }
 }
 
 /** Sind neben `entschieden` noch Ergebnisse offen? */
@@ -456,6 +504,7 @@ export const useNoteAgentStore = create<NoteAgentStoreState>((set, get) => ({
       instructionMs: params.instructionMs,
       comparisonCaseId: params.comparisonCaseId,
       continueFromRunId: params.continueFromRunId,
+      ...(params.planFirst && !params.continueFromRunId && !params.webResearch ? { planFirst: true } : {}),
       ...(mcpServers.length ? { mcpServers } : {})
     })
     if (!res.success || !res.runId) {
@@ -471,10 +520,16 @@ export const useNoteAgentStore = create<NoteAgentStoreState>((set, get) => ({
       lastStart: { ...params, continueFromRunId: undefined, instructionMs: undefined, mcpServers }
     })))
     const runId = res.runId
+    const planOnly = params.planFirst === true && !params.continueFromRunId && !params.webResearch
     startWaitTimer(runId)
     set(s => ({
       runScope: { ...s.runScope, [runId]: scopeId },
-      ...withScope(s, scopeId, sc => ({
+      ...withScope(s, scopeId, sc => {
+        const carried = params.continueFromRunId && sc.run.runId === params.continueFromRunId
+          ? [...(sc.run.earlier ?? []), ...sc.run.results.map(r => ({ ...r, fromRunId: params.continueFromRunId }))]
+              .filter(r => r.state === 'pending' && !!r.fromRunId && !evictedRunIds.has(r.fromRunId))
+          : []
+        return ({
         ...sc,
         run: {
           ...EMPTY_AGENT_RUN,
@@ -483,14 +538,20 @@ export const useNoteAgentStore = create<NoteAgentStoreState>((set, get) => ({
           startedAt: Date.now(),
           model: params.cloud ? params.cloud.model : params.model,
           cloudLabel: params.cloudLabel,
-          shellAccess: params.shellAccess === true,
-          computerAccess: params.computerAccess === true,
+          // Beim Abstimmen fragt der Main weder Shell noch Rechner-Steuerung an (agy F02).
+          shellAccess: params.shellAccess === true && !planOnly,
+          computerAccess: params.computerAccess === true && !planOnly,
           webResearch: params.webResearch === true,
           ...(mcpServers.length ? { mcpServers } : {}),
           route: res.route,
-          followUp: params.continueFromRunId ? params.instruction : undefined
+          followUp: params.continueFromRunId ? params.instruction : undefined,
+          planFirst: planOnly,
+          // Offene Karten des Vorgängers wandern mit — aus dem Zustand von JETZT, nicht aus einer Kopie
+          // von vor dem Start: was der Nutzer inzwischen entschieden oder der Main weggeräumt hat,
+          // käme sonst wieder zum Vorschein (agy F08).
+          ...(carried.length > 0 ? { earlier: carried } : {})
         }
-      }))
+      })})
     }))
     return true
   },
@@ -498,7 +559,35 @@ export const useNoteAgentStore = create<NoteAgentStoreState>((set, get) => ({
   continueRun: async (scopeId, answer) => {
     const sc = get().getScope(scopeId)
     if (!sc.lastStart || !sc.run.runId || sc.run.phase !== 'review' || !answer.trim()) return false
-    return get().startRun(scopeId, { ...sc.lastStart, instruction: answer.trim(), continueFromRunId: sc.run.runId })
+    // Offene Karten mitnehmen statt das Antworten zu sperren: Wer „mach Folie 3 anders“ sagt, soll
+    // die bisherige Fassung nicht erst verwerfen müssen. Der Main hält beendete Läufe mit offenen
+    // Karten weiter adressierbar (runRegistry, R02); jede Karte merkt sich ihren Lauf.
+    const prevRunId = sc.run.runId
+    // Die Karten sind während des Folgelaufs nicht zu sehen — ihre Prüfzeit ruht so lange (agy F09).
+    const carriedRunIds = [...new Set([prevRunId, ...(sc.run.earlier ?? []).map(r => r.fromRunId)].filter((id): id is string => !!id))]
+    for (const id of carriedRunIds) pauseReviewTimer(id)
+    const started = await get().startRun(scopeId, { ...sc.lastStart, planFirst: false, instruction: answer.trim(), continueFromRunId: prevRunId })
+    if (!started) for (const id of carriedRunIds) resumeReviewTimer(id)
+    return started
+  },
+
+  interjectRun: async (scopeId, text) => {
+    const run = get().getScope(scopeId).run
+    const clean = text.trim()
+    if (!run.runId || run.phase !== 'running') return { ok: false, code: 'not-running' }
+    if (!clean) return { ok: false, code: 'empty' }
+    const runId = run.runId
+    // Erst eintragen, dann senden: Der Main kann den Hinweis zustellen, bevor die Antwort auf diesen
+    // Aufruf hier ankommt — der Schritt „angekommen“ fände sonst nichts zum Abhaken, und der längst
+    // zugestellte Hinweis stünde danach für immer als wartend da (agy F06).
+    const id = `note-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+    set(s => patchRun(s, runId, r => ({ ...r, interjections: [...(r.interjections ?? []), { id, text: clean, delivered: false }] })) ?? {})
+    const res = await window.electronAPI.noteAgentInterject(runId, clean).catch(() => ({ success: false, code: 'error' }))
+    if (!res.success) {
+      set(s => patchRun(s, runId, r => ({ ...r, interjections: (r.interjections ?? []).filter(i => i.id !== id) })) ?? {})
+      return { ok: false, code: res.code || 'error' }
+    }
+    return { ok: true }
   },
 
   cancelRun: (scopeId) => {
@@ -508,16 +597,14 @@ export const useNoteAgentStore = create<NoteAgentStoreState>((set, get) => ({
 
   acceptResult: async (scopeId, resultId, openAfter) => {
     const run = get().getScope(scopeId).run
-    if (!run.runId) return
-    const timings = { reviewMs: takeReviewMs(run.runId), waitingMs: takeWaitMs(run.runId) }
-    const weitereOffen = hatOffeneKarten(run.results, resultId)
-    const res = await window.electronAPI.noteAgentAcceptResult(run.runId, resultId, timings)
-    settleTimings(run.runId, timings, !!res.success, weitereOffen)
+    const own = ownerOf(run, resultId)
+    if (!own) return
+    const timings = { reviewMs: takeReviewMs(own.runId), waitingMs: takeWaitMs(own.runId) }
+    const weitereOffen = hatOffeneKarten(own.siblings, resultId)
+    const res = await window.electronAPI.noteAgentAcceptResult(own.runId, resultId, timings)
+    settleTimings(own.runId, timings, !!res.success, weitereOffen)
     const markResult = (patch: Partial<AgentUiResult>): void => {
-      set(s => withScope(s, scopeId, sc => ({
-        ...sc,
-        run: { ...sc.run, results: sc.run.results.map(r => r.resultId === resultId ? { ...r, ...patch } : r) }
-      })))
+      set(s => withScope(s, scopeId, sc => ({ ...sc, run: patchResult(sc.run, resultId, patch) })))
     }
     if (!res.success) {
       markResult({ error: res.error })
@@ -564,26 +651,23 @@ export const useNoteAgentStore = create<NoteAgentStoreState>((set, get) => ({
 
   discardResult: async (scopeId, resultId) => {
     const run = get().getScope(scopeId).run
-    if (!run.runId) return
-    const timings = { reviewMs: takeReviewMs(run.runId), waitingMs: takeWaitMs(run.runId) }
-    const weitereOffen = hatOffeneKarten(run.results, resultId)
-    const res = await window.electronAPI.noteAgentDiscardResult(run.runId, resultId, timings)
-    settleTimings(run.runId, timings, !!res.success, weitereOffen)
+    const own = ownerOf(run, resultId)
+    if (!own) return
+    const timings = { reviewMs: takeReviewMs(own.runId), waitingMs: takeWaitMs(own.runId) }
+    const weitereOffen = hatOffeneKarten(own.siblings, resultId)
+    const res = await window.electronAPI.noteAgentDiscardResult(own.runId, resultId, timings)
+    settleTimings(own.runId, timings, !!res.success, weitereOffen)
     set(s => withScope(s, scopeId, sc => ({
       ...sc,
-      run: {
-        ...sc.run,
-        results: sc.run.results.map(r => r.resultId === resultId
-          ? (res.success ? { ...r, state: 'discarded' as const, error: undefined } : { ...r, error: res.error })
-          : r)
-      }
+      run: patchResult(sc.run, resultId, res.success ? { state: 'discarded', error: undefined } : { error: res.error })
     })))
   },
 
   previewResult: async (scopeId, resultId) => {
     const run = get().getScope(scopeId).run
-    if (!run.runId) return { success: false, error: 'Kein aktiver Lauf' }
-    return window.electronAPI.noteAgentPreviewResult(run.runId, resultId)
+    const own = ownerOf(run, resultId)
+    if (!own) return { success: false, error: 'Kein aktiver Lauf' }
+    return window.electronAPI.noteAgentPreviewResult(own.runId, resultId)
   },
 
   dismissRun: (scopeId) =>
@@ -615,10 +699,15 @@ export function initNoteAgentEvents(): void {
   const store = useNoteAgentStore
 
   window.electronAPI.onNoteAgentProgress(p => {
-    store.setState(s => patchRun(s, p.runId, run => ({
-      ...run,
-      steps: [...run.steps, { seq: p.seq, skill: p.skill, summary: p.summary }]
-    })) ?? {})
+    store.setState(s => patchRun(s, p.runId, run => {
+      // Je zugestelltem Hinweis meldet der Main einen Schritt, in der Reihenfolge des Eingangs.
+      const at = p.skill === INTERJECTION_STEP ? (run.interjections ?? []).findIndex(i => !i.delivered) : -1
+      return {
+        ...run,
+        steps: [...run.steps, { seq: p.seq, skill: p.skill, summary: p.summary }],
+        ...(at >= 0 ? { interjections: run.interjections!.map((i, n) => (n === at ? { ...i, delivered: true } : i)) } : {})
+      }
+    }) ?? {})
   })
 
   window.electronAPI.onNoteAgentContext(p => {
@@ -630,6 +719,10 @@ export function initNoteAgentEvents(): void {
     // Ohne Ergebnisse gibt es nichts zu prüfen — dann läuft auch keine Messung.
     stopWaiting(p.runId)
     if (p.results && p.results.length > 0) startReviewTimer(p.runId)
+    const doneScope = store.getState().runScope[p.runId]
+    const doneRun = doneScope ? store.getState().scopes[doneScope]?.run : undefined
+    // Nur für den Lauf, der in diesem Bereich gerade gilt — ein verspätetes Ereignis eines alten Laufs setzt keine fremden Uhren fort (agy F20).
+    if (doneRun?.runId === p.runId) for (const id of new Set((doneRun.earlier ?? []).map(r => r.fromRunId))) if (id) resumeReviewTimer(id)
     store.setState(s => patchRun(s, p.runId, run => ({
       ...run,
       phase: 'review',
@@ -653,6 +746,10 @@ export function initNoteAgentEvents(): void {
   // C02: Main hat einen alten Lauf aus der Retention evakuiert — dessen Karten sind
   // nicht mehr übernehmbar; als abgelaufen markieren statt „Unbekannter Lauf".
   window.electronAPI.onNoteAgentRunEvicted(p => {
+    evictedRunIds.add(p.runId)
+    reviewTimers.get(p.runId)?.cancel()
+    reviewTimers.delete(p.runId)
+    pausedReviews.delete(p.runId)
     store.setState(s => {
       const patched = patchRun(s, p.runId, run => ({
         ...run,
@@ -660,7 +757,15 @@ export function initNoteAgentEvents(): void {
         results: [],
         outcome: 'evicted' as const
       }))
-      if (!patched) return {}
+      if (!patched) {
+        // Der evakuierte Lauf ist ein früherer Durchgang: nur dessen mitgenommene Karten fallen weg.
+        const scopeId = s.runScope[p.runId]
+        const scope = scopeId ? s.scopes[scopeId] : undefined
+        const rest = { ...s.runScope }
+        delete rest[p.runId]
+        if (!scope?.run.earlier?.some(r => r.fromRunId === p.runId)) return scopeId ? { runScope: rest } : {}
+        return { runScope: rest, scopes: { ...s.scopes, [scopeId]: { ...scope, run: { ...scope.run, earlier: scope.run.earlier.filter(r => r.fromRunId !== p.runId) } } } }
+      }
       const runScope = { ...s.runScope }
       delete runScope[p.runId]
       return { ...patched, runScope }

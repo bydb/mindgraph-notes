@@ -255,6 +255,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     comparisonCaseId?: string
     /** Folgelauf: `instruction` ist die Antwort auf die letzte Nachricht dieses Laufs. */
     continueFromRunId?: string
+    planFirst?: boolean
     /** Externe Werkzeuge (MCP): nur Server-Kennungen. */
     mcpServers?: string[]
   }) => ipcRenderer.invoke('note-agent-run', params),
@@ -265,6 +266,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   noteAgentMemoryReliefQuit: (params: { paths: string[]; en?: boolean }) => ipcRenderer.invoke('note-agent-memory-relief-quit', params),
   noteAgentMemoryReliefReopen: (params: { en?: boolean }) => ipcRenderer.invoke('note-agent-memory-relief-reopen', params),
   noteAgentCancel: (runId: string) => ipcRenderer.invoke('note-agent-cancel', runId),
+  noteAgentInterject: (runId: string, text: string) => ipcRenderer.invoke('note-agent-interject', runId, text),
   // Rechner-Steuerung: Programm über den Systemdialog freigeben (liefert Bundle-Kennung).
   computerControlPickApp: () => ipcRenderer.invoke('computer-control-pick-app'),
   // Externe Werkzeuge (MCP) — Einstellungen. Der Main speichert nur nach eigenem Dialog.

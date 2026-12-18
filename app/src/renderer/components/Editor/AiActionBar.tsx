@@ -459,6 +459,7 @@ export function AiActionBar({ scopeId, open, onOpenChange, phase, proposal, onGe
         onDismiss={onAgentDismiss}
         onRemember={onRemember}
         onContinue={scopeId ? answer => useNoteAgentStore.getState().continueRun(scopeId, answer) : undefined}
+        onInterject={scopeId ? text => useNoteAgentStore.getState().interjectRun(scopeId, text) : undefined}
       />
 
       <div className="ai-bar-footer">

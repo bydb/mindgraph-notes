@@ -26,6 +26,11 @@ import { runNoteAgentLoop } from './loop'
 import type { AgentRun } from './runRegistry'
 
 const mockChat = chatWithTools as unknown as ReturnType<typeof vi.fn>
+// 18.12.2026 (abends) erneut erhoben: die Schriftregel nennt nur noch CJK-Zeichen (agy F14); mit dem
+// alten Wortlaut dieser einen Zeile stimmten alle vier Prüfsummen noch — sonst kam nichts hinzu.
+// 18.12.2026 bewusst neu erhoben: der Systemprompt bekam die Regel „nur lateinische Schrift“ (keine
+// chinesischen Schriftzeichen, Nutzerwunsch). Geändert haben sich nur die vier Prüfsummen, in denen der
+// Systemprompt steckt; Werkzeuglisten und Antwort blieben gleich.
 const sha = (s: string) => createHash('sha256').update(s).digest('hex')
 let vault: string
 
@@ -60,7 +65,7 @@ describe('Lauf ohne Regelwerk-Ordner', () => {
     const system = messages.find(m => m.role === 'system')!.content
     expect(system.includes(vault)).toBe(false)
     const toolDefs = JSON.stringify(tools.map(t => ({ name: t.name, description: t.description, parameters: t.parameters })))
-    expect(sha(system)).toBe('9e298551989a156efdf987e82eabfd154b9c9e1c1fe8283f74f6ce69adc4cf36')
+    expect(sha(system)).toBe('738733595feb6af7700255fbffb6f0cc8d9b8b5183d542103deb88d32f8a67c8')
     expect(sha(toolDefs)).toBe('b063a14f3b248ad621b41f459af8f7336d03d704d4f4f63e5c3a654420eb09e1')
   })
 
@@ -99,7 +104,7 @@ describe('Lauf ohne Regelwerk-Ordner', () => {
       const res = await runNoteAgentLoop({ run: agentRun, noteContent: '', agentMemory: '', chatOptions: { backend: 'ollama' } as never, onStep: vi.fn(), onContext: vi.fn() })
       const transcript = transcriptOf(1)
       expect(transcript.includes(vault)).toBe(false)
-      expect(sha(transcript)).toBe('f3aa0b8feebb375cc8b1bca006f88e05fb380e009e1ff48b057302f70cb8e493')
+      expect(sha(transcript)).toBe('aaecf039c639fcbf6396b31786888ae14de3d1bff689f9d3fb1c40a41855f86f')
       expect(sha(defsOf(0))).toBe('387a3d33a4a6117660158c0483e530f514c383390eb8d98fd4437140592d1ca4')
       expect([...agentRun.sources].sort()).toEqual(['[[Vorgabe Verleih]]', '[[innen]]'])
       expect(sha(JSON.stringify({ text: res.text, hit: res.hitMaxIterations }))).toBe('ece604e27327a7330bd9e828d4ac153a2c36af19c098b6bb8df66dc782dc7982')
@@ -117,7 +122,7 @@ describe('Lauf ohne Regelwerk-Ordner', () => {
     await runNoteAgentLoop({ run: makeRun(), noteContent: '', agentMemory: '', chatOptions: { backend: 'ollama' } as never, onStep: vi.fn(), onContext: vi.fn() })
     expect(mockChat).toHaveBeenCalledTimes(20)
     expect(sha(defsOf(19))).toBe('09283526e0cc9f4e954436f89a5382d323f4b814ddc55d94d5985bbb91a1e8d2')
-    expect(sha(transcriptOf(19))).toBe('240c9ded7dfd20e2ccfbc70d76effce2567fe4c86745b89848c74e601bb46335')
+    expect(sha(transcriptOf(19))).toBe('17768ebdfe03eebe4902ab210581ab543b5b5c41cecb1fc99df06df9e88b4140')
   })
 
   it('Fortsetzung: der Folgeauftrag sieht denselben Verlauf wie bisher', async () => {
@@ -131,7 +136,7 @@ describe('Lauf ohne Regelwerk-Ordner', () => {
         answer: 'Für Frau Kessler'
       }
     } as never)
-    expect(sha(transcriptOf(0))).toBe('4504bf6b1313aade6228b9fdf1e3b0ac9be7c621f3730c30541ec92106ae9174')
+    expect(sha(transcriptOf(0))).toBe('83b75fc8fb5b050f901aecd5f4f5f50796905d928ab552305ce30e02f1f36b2b')
     expect(sha(defsOf(0))).toBe('b063a14f3b248ad621b41f459af8f7336d03d704d4f4f63e5c3a654420eb09e1')
   })
 })

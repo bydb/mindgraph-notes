@@ -990,6 +990,7 @@ export interface ElectronAPI {
     comparisonCaseId?: string;
     /** Folgelauf: `instruction` ist die Antwort auf die letzte Nachricht dieses Laufs. */
     continueFromRunId?: string;
+    planFirst?: boolean;
     /** Externe Werkzeuge (MCP): nur Server-Kennungen, alles andere liest der Main selbst. */
     mcpServers?: string[];
   }) => Promise<{ success: boolean; runId?: string; error?: string; code?: 'optin' | 'consent'; route?: import('./agentRoute').AgentRoute }>;
@@ -1036,6 +1037,8 @@ export interface ElectronAPI {
   noteAgentMemoryReliefQuit: (params: { paths: string[]; en?: boolean }) => Promise<{ success: boolean; closed?: string[]; failed?: string[]; cancelled?: boolean; stale?: boolean; error?: string }>;
   noteAgentMemoryReliefReopen: (params: { en?: boolean }) => Promise<{ success: boolean; reopened?: string[]; skipped?: string[]; failed?: string[]; cancelled?: boolean; error?: string }>;
   noteAgentCancel: (runId: string) => Promise<{ success: boolean }>;
+  /** Dazwischenreden: Hinweis an den laufenden Lauf, zugestellt vor dem nächsten Modellaufruf. */
+  noteAgentInterject: (runId: string, text: string) => Promise<{ success: boolean; code?: 'not-running' | 'empty' | 'too-long' | 'too-many' | 'too-late' | 'error'; error?: string }>;
   computerControlPickApp: () => Promise<{ success: boolean; app?: { id: string; label: string; path: string }; error?: string }>;
   // Externe Werkzeuge (MCP) — Einstellungen. Speichern nur nach nativem Dialog im Main.
   mcpList: () => Promise<{ success: boolean; servers?: McpServerSummary[]; blockers?: Record<string, string>; sandbox?: { ok: boolean; reason?: string }; error?: string }>;

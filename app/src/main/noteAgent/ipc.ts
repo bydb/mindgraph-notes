@@ -28,11 +28,12 @@ import { normalizeAgentCostLimit } from '../../shared/agentCostLimit'
 import { type CloudProviderSettings } from '../../shared/llmBackend'
 import { petrolCloudAllowed } from '../../shared/webChat'
 import { isTrustedSender } from '../plugins/transport'
+import { INTERJECTION_MAX_PENDING, normalizeInterjection } from '../../shared/agentInterjection'
 import { getMcpStore, mcpMicrosoftToken, mcpOAuthToken, confirmMcpPersonalDataForRun, mcpCallConfirmer } from '../mcp/ipc'
 import { prepareMcpForRun, closeMcpForRun, mcpProvenance, type McpRunState } from '../mcp/agentTools'
 import { mcpRunGate } from '../../shared/mcp'
 import { registerContextAttachment, registerContextFolder, removeContextAttachment, clearContextAttachments } from './contextFiles'
-import { startRun, peekContinuation, dropContinuation, inheritContinuation, type RunContinuation, getRunForSender, finishRun, publicResults, takeResult, peekResult, cancelRunsForSender, pruneRunIfConsumed, consumeEvictedRuns, totalFolderReads, nextSeq, type WebRunState, type AgentRun } from './runRegistry'
+import { startRun, peekContinuation, dropContinuation, inheritContinuation, type RunContinuation, getRunForSender, interjectionsClosed, finishRun, publicResults, takeResult, peekResult, cancelRunsForSender, pruneRunIfConsumed, consumeEvictedRuns, totalFolderReads, nextSeq, type WebRunState, type AgentRun } from './runRegistry'
 import { updateComparisons } from '../comparisonStore'
 import { addSession, setAccepted } from '../../shared/comparison/model'
 import type { WorkSession } from '../../shared/comparison/types'
@@ -310,6 +311,8 @@ export function registerNoteAgentIpc(deps: NoteAgentIpcDeps): void {
     // Folgelauf: `instruction` ist dann die Antwort des Nutzers auf die letzte Nachricht
     // dieses Laufs. Verlauf und Datensätze holt der Main selbst — nie aus dem Renderer.
     continueFromRunId?: string
+    /** „Erst abstimmen“: erster Durchgang ohne Schreibwerkzeuge (shared/agentPlanFirst.ts). */
+    planFirst?: boolean
     // Externe Werkzeuge (MCP) für diesen Lauf — nur Server-Kennungen. Programm, Adresse,
     // Freigaben und Geheimnisse liest der Main aus seiner eigenen Ablage (E4).
     mcpServers?: string[]
@@ -795,6 +798,9 @@ export function registerNoteAgentIpc(deps: NoteAgentIpcDeps): void {
         return { success: false, error: 'Es läuft bereits ein Agent-Lauf in diesem Fenster — erst abbrechen oder abwarten.' }
       }
       if (loadedRules.rules) run.rules = loadedRules.rules
+      // Nur im ersten Durchgang und nie im Recherche-Lauf (der lässt sich nicht fortsetzen).
+      // Bilder entstehen dort ebenfalls nicht — der Bildabschnitt im Prompt entfällt mit (agy F02).
+      if (params.planFirst === true && !continuation && !web) { run.planFirst = true; run.imageGen = false }
       if (loadedRules.notice) run.rulesNotice = loadedRules.notice
       // Abbrechen schließt die Verbindungen sofort (ein laufender Aufruf endet damit).
       if (mcp) run.abort.signal.addEventListener('abort', () => { void closeMcpForRun(mcp) }, { once: true })
@@ -824,7 +830,9 @@ export function registerNoteAgentIpc(deps: NoteAgentIpcDeps): void {
           // Texterkennung für Bilder (Rev. 7 Punkt 24): Schalter und Modell aus der Main-Kopie
           // der Einstellungen, ein Seitenbudget und ein Zwischenspeicher für den ganzen Lauf.
           run.ocr = createAgentOcrState({ visionOcr: (await loadUISettings().catch(() => ({} as Record<string, unknown>))).visionOcr })
-          if (params.shellAccess === true) {
+          // Beim Abstimmen gibt es weder Shell noch Rechner-Steuerung: keine Freigabe abfragen, die der
+          // Durchgang nicht nutzen kann — gefragt wird im Folgelauf, der baut (agy F02).
+          if (params.shellAccess === true && !run.planFirst) {
             // Schutzgrenzen aus der Main-Kopie der Einstellungen — nie aus den Renderer-Params.
             const guardrails = normalizeShellGuardrails((await loadUISettings().catch(() => ({} as Record<string, unknown>))).agentShell)
             const readPaths = guardrails.readScope === 'vault'
@@ -858,7 +866,7 @@ export function registerNoteAgentIpc(deps: NoteAgentIpcDeps): void {
               runId: run.runId, seq: nextSeq(run), skill: 'shell_access', summary: `Shell-Zugriff für diesen Lauf erlaubt — Sandbox aktiv, Selbsttest bestanden. ${describeShellGuardrails(guardrails)}. Umgebung: ${environment}`
             })
           }
-          if (params.computerAccess === true) {
+          if (params.computerAccess === true && !run.planFirst) {
             // Freigegebene Vorgänge aus der Main-Kopie der Einstellungen — nie aus den
             // Renderer-Params. Das Modell kann die Liste damit weder sehen noch erweitern.
             const settings = normalizeComputerControl((await loadUISettings().catch(() => ({} as Record<string, unknown>))).agentComputer)
@@ -1061,6 +1069,23 @@ export function registerNoteAgentIpc(deps: NoteAgentIpcDeps): void {
   ipcMain.handle('note-agent-cancel', async (event, runId: string) => {
     const run = getRunForSender(event.sender.id, runId)
     if (run && run.status === 'running') run.abort.abort()
+    return { success: true }
+  })
+
+  // Dazwischenreden: Hinweis des Nutzers an den laufenden Lauf. Er wartet am Lauf, der Loop
+  // stellt ihn vor dem nächsten Modellaufruf zu (shared/agentInterjection.ts).
+  ipcMain.handle('note-agent-interject', async (event, runId: string, text: string) => {
+    if (!isTrustedSender(event)) return { success: false, code: 'error', error: 'Nicht autorisierter Aufrufer' }
+    const run = getRunForSender(event.sender.id, runId)
+    if (!run || run.status !== 'running') return { success: false, code: 'not-running' }
+    const clean = normalizeInterjection(text)
+    if (!clean.ok) return { success: false, code: clean.reason }
+    // Steht ein Ergebnis, das sich nicht mehr ersetzen lässt, käme der Hinweis nie an — das sagt
+    // der Handler, statt ihn anzunehmen (agy F07). Dieselbe Frage stellt der Loop vor dem Zustellen.
+    if (interjectionsClosed(run)) return { success: false, code: 'too-late' }
+    const waiting = (run.interjections ??= [])
+    if (waiting.length >= INTERJECTION_MAX_PENDING) return { success: false, code: 'too-many' }
+    waiting.push(clean.text)
     return { success: true }
   })
 

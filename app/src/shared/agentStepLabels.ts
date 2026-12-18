@@ -7,6 +7,8 @@
 
 const LABELS: Record<string, { de: string; en: string }> = {
   kontext: { de: 'Platz zum Lesen', en: 'Reading space' },
+  abstimmung: { de: 'Abstimmung', en: 'Check-in' },
+  nutzer: { de: 'Dein Hinweis ist angekommen', en: 'Your note arrived' },
   kosten: { de: 'Kosten', en: 'Cost' },
   modell: { de: 'Modell', en: 'Model' },
   ausgabe: { de: 'Ausgabe', en: 'Output' },
