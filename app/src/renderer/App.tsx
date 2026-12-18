@@ -36,6 +36,8 @@ import { Onboarding } from './components/Onboarding/Onboarding'
 import { CloudSetupModal } from './components/Onboarding/CloudSetupModal'
 import { HelpGuide } from './components/Onboarding/HelpGuide'
 import { UpdateNotification } from './components/UpdateNotification/UpdateNotification'
+import { UpdateDialog } from './components/UpdateDialog/UpdateDialog'
+import { useUpdateStore } from './stores/updateStore'
 import { VoiceStatusToast } from './components/Voice/VoiceStatusToast'
 import { PresentationMode } from './components/Shared/PresentationMode'
 import { QuizModal } from './components/Quiz/QuizModal'
@@ -699,6 +701,9 @@ const App: React.FC = () => {
     return () => { clearTimeout(initial); clearInterval(iv) }
   }, [workflowCanvasEnabled, vaultPath])
 
+  // Updater: Zustand aus dem Main spiegeln (ein Abonnement für Dialog und Hinweisleiste).
+  useEffect(() => useUpdateStore.getState().init(), [])
+
   // Update-Checker & What's New beim App-Start
   useEffect(() => {
     const checkVersionAndUpdates = async () => {
@@ -706,7 +711,7 @@ const App: React.FC = () => {
         // 1. Aktuelle Version holen
         const currentVersion = await window.electronAPI.getAppVersion()
         setAppVersion(currentVersion)
-        const { lastSeenVersion, setLastSeenVersion, setWhatsNewOpen, setUpdateAvailable } = useUIStore.getState()
+        const { lastSeenVersion, setLastSeenVersion, setWhatsNewOpen } = useUIStore.getState()
 
         console.log('[App] Current version:', currentVersion, 'Last seen:', lastSeenVersion)
 
@@ -721,24 +726,19 @@ const App: React.FC = () => {
           setLastSeenVersion(currentVersion)
         }
 
-        // 3. Update-Check nach 5s Verzögerung (im Hintergrund) — abschaltbar in den Einstellungen,
+        // 3. Update-Prüfung nach 5 s (im Hintergrund) — abschaltbar in den Einstellungen,
         // zentral per MINDGRAPH_DISABLE_UPDATE_CHECK (dann verweigert ohnehin der Main-Prozess).
         // Erst nach dem Laden der Einstellungen entscheiden und vor der Anfrage erneut prüfen —
         // sonst galt bei langsamem Laden noch der Default „an“ (Codex F04).
+        // Die Prüfung lädt nichts: sie führt nur zum Hinweis (Ausnahme Sicherheitsupdates, im Main).
+        // Ob sie in diesem Lauf schon gelaufen ist, weiß der Main — ein neu geladenes Fenster
+        // löst sie nicht noch einmal aus.
         const updateCheckAllowed = () =>
           useUIStore.getState().updateCheckOnStart !== false && !window.electronAPI.updateCheckDisabledByAdmin
         await uiSettingsReady
-        if (updateCheckAllowed()) setTimeout(async () => {
+        if (updateCheckAllowed()) setTimeout(() => {
           if (!updateCheckAllowed()) return
-          try {
-            const updateInfo = await window.electronAPI.checkForUpdates()
-            console.log('[App] Update check result:', updateInfo)
-            if (updateInfo.available) {
-              setUpdateAvailable(updateInfo)
-            }
-          } catch (error) {
-            console.error('[App] Update check failed:', error)
-          }
+          void useUpdateStore.getState().check('startup')
         }, 5000)
       } catch (error) {
         console.error('[App] Version check failed:', error)
@@ -1231,6 +1231,7 @@ const App: React.FC = () => {
     'toggle-theme': () => setTheme(theme === 'dark' ? 'light' : 'dark'),
     'open-settings': () => setSettingsOpen(true),
     'open-settings-modules': () => { setSettingsInitialTab('modules'); setSettingsOpen(true) },
+    'check-updates': () => useUpdateStore.getState().openDialog(),
     'open-help': () => setHelpGuideOpen(true)
   }
 
@@ -1949,6 +1950,7 @@ const App: React.FC = () => {
 
       {/* Update Notification Banner */}
       <UpdateNotification />
+      <UpdateDialog />
 
       {/* Voice Status / Error Toast */}
       <VoiceStatusToast />

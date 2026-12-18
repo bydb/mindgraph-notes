@@ -1,12 +1,34 @@
-// Auto-Update: Prüfung auf neue Versionen, Download und Installation.
+// Update auf Befehl: Prüfung auf neue Versionen, Download und Installation.
+//
+// Seit 18.12.2026 lädt die App nichts mehr von selbst (`autoDownload = false`). Geprüft wird
+// beim Start und über „Nach Updates suchen …“; geladen und neu gestartet nur auf Klick.
+// Einzige Ausnahme: Releases mit dem Kennzeichen „Sicherheitsupdate“ lädt der Main selbst
+// (shared/updateSecurityFlag.ts). Der Zustand liegt hier im Main (state.ts, Übergänge in
+// shared/updateFlow.ts) und geht als Ganzes ans Hauptfenster. Plan und Prüfbefunde:
+// docs/codex-collab/updater-auf-befehl.md.
 //
 // Am 01.12.2026 unverändert aus main/index.ts herausgelöst. Die Handler werden erst
 // in registerUpdateIpc() angemeldet, nicht beim Import (siehe main/email/ipc.ts).
 // Das Hauptfenster kommt über UpdateIpcDeps herein — index.ts ist der Einstiegspunkt
 // und lässt sich von hier aus nicht importieren.
-import { app, autoUpdater as nativeUpdater, BrowserWindow, ipcMain } from 'electron'
+import { app, autoUpdater as nativeUpdater, BrowserWindow, dialog, ipcMain, shell, type IpcMainInvokeEvent } from 'electron'
 import fs from 'fs'
 import path from 'path'
+import { isMainFrameSender } from '../plugins/transport-core'
+import { onWindowTrouble, windowTrouble } from '../windowRecovery'
+import { classifyUpdateError } from '../../shared/updateErrors'
+import {
+  INITIAL_UPDATE_STATE,
+  canCheck,
+  compareVersions,
+  shouldAutoDownload,
+  shouldRunStartupCheck,
+  type UpdatePhase,
+  type UpdateState
+} from '../../shared/updateFlow'
+import { nativeUpdateDialog } from '../../shared/updateNativeDialog'
+import { prepareReleaseNotes } from '../../shared/updateNotes'
+import { dispatchUpdate, forceUpdateState, getUpdateState, onUpdateStateChange } from './state'
 import { isUpdateCheckDisabledByEnv } from '../../shared/updateCheckPolicy'
 import { updateModeFor } from '../../shared/updateMode'
 import {
@@ -20,10 +42,38 @@ import {
 
 export interface UpdateIpcDeps {
   getMainWindow: () => BrowserWindow | null
+  /** Hauptfenster nach vorn holen oder neu anlegen (macOS: App läuft, Fenster zu). */
+  showMainWindow: () => void
+  getLanguage: () => 'de' | 'en'
 }
 
 let deps: UpdateIpcDeps | null = null
-const mainWindowRef = (): BrowserWindow | null => deps?.getMainWindow() ?? null
+
+// Nur ein lebendes Fenster: nach dem Schließen (macOS) ist das Objekt zerstört, ein `send`
+// darauf wirft „Object has been destroyed“ — mitten in einem laufenden Download.
+function mainWindowRef(): BrowserWindow | null {
+  const win = deps?.getMainWindow() ?? null
+  if (!win || win.isDestroyed() || win.webContents.isDestroyed()) return null
+  return win
+}
+
+function sendToMainWindow(channel: string, payload?: unknown): void {
+  try {
+    mainWindowRef()?.webContents.send(channel, payload)
+  } catch (error) {
+    console.warn('[AutoUpdate] Fenster nicht erreichbar:', error)
+  }
+}
+
+// Die Update-Befehle nimmt der Main nur vom Hauptfenster an, und nur aus dessen Hauptrahmen.
+// Das Schnellerfassungs-Fenster lädt denselben Preload und könnte sie sonst ebenfalls auslösen.
+function fromMainWindow(event: IpcMainInvokeEvent): boolean {
+  const win = mainWindowRef()
+  if (!win || event.sender !== win.webContents) return false
+  return isMainFrameSender(event.senderFrame, win.webContents.mainFrame)
+}
+
+const isDevRun = (): boolean => process.env.NODE_ENV === 'development'
 
 // ── Absicherung gegen einen abstürzenden Installer (macOS, shared/updateHandover.ts) ──
 // electron-updater reicht ein geladenes Update unter macOS sofort an Squirrel weiter. Stürzt
@@ -79,6 +129,13 @@ function installerSkipped(): boolean {
 
 // Läuft gerade eine Übergabe (Vermerk 'started' aus diesem Lauf)?
 let _handoverRunningFor: string | null = null
+// Der Installer hat in DIESEM Lauf einen Fehler gemeldet.
+let _handoverFailedThisRun = false
+
+/** Kein Laden, kein Installieren: die letzte Übergabe an den Installer endete nicht sauber. */
+function installerUnusable(): boolean {
+  return installerSkipped() || _handoverFailedThisRun
+}
 
 function setupHandoverGuard(updater: import('electron-updater').AppUpdater): void {
   if (!handoverGuardActive) return
@@ -87,10 +144,12 @@ function setupHandoverGuard(updater: import('electron-updater').AppUpdater): voi
     _handoverRunningFor = info.version
     writeHandover('started', info.version)
   })
-  // Squirrel hat entpackt und geprüft: Übergabe gelungen.
+  // Squirrel hat entpackt und geprüft: Übergabe gelungen. ERST JETZT ist das Update bereit —
+  // die Meldung von electron-updater oben kommt 10 bis 90 Sekunden früher.
   nativeUpdater.on('update-downloaded', () => {
     _handoverRunningFor = null
     clearHandover()
+    dispatchUpdate({ type: 'installer-ready' })
   })
   // Squirrel meldet selbst einen Fehler: festhalten und im Fenster den Download anbieten.
   nativeUpdater.on('error', (error) => {
@@ -99,10 +158,11 @@ function setupHandoverGuard(updater: import('electron-updater').AppUpdater): voi
     _handoverRunningFor = null
     console.error('[AutoUpdate] Installer meldet Fehler:', error?.message)
     writeHandover('failed', version)
-    mainWindowRef()?.webContents.send('auto-update-installer-failed', {
-      version,
-      releaseUrl: releasePageUrl(version)
-    })
+    // In diesem Lauf nicht noch einmal versuchen (der Vermerk selbst sperrt erst den nächsten).
+    _handoverFailedThisRun = true
+    // Vor dem allgemeinen Fehlerereignis der Bibliothek, das electron-updater für denselben
+    // Fehler gleich nachschickt — der Zustand lässt sich davon nicht überschreiben.
+    dispatchUpdate({ type: 'installer-failed', version, releaseUrl: releasePageUrl(version) })
   })
   // Reguläres Beenden während der Übergabe ist kein Absturz.
   app.on('before-quit', () => {
@@ -129,8 +189,12 @@ async function ensureAutoUpdater(): Promise<import('electron-updater').AppUpdate
   }
   if (!_autoUpdaterConfigured) {
     _autoUpdaterConfigured = true
-    // Nach einer missglückten Übergabe (siehe oben) lädt und installiert die App nichts mehr selbst.
-    autoUpdater.autoDownload = !installerSkipped()
+    // Geladen wird nur auf Befehl (runDownload) — nie als Nebenwirkung einer Prüfung.
+    autoUpdater.autoDownload = false
+    // UNVERÄNDERT gegenüber vorher, und das ist Absicht: unter macOS reicht electron-updater
+    // ein geladenes Update nur dann sofort an Squirrel weiter, wenn dieser Schalter an ist
+    // (MacUpdater.updateDownloaded). Darauf baut der Übergabe-Wächter oben. Folge: ein geladenes
+    // Update wird auf dem Mac beim nächsten Beenden eingespielt, auch nach „Später“.
     // Windows: nur auf Klick installieren, nicht still beim Beenden. Das Setup liegt unter
     // „Programme“ für alle Benutzer (nsis.perMachine) — jede Installation fragt nach
     // Administratorrechten. Diese Rückfrage soll direkt auf den Klick „Neu starten“ folgen,
@@ -158,152 +222,281 @@ async function ensureAutoUpdater(): Promise<import('electron-updater').AppUpdate
     }
     autoUpdater.on('update-available', (info) => {
       console.log('[AutoUpdate] Update available:', info.version)
-      mainWindowRef()?.webContents.send('auto-update-available', {
-        version: info.version,
-        releaseNotes: info.releaseNotes
-      })
     })
     autoUpdater.on('download-progress', (progress) => {
-      mainWindowRef()?.webContents.send('auto-update-progress', {
-        percent: Math.round(progress.percent),
-        bytesPerSecond: progress.bytesPerSecond,
+      dispatchUpdate({
+        type: 'download-progress',
+        percent: progress.percent,
         transferred: progress.transferred,
         total: progress.total
       })
     })
+    // macOS: jetzt beginnt erst die Übergabe an Squirrel (entpacken, Signatur prüfen) — die Phase
+    // heißt `verifying`, „bereit“ meldet der Übergabe-Wächter. Windows: die Datei liegt bereit.
     autoUpdater.on('update-downloaded', (info) => {
       console.log('[AutoUpdate] Update downloaded:', info.version)
-      mainWindowRef()?.webContents.send('auto-update-downloaded', {
-        version: info.version
-      })
+      dispatchUpdate({ type: 'download-finished', needsVerify: process.platform === 'darwin' })
     })
+    // Fehler von Prüfung und Download kommen über das abgelehnte Promise (runCheck/runDownload),
+    // nicht von hier — sonst stünde jeder Fehler doppelt da. Dieses Ereignis zählt nur, während
+    // der Installer prüft oder der Neustart läuft; das entscheidet reduceUpdate an der Phase.
     autoUpdater.on('error', (error) => {
-      console.error('[AutoUpdate] Error:', error.message)
+      console.error('[AutoUpdate] Error:', error?.message)
+      // Ein gescheiterter Neustart darf nach neuem Laden wieder versucht werden.
+      if (getUpdateState().phase === 'restarting') _installRequested = false
+      dispatchUpdate({ type: 'error', reason: classifyUpdateError(error) })
     })
   }
   return autoUpdater
 }
 
-// Semver-Vergleich: Gibt 1 zurück wenn a > b, -1 wenn a < b, 0 wenn gleich
-function compareVersions(a: string, b: string): number {
-  const partsA = a.split('.').map(n => parseInt(n, 10))
-  const partsB = b.split('.').map(n => parseInt(n, 10))
+const VERSION_PATTERN = /^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$/
 
-  for (let i = 0; i < Math.max(partsA.length, partsB.length); i++) {
-    const numA = partsA[i] || 0
-    const numB = partsB[i] || 0
+// Einmal je Lauf des Main: ein neu geladenes Fenster löst die Startprüfung nicht erneut aus.
+let _checkedOnce = false
+let _downloadRunning = false
+let _installRequested = false
 
-    if (numA > numB) return 1
-    if (numA < numB) return -1
+type CheckSource = 'startup' | 'manual'
+
+// Portable Windows-Fassung, Linux und die Entwicklungsfassung: GitHub fragen und auf die
+// Release-Seite verweisen. Die Adresse baut der Main selbst aus der Versionsnummer.
+async function checkViaGitHub(reason: 'platform' | 'dev'): Promise<void> {
+  const response = await fetch('https://api.github.com/repos/bydb/mindgraph-notes/releases/latest', {
+    headers: { 'Accept': 'application/vnd.github.v3+json', 'User-Agent': 'MindGraph-Notes' }
+  })
+  if (!response.ok) throw new Error(`HttpError: ${response.status}`)
+  const release = (await response.json()) as { tag_name?: unknown; body?: unknown }
+  const latestVersion = String(release.tag_name ?? '').replace(/^v/i, '')
+  if (!VERSION_PATTERN.test(latestVersion)) throw new Error('ERR_UPDATER_INVALID_UPDATE_INFO: tag_name')
+  if (compareVersions(latestVersion, app.getVersion()) <= 0) {
+    dispatchUpdate({ type: 'check-up-to-date' })
+    return
   }
-
-  return 0
+  const body = typeof release.body === 'string' ? release.body : null
+  const { notes, security } = prepareReleaseNotes(body, 'markdown', latestVersion)
+  dispatchUpdate({
+    type: 'check-manual',
+    version: latestVersion,
+    notes,
+    security,
+    releaseUrl: releasePageUrl(latestVersion),
+    reason
+  })
 }
+
+async function runCheck(source: CheckSource): Promise<UpdateState> {
+  // Von der IT abgeschaltet: keine Verbindung zu GitHub (shared/updateCheckPolicy.ts).
+  if (isUpdateCheckDisabledByEnv(process.env)) {
+    if (source === 'manual') dispatchUpdate({ type: 'check-disabled' })
+    return getUpdateState()
+  }
+  const before = getUpdateState().phase
+  if (source === 'startup' && !shouldRunStartupCheck(before, _checkedOnce)) return getUpdateState()
+  if (!canCheck(before)) return getUpdateState()
+  _checkedOnce = true
+  dispatchUpdate({ type: 'check-started' })
+
+  const selfUpdating = updateModeFor(process.platform, process.env) === 'auto' && !isDevRun()
+  try {
+    if (!selfUpdating) {
+      await checkViaGitHub(isDevRun() ? 'dev' : 'platform')
+      return getUpdateState()
+    }
+    const autoUpdater = await ensureAutoUpdater()
+    const result = await autoUpdater.checkForUpdates()
+    // Die Bibliothek vergleicht selbst (semver, Vorabfassungen eingeschlossen).
+    if (!result?.isUpdateAvailable || !result.updateInfo) {
+      dispatchUpdate({ type: 'check-up-to-date' })
+      return getUpdateState()
+    }
+    const version = result.updateInfo.version
+    const { notes, security } = prepareReleaseNotes(result.updateInfo.releaseNotes, 'html', version)
+    const releaseUrl = releasePageUrl(version)
+    if (installerUnusable()) {
+      dispatchUpdate({ type: 'check-manual', version, notes, security, releaseUrl, reason: 'installer-failed' })
+      return getUpdateState()
+    }
+    dispatchUpdate({ type: 'check-available', version, notes, security, releaseUrl })
+    // Sicherheitsupdate: genau hier, einmal, am Ende der Prüfung — nie im Ereignis
+    // 'update-available' der Bibliothek.
+    if (shouldAutoDownload({ security, selfUpdating: true, installerSkipped: false, disabledByAdmin: false })) {
+      console.log('[AutoUpdate] Sicherheitsupdate — wird von selbst geladen:', version)
+      void runDownload(true)
+    }
+  } catch (error) {
+    console.error('[AutoUpdate] Check failed:', error)
+    dispatchUpdate({ type: 'check-failed', reason: classifyUpdateError(error) })
+  }
+  return getUpdateState()
+}
+
+async function runDownload(auto: boolean): Promise<boolean> {
+  if (isUpdateCheckDisabledByEnv(process.env) || installerUnusable() || isDevRun()) return false
+  if (updateModeFor(process.platform, process.env) !== 'auto') return false
+  // Ein Download zugleich. Phase `available` heißt: in DIESEM Lauf des Main wurde geprüft —
+  // der Zustand lebt hier, electron-updater kennt die Version also (kein „Please check update first“).
+  if (_downloadRunning || getUpdateState().phase !== 'available') return false
+  _downloadRunning = true
+  dispatchUpdate({ type: 'download-started', auto })
+  try {
+    const autoUpdater = await ensureAutoUpdater()
+    await autoUpdater.downloadUpdate()
+    return true
+  } catch (error) {
+    console.error('[AutoUpdate] Download failed:', error)
+    dispatchUpdate({ type: 'download-failed', reason: classifyUpdateError(error) })
+    return false
+  } finally {
+    _downloadRunning = false
+  }
+}
+
+async function runInstall(): Promise<boolean> {
+  if (installerUnusable() || isDevRun()) return false
+  if (updateModeFor(process.platform, process.env) !== 'auto') return false
+  // Genau ein quitAndInstall: ein zweiter Aufruf stapelt in MacUpdater Listener und stößt
+  // den Installer doppelt an.
+  if (_installRequested || getUpdateState().phase !== 'ready') return false
+  _installRequested = true
+  dispatchUpdate({ type: 'restart-requested' })
+  try {
+    const autoUpdater = await ensureAutoUpdater()
+    // isSilent=true: unter Windows ohne Installer-Assistent (nur die Rückfrage nach
+    // Administratorrechten); macOS ignoriert den Wert.
+    autoUpdater.quitAndInstall(true, true)
+    return true
+  } catch (error) {
+    console.error('[AutoUpdate] Neustart fehlgeschlagen:', error)
+    dispatchUpdate({ type: 'error', reason: classifyUpdateError(error) })
+    return false
+  }
+}
+
+// ── „Nach Updates suchen …“ aus dem Menü ──
+// Der Klick kann auf ein geschlossenes Fenster treffen (macOS) oder auf eines, das gerade erst
+// lädt. Ein blindes `send` ginge dann verloren: der Wunsch steht als Flag im Main, das Fenster
+// holt ihn beim Laden ab (`update-get-state`) und bestätigt ausdrücklich (`update-open-ack`).
+let _pendingOpen = false
+let _nativeDialogOpen = false
+
+async function showNativeUpdateDialog(): Promise<void> {
+  if (_nativeDialogOpen) return
+  _nativeDialogOpen = true
+  _pendingOpen = false
+  try {
+    if (canCheck(getUpdateState().phase)) await runCheck('manual')
+    const state = getUpdateState()
+    const spec = nativeUpdateDialog({
+      state,
+      language: deps?.getLanguage() ?? 'de',
+      currentVersion: app.getVersion(),
+      platform: process.platform
+    })
+    // Ohne Elternfenster: an einem hängenden Fenster bliebe das Blatt unsichtbar.
+    const { response } = await dialog.showMessageBox({
+      type: state.phase === 'error' ? 'warning' : 'info',
+      message: spec.message,
+      detail: spec.detail,
+      buttons: spec.buttons,
+      defaultId: 0,
+      cancelId: spec.buttons.length - 1,
+      noLink: true
+    })
+    if (response !== 0 || !spec.primary) return
+    if (spec.primary === 'download') void runDownload(false)
+    else if (spec.primary === 'install') void runInstall()
+    else if (spec.primary === 'release-page' && state.releaseUrl) void shell.openExternal(state.releaseUrl)
+  } catch (error) {
+    console.error('[AutoUpdate] Systemdialog fehlgeschlagen:', error)
+  } finally {
+    _nativeDialogOpen = false
+  }
+}
+
+/** Menüeintrag, Aufruf aus main/appMenu.ts. */
+export function openUpdateFromMenu(): void {
+  const existing = mainWindowRef()
+  if (existing && windowTrouble(existing)) {
+    void showNativeUpdateDialog()
+    return
+  }
+  _pendingOpen = true
+  deps?.showMainWindow()
+  sendToMainWindow('update-open')
+  // Läuft schon etwas oder liegt etwas bereit, öffnet der Klick nur den Dialog.
+  if (canCheck(getUpdateState().phase)) void runCheck('manual')
+}
+
+const DEV_PHASES: readonly UpdatePhase[] = [
+  'idle', 'checking', 'upToDate', 'available', 'downloading', 'verifying', 'ready', 'restarting',
+  'error', 'manual', 'installerFailed', 'disabledByAdmin'
+]
 
 export function registerUpdateIpc(d: UpdateIpcDeps): void {
   deps = d
 
-  // Auto-Update: Listener/Config werden lazy in ensureAutoUpdater() aufgesetzt
-  // (electron-updater nicht mehr eager beim Start importiert — Startup-Optimierung).
+  // electron-updater wird erst bei der ersten Prüfung geladen (ensureAutoUpdater) —
+  // nicht beim Start (Startup-Optimierung).
 
-  // macOS und Windows-Setup: electron-updater. Portable Windows-Fassung und Linux:
-  // GitHub Releases auf neue Version prüfen und die Release-Seite anbieten (shared/updateMode.ts).
-  ipcMain.handle('check-for-updates', async () => {
-    // Von der IT abgeschaltet: keine Verbindung zu GitHub (shared/updateCheckPolicy.ts).
-    if (isUpdateCheckDisabledByEnv(process.env)) return { available: false }
-    // macOS + Windows-Setup: electron-updater
-    if (updateModeFor(process.platform, process.env) === 'auto' && process.env.NODE_ENV !== 'development') {
-      try {
-        const autoUpdater = await ensureAutoUpdater()
-        const result = await autoUpdater.checkForUpdates()
-        if (result?.updateInfo) {
-          const latestVersion = result.updateInfo.version
-          const currentVersion = app.getVersion()
-          if (latestVersion !== currentVersion && compareVersions(latestVersion, currentVersion) > 0) {
-            if (installerSkipped()) {
-              return {
-                available: true,
-                version: latestVersion,
-                releaseUrl: releasePageUrl(latestVersion),
-                autoUpdate: false,
-                manualReason: 'installer-failed' as const
-              }
-            }
-            return {
-              available: true,
-              version: latestVersion,
-              autoUpdate: true
-            }
-          }
-        }
-        return { available: false }
-      } catch (error) {
-        console.error('[AutoUpdate] Check failed:', error)
-        return { available: false, error: true }
-      }
-    }
+  onUpdateStateChange(state => sendToMainWindow('update-state', state))
 
-    // Portable Windows-Fassung / Linux: Manual check via GitHub API
-    try {
-      const response = await fetch(
-        'https://api.github.com/repos/bydb/mindgraph-notes/releases/latest',
-        {
-          headers: {
-            'Accept': 'application/vnd.github.v3+json',
-            'User-Agent': 'MindGraph-Notes'
-          }
-        }
-      )
-
-      if (!response.ok) {
-        console.error('[Update] GitHub API error:', response.status)
-        return { available: false, error: true }
-      }
-
-      const release = await response.json()
-      const latestVersion = release.tag_name.replace(/^v/, '')
-      const currentVersion = app.getVersion()
-
-      if (latestVersion !== currentVersion && compareVersions(latestVersion, currentVersion) > 0) {
-        return {
-          available: true,
-          version: latestVersion,
-          releaseUrl: release.html_url,
-          body: release.body,
-          autoUpdate: false
-        }
-      }
-
-      return { available: false }
-    } catch (error) {
-      console.error('[Update] Check failed:', error)
-      return { available: false, error: true }
-    }
+  // Das Hauptfenster hängt, ist abgestürzt oder lädt nicht, während ein Menüklick auf es wartet:
+  // dann zeigt der Main den Zustand selbst. Kein Rückfall nach Zeit — ein frisch angelegtes
+  // Fenster braucht unter Last länger als jede feste Frist und ist trotzdem gesund.
+  onWindowTrouble(win => {
+    if (!_pendingOpen || win !== deps?.getMainWindow()) return
+    void showNativeUpdateDialog()
   })
 
-  // Install downloaded update and restart (macOS + Windows-Setup)
-  ipcMain.handle('install-update', async () => {
-    if (installerSkipped()) return false
-    if (updateModeFor(process.platform, process.env) === 'auto') {
-      const autoUpdater = await ensureAutoUpdater()
-      // isSilent=true: unter Windows ohne Installer-Assistent (nur die Rückfrage nach
-      // Administratorrechten); macOS ignoriert den Wert.
-      autoUpdater.quitAndInstall(true, true)
+  ipcMain.handle('update-get-state', (event) => {
+    if (!fromMainWindow(event)) return { state: INITIAL_UPDATE_STATE, pendingOpen: false }
+    return { state: getUpdateState(), pendingOpen: _pendingOpen }
+  })
+
+  // Das Fenster hat den Dialog wirklich geöffnet. Erst dann fällt das Flag — nicht beim Lesen
+  // (zwei Leser oder ein doppelt laufender Effekt hätten es sonst verschluckt).
+  ipcMain.handle('update-open-ack', (event) => {
+    if (!fromMainWindow(event)) return false
+    _pendingOpen = false
+    return true
+  })
+
+  ipcMain.handle('update-check', async (event, source: unknown) => {
+    if (!fromMainWindow(event)) return getUpdateState()
+    return runCheck(source === 'startup' ? 'startup' : 'manual')
+  })
+
+  ipcMain.handle('update-download', async (event) => {
+    if (!fromMainWindow(event)) return false
+    return runDownload(false)
+  })
+
+  ipcMain.handle('update-install', async (event) => {
+    if (!fromMainWindow(event)) return false
+    return runInstall()
+  })
+
+  // Testschalter NUR in der Entwicklungsfassung: schiebt den Zustand in eine Phase, damit sich
+  // Dialog und Hinweisleiste ohne echtes Release ansehen lassen. Lädt und installiert nichts.
+  if (isDevRun() && !app.isPackaged) {
+    ipcMain.handle('update-dev-simulate', (event, phase: unknown, patch: unknown) => {
+      if (!fromMainWindow(event)) return false
+      if (typeof phase !== 'string' || !DEV_PHASES.includes(phase as UpdatePhase)) return false
+      const extra = patch && typeof patch === 'object' ? (patch as Partial<UpdateState>) : {}
+      forceUpdateState({
+        ...INITIAL_UPDATE_STATE,
+        version: phase === 'idle' || phase === 'checking' || phase === 'upToDate' ? null : '9.9.9',
+        releaseUrl: releasePageUrl('9.9.9'),
+        ...extra,
+        phase: phase as UpdatePhase
+      })
       return true
-    }
-    return false
-  })
-
-  ipcMain.handle('download-update', async () => {
-    if (isUpdateCheckDisabledByEnv(process.env)) return false
-    if (installerSkipped()) return false
-    try {
-      const autoUpdater = await ensureAutoUpdater()
-      await autoUpdater.downloadUpdate()
+    })
+    ipcMain.handle('update-dev-menu-click', (event) => {
+      if (!fromMainWindow(event)) return false
+      openUpdateFromMenu()
       return true
-    } catch (error) {
-      console.error('[AutoUpdate] Download failed:', error)
-      return false
-    }
-  })
+    })
+  }
 }

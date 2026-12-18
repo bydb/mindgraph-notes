@@ -70,6 +70,7 @@ const RAW_COMMAND_CATALOG = [
   { id: 'toggle-theme', labelKey: 'commandPalette.theme', categoryKey: 'commandPalette.cat.tools', keywords: 'theme dark light hell dunkel design darstellung erscheinungsbild aussehen schwarz weiss dunkelmodus nachtmodus umstellen' },
   { id: 'open-settings', labelKey: 'commandPalette.settings', categoryKey: 'commandPalette.cat.tools', keywords: 'settings einstellungen preferences optionen konfiguration einrichten', shortcut: 'Cmd+,' },
   { id: 'open-settings-modules', labelKey: 'commandPalette.settingsModules', categoryKey: 'commandPalette.cat.tools', keywords: 'module plugins aktivieren' },
+  { id: 'check-updates', labelKey: 'commandPalette.checkUpdates', categoryKey: 'commandPalette.cat.tools', keywords: 'update updates aktualisieren aktualisierung version upgrade software' },
   { id: 'open-help', labelKey: 'commandPalette.help', categoryKey: 'commandPalette.cat.tools', keywords: 'hilfe help guide uebersicht anleitung erklaerung handbuch', shortcut: 'Cmd+/' }
 ] as const satisfies readonly CommandDescriptor[]
 

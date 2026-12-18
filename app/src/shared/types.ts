@@ -7,6 +7,7 @@ import type { ActivityEvent, ActivitySummary } from './activityLog'
 import type { Campaign, ComparisonCase, Quality, WorkSession } from './comparison/types'
 import type { CampaignReport } from './comparison/metrics'
 import type { ExportLabels } from './comparison/export'
+import type { UpdateState } from './updateFlow'
 
 export interface ComparisonData {
   campaigns: Campaign[]
@@ -268,18 +269,6 @@ export interface OllamaModelInfo {
   /** Ollama-Cloud-Modelle tragen diese Felder; ein Name ohne Cloud-Suffix reicht nicht (F21). */
   remoteModel?: string
   remoteHost?: string
-}
-
-// Update-Checker Types
-export interface UpdateInfo {
-  available: boolean
-  version?: string
-  releaseUrl?: string
-  body?: string
-  error?: boolean
-  autoUpdate?: boolean
-  /** Der eingebaute Installer ist zuletzt gescheitert — nur Download von Hand (shared/updateHandover.ts). */
-  manualReason?: 'installer-failed'
 }
 
 // Quiz / Spaced Repetition Types
@@ -1383,15 +1372,20 @@ export interface ElectronAPI {
   // Update-Checker & What's New
   getAppVersion: () => Promise<string>;
   getSystemMemory: () => Promise<{ totalGB: number; freeGB: number; cpus: number }>;
-  checkForUpdates: () => Promise<UpdateInfo>;
   /** MINDGRAPH_DISABLE_UPDATE_CHECK gesetzt: Prüfung und Download sind im Main gesperrt. */
   updateCheckDisabledByAdmin: boolean;
-  installUpdate: () => Promise<boolean>;
   getWhatsNewContent: (version: string) => Promise<string | null>;
-  onAutoUpdateAvailable: (callback: (info: { version: string }) => void) => void;
-  onAutoUpdateProgress: (callback: (progress: { percent: number }) => void) => void;
-  onAutoUpdateDownloaded: (callback: (info: { version: string }) => void) => void;
-  onAutoUpdateInstallerFailed: (callback: (info: { version: string; releaseUrl: string }) => void) => void;
+  // Update auf Befehl (main/update/ipc.ts, shared/updateFlow.ts)
+  updateGetState: () => Promise<{ state: UpdateState; pendingOpen: boolean }>;
+  updateCheck: (source: 'startup' | 'manual') => Promise<UpdateState>;
+  updateDownload: () => Promise<boolean>;
+  updateInstall: () => Promise<boolean>;
+  updateOpenAck: () => Promise<boolean>;
+  onUpdateState: (callback: (state: UpdateState) => void) => () => void;
+  onUpdateOpen: (callback: () => void) => () => void;
+  /** Nur in der Entwicklungsfassung. */
+  updateDevSimulate?: (phase: string, patch?: Partial<UpdateState>) => Promise<boolean>;
+  updateDevMenuClick?: () => Promise<boolean>;
 
   // Quiz / Spaced Repetition
   quizGenerateQuestions: (model: string, content: string, count: number, sourcePath: string, cloud?: { model: string; provider?: 'openrouter' | 'llmbase' } | null) => Promise<{
@@ -1559,8 +1553,7 @@ export interface ElectronAPI {
   saveEmbeddingsCache: (vaultPath: string, model: string, cache: object) => Promise<boolean>;
   loadEmbeddingsCache: (vaultPath: string, model: string) => Promise<object | null>;
 
-  // Update & External
-  downloadUpdate: () => Promise<{ success: boolean; error?: string }>;
+  // External
   /** true = an die OS-Shell übergeben (nur http/https/mailto, siehe open-external in main/index.ts). */
   openExternal: (url: string) => Promise<boolean>;
 
