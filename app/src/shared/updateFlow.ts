@@ -167,8 +167,10 @@ export function reduceUpdate(state: UpdateState, event: UpdateEvent): UpdateStat
       return { ...state, phase: event.needsVerify ? 'verifying' : 'ready', percent: 100 }
 
     case 'installer-ready':
-      if (state.phase !== 'verifying' && state.phase !== 'downloading') return state
-      return { ...state, phase: 'ready', percent: 100 }
+      // Auch aus `installerFailed`: der Main erklärt die Übergabe nach einer Frist für gescheitert;
+      // meldet der Installer danach doch noch Erfolg, liegt das Update wirklich bereit.
+      if (state.phase !== 'verifying' && state.phase !== 'downloading' && state.phase !== 'installerFailed') return state
+      return { ...state, phase: 'ready', percent: 100, manualReason: null }
 
     case 'download-failed':
       if (state.phase !== 'downloading') return state

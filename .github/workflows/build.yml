@@ -445,10 +445,13 @@ jobs:
         run: |
           version="${GITHUB_REF_NAME#v}"
           if [ -f repo/CHANGELOG.md ]; then
-            awk -v v="$version" 'index($0,"## ["v"]")==1{f=1;next} f&&/^## \[/{exit} f' repo/CHANGELOG.md > release-notes.md
+            awk -v v="$version" 'index($0,"## ["v"]")==1{f=1;next} f&&/^## \[/{exit} f&&!s&&/^[[:space:]]*$/{next} f{s=1;print}' repo/CHANGELOG.md > release-notes.raw
           else
-            : > release-notes.md
+            : > release-notes.raw
           fi
+          # Ohne Leerzeilen am Ende: die letzte Zeile der Beschreibung ist dann wirklich die
+          # letzte des Eintrags (bei einem Sicherheitsupdate das Kennzeichen).
+          printf '%s\n' "$(cat release-notes.raw)" > release-notes.md
           if ! grep -q '[^[:space:]]' release-notes.md; then
             echo "::warning::Kein CHANGELOG-Eintrag für $version gefunden - das Release bekommt nur einen Verweis."
             echo "Siehe CHANGELOG.md." > release-notes.md

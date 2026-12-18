@@ -20,7 +20,7 @@ function clip(text: string): string {
 }
 
 /**
- * Notes der ZIELVERSION herausziehen. Bei der Listenform zählt nur der Eintrag dieser Version
+ * Notes der ZIELVERSION herausziehen, ungekürzt. Bei der Listenform zählt nur der Eintrag dieser Version
  * (fehlt er, der erste) — das Kennzeichen „Sicherheitsupdate“ gilt nie für übersprungene Versionen.
  */
 export function pickReleaseNotes(raw: RawReleaseNotes, format: UpdateNotes['format'], targetVersion: string): UpdateNotes | null {
@@ -35,7 +35,7 @@ export function pickReleaseNotes(raw: RawReleaseNotes, format: UpdateNotes['form
   }
   text = text.trim()
   if (!text) return null
-  return { format, text: clip(text) }
+  return { format, text }
 }
 
 export interface PreparedNotes {
@@ -45,6 +45,13 @@ export interface PreparedNotes {
 }
 
 export function prepareReleaseNotes(raw: RawReleaseNotes, format: UpdateNotes['format'], targetVersion: string): PreparedNotes {
+  // Reihenfolge zählt: das Kennzeichen steht in der LETZTEN Zeile. Erst am ungekürzten Text
+  // erkennen und ausblenden, dann für die Anzeige kappen — sonst schnitte die Obergrenze bei
+  // langen Notes genau diese Zeile ab, und ein Sicherheitsupdate lüde nicht von selbst.
   const picked = pickReleaseNotes(raw, format, targetVersion)
-  return { notes: stripSecurityFlag(picked), security: hasSecurityFlag(picked) }
+  const shown = stripSecurityFlag(picked)
+  return {
+    notes: shown ? { format: shown.format, text: clip(shown.text) } : null,
+    security: hasSecurityFlag(picked)
+  }
 }

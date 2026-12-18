@@ -11,15 +11,17 @@ import './UpdateDialog.css'
 // („Nach Updates suchen …“), die Einstellungen, die Befehlspalette oder die Hinweisleiste.
 // Der Zustand kommt aus dem Main (stores/updateStore.ts); hier wird nur gezeigt und geklickt.
 
-function formatBytes(n: number | null): string {
-  if (n === null || !Number.isFinite(n) || n <= 0) return ''
+function formatBytes(n: number | null, language: string): string {
+  if (n === null || !Number.isFinite(n) || n < 0) return ''
   const mb = n / (1024 * 1024)
-  return mb >= 100 ? `${Math.round(mb)} MB` : `${mb.toFixed(1).replace('.', ',')} MB`
+  const digits = mb >= 100 ? 0 : 1
+  const text = mb.toLocaleString(language === 'en' ? 'en-US' : 'de-DE', { minimumFractionDigits: digits, maximumFractionDigits: digits })
+  return `${text} MB`
 }
 
 export const UpdateDialog: React.FC = () => {
   const { state, dialogOpen } = useUpdateStore(useShallow(s => ({ state: s.state, dialogOpen: s.dialogOpen })))
-  const { t } = useTranslation()
+  const { t, language } = useTranslation()
   const [currentVersion, setCurrentVersion] = useState('')
   const platform = window.electronAPI.platform
   const isWin = platform === 'win32'
@@ -121,11 +123,14 @@ export const UpdateDialog: React.FC = () => {
   const showProgress = state.phase === 'downloading' || state.phase === 'verifying'
   const percent = state.phase === 'verifying' ? 100 : state.percent ?? 0
   const sizeText = state.transferred !== null && state.total
-    ? t('update.dialog.progressSize', { done: formatBytes(state.transferred), total: formatBytes(state.total) })
+    ? t('update.dialog.progressSize', { done: formatBytes(state.transferred, language), total: formatBytes(state.total, language) })
     : ''
   const showNotes = !!notesHtml && ['available', 'downloading', 'verifying', 'ready', 'manual', 'installerFailed'].includes(state.phase)
   const selfUpdating = state.phase !== 'manual' && state.phase !== 'installerFailed'
-  const securityText = !state.security
+  // Im Fehlerbild kein Sicherheits-Schild: dort zählt der Grund des Fehlers, und „lädt von
+  // selbst“ wäre nach einem gescheiterten Download schlicht falsch.
+  const showSecurity = state.security && state.phase !== 'error'
+  const securityText = !showSecurity
     ? ''
     : !selfUpdating
       ? t('update.dialog.securityManual')
@@ -145,7 +150,7 @@ export const UpdateDialog: React.FC = () => {
           <UpdateLogo phase={state.phase} percent={state.percent} />
           <div className="update-dialog-eyebrow">{t('update.dialog.title')}</div>
           <h2 id="update-dialog-title" className="update-dialog-title">{title}</h2>
-          {state.security && <span className="update-dialog-badge">{t('update.dialog.security')}</span>}
+          {showSecurity && <span className="update-dialog-badge">{t('update.dialog.security')}</span>}
           <p className="update-dialog-detail" aria-live="polite">{detail}</p>
           {securityText && <p className="update-dialog-detail is-security">{securityText}</p>}
         </div>

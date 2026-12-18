@@ -1723,6 +1723,15 @@ app.whenReady().then(async () => {
 
   // Eigenes Anwendungsmenü in der App-Sprache, mit „Nach Updates suchen …“ (main/appMenu.ts).
   // Vor dem Fenster, damit es unter Windows/Linux gleich die richtige Menüleiste trägt.
+  // „Über MindGraph Notes“ steht unter Windows/Linux im Hilfe-Menü. Unter Linux zeigt Electron dort
+  // nichts, solange die Angaben nicht gesetzt sind. macOS bleibt bei den Werten aus dem App-Paket.
+  if (process.platform !== 'darwin') {
+    app.setAboutPanelOptions({
+      applicationName: app.name,
+      applicationVersion: app.getVersion(),
+      website: 'https://mindgraph-notes.de'
+    })
+  }
   installAppMenu({ getLanguage: () => currentLanguage, onCheckUpdates: openUpdateFromMenu })
 
   createWindow()

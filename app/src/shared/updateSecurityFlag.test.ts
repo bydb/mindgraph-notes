@@ -76,6 +76,25 @@ describe('Kennzeichen-Zeile ausblenden', () => {
   it('HTML: entfernt die Zeile nach einem Umbruch und lässt den Absatz ganz', () => {
     expect(stripSecurityFlagHtml('<p>Letzter Satz.<br>\nSicherheitsupdate: ja</p>')).toBe('<p>Letzter Satz.</p>')
   })
+  it('HTML: blendet jede Form aus, die als Kennzeichen erkannt wird', () => {
+    const cases: Array<[string, string]> = [
+      ['<p>Text</p><p><strong>Sicherheitsupdate: ja</strong></p>', '<p>Text</p>'],
+      ['<p>Text</p><p>Sicherheitsupdate:&#160;ja</p>', '<p>Text</p>'],
+      ['<p>Text</p><p>Sicherheitsupdate:&#xA0;ja</p>', '<p>Text</p>'],
+      ['<p>Text</p><p>Sicherheitsupdate&#58; ja</p>', '<p>Text</p>'],
+      ['<p>Text</p><p>Sicherheitsupdate:&nbsp;ja</p>', '<p>Text</p>'],
+      ['<ul><li>Punkt</li><li>Sicherheitsupdate: ja</li></ul>', '<ul><li>Punkt</li></ul>'],
+      ['<div><p>Text</p><p>Sicherheitsupdate: ja</p></div>', '<div><p>Text</p></div>'],
+      ['<div class="markdown-body">\n<p>Text</p>\n<p dir="auto"><em>Sicherheitsupdate: ja</em></p>\n</div>', '<div class="markdown-body">\n<p>Text</p></div>'],
+      ['<p>Satz.<br />Sicherheitsupdate: ja</p>', '<p>Satz.</p>']
+    ]
+    for (const [input, expected] of cases) {
+      expect(hasSecurityFlag(html(input)), input).toBe(true)
+      const out = stripSecurityFlagHtml(input)
+      expect(out, input).toBe(expected)
+      expect(hasSecurityFlag(html(out)), input).toBe(false)
+    }
+  })
   it('HTML: fasst nichts an, wenn das Kennzeichen nicht gilt', () => {
     const quoted = '<p>Sicherheitsupdate: ja</p><p>Danach Text.</p>'
     expect(stripSecurityFlagHtml(quoted)).toBe(quoted)

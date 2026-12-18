@@ -23,8 +23,8 @@ describe('pickReleaseNotes', () => {
     const list = [{ version: '9', note: null }, { version: '8', note: '<p>da</p>' }]
     expect(pickReleaseNotes(list, 'html', '1.4.42')?.text).toBe('<p>da</p>')
   })
-  it('kappt übergroße Texte', () => {
-    expect(pickReleaseNotes('x'.repeat(UPDATE_NOTES_MAX_CHARS + 50), 'markdown', '1')?.text.length).toBe(UPDATE_NOTES_MAX_CHARS)
+  it('kürzt nicht selbst — das Kennzeichen am Ende muss lesbar bleiben', () => {
+    expect(pickReleaseNotes('x'.repeat(UPDATE_NOTES_MAX_CHARS + 50), 'markdown', '1')?.text.length).toBe(UPDATE_NOTES_MAX_CHARS + 50)
   })
 })
 
@@ -40,6 +40,15 @@ describe('prepareReleaseNotes', () => {
       { version: '1.4.41', note: '<p>Lücke zu</p><p>Sicherheitsupdate: ja</p>' }
     ]
     expect(prepareReleaseNotes(list, 'html', '1.4.42').security).toBe(false)
+  })
+  it('erkennt das Kennzeichen auch hinter sehr langen Notes und kappt erst die Anzeige', () => {
+    const long = `<p>${'x'.repeat(UPDATE_NOTES_MAX_CHARS + 500)}</p>\n<p>Sicherheitsupdate: ja</p>`
+    const p = prepareReleaseNotes(long, 'html', '1.4.42')
+    expect(p.security).toBe(true)
+    expect(p.notes?.text.length).toBe(UPDATE_NOTES_MAX_CHARS)
+    const md = prepareReleaseNotes(`${'y'.repeat(UPDATE_NOTES_MAX_CHARS + 500)}\n\nSicherheitsupdate: ja`, 'markdown', '1.4.42')
+    expect(md.security).toBe(true)
+    expect(md.notes?.text).not.toMatch(/Sicherheitsupdate/)
   })
   it('kommt ohne Notes aus', () => {
     expect(prepareReleaseNotes(null, 'markdown', '1.4.42')).toEqual({ notes: null, security: false })

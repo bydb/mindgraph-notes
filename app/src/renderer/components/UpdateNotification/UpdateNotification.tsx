@@ -27,7 +27,7 @@ export const UpdateNotification: React.FC = () => {
       text = t(state.security ? 'update.securityDownloading' : 'update.downloading', { version, percent })
       break
     case 'verifying':
-      text = t('update.verifying', { version })
+      text = t(state.security ? 'update.securityVerifying' : 'update.verifying', { version })
       break
     case 'ready':
       text = t(state.security && state.autoDownloaded ? 'update.securityReady' : 'update.ready', { version })

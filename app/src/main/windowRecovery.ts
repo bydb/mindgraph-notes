@@ -289,6 +289,9 @@ async function checkAfterWake(trigger: string): Promise<void> {
     // Electrons `unresponsive` braucht unbeantwortete Eingaben — ein hängendes Fenster, das
     // niemand anklickt, meldet es nie. Deshalb hier selbst fragen.
     if (!isAlive(win) || !hang) return
+    // Auch für windowTrouble() gilt das Fenster jetzt als hängend — `unresponsive` käme von
+    // Electron erst nach einer unbeantworteten Eingabe im Fenster, ein Klick ins Menü zählt nicht.
+    if (hang.generation() === generationAtStart) markTrouble(win, 'unresponsive')
     if (hang.generation() !== generationAtStart) {
       logLifecycle('wake-check', `${trigger}: Probe veraltet (Renderer inzwischen neu) — keine Rückfrage`)
       return
@@ -296,6 +299,7 @@ async function checkAfterWake(trigger: string): Promise<void> {
     hang.ask(`wake-check ${trigger}`, probeStarted)
     return
   }
+  if (windowTrouble(win) === 'unresponsive') markTrouble(win, null)
   logLifecycle('wake-check', `${trigger}: JS antwortet (${ms} ms), Neuzeichnen angestoßen, Sichtbarkeit nicht messbar; ${gpu}`)
 }
 

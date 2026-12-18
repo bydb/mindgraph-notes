@@ -143,6 +143,12 @@ describe('reduceUpdate: Neustart und Installer-Fehler', () => {
     expect(s.phase).toBe('installerFailed')
     expect(s.manualReason).toBe('installer-failed')
   })
+  it('nimmt eine späte Erfolgsmeldung des Installers nach abgelaufener Frist noch an', () => {
+    const failed = reduceUpdate({ ...ready, phase: 'verifying' }, { type: 'installer-failed', version: '1.4.42', releaseUrl: 'r' })
+    const late = reduceUpdate(failed, { type: 'installer-ready' })
+    expect(late.phase).toBe('ready')
+    expect(late.manualReason).toBeNull()
+  })
   it('nimmt einen allgemeinen Fehler nur beim Prüfen durch den Installer und beim Neustart an', () => {
     expect(reduceUpdate({ ...ready, phase: 'restarting' }, { type: 'error', reason: 'signature' }).phase).toBe('error')
     expect(reduceUpdate({ ...ready, phase: 'verifying' }, { type: 'error', reason: 'signature' }).phase).toBe('error')

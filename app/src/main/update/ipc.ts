@@ -73,7 +73,9 @@ function fromMainWindow(event: IpcMainInvokeEvent): boolean {
   return isMainFrameSender(event.senderFrame, win.webContents.mainFrame)
 }
 
-const isDevRun = (): boolean => process.env.NODE_ENV === 'development'
+// Entwicklungsfassung UND jeder ungepackte Start (`electron .`, Vorschau): electron-updater
+// arbeitet nur in der gepackten App und gibt sonst still nichts zurück — das sähe aus wie „aktuell“.
+const isDevRun = (): boolean => process.env.NODE_ENV === 'development' || !app.isPackaged
 
 // ── Absicherung gegen einen abstürzenden Installer (macOS, shared/updateHandover.ts) ──
 // electron-updater reicht ein geladenes Update unter macOS sofort an Squirrel weiter. Stürzt
@@ -137,35 +139,79 @@ function installerUnusable(): boolean {
   return installerSkipped() || _handoverFailedThisRun
 }
 
+// So lange darf der Installer nach „geladen“ entpacken und prüfen (üblich: 10 bis 90 Sekunden).
+// Meldet er sich in dieser Zeit weder mit Erfolg noch mit Fehler, stünde der Dialog sonst für
+// immer auf „Update wird geprüft …“.
+const HANDOVER_TIMEOUT_MS = 5 * 60 * 1000
+let _handoverTimer: NodeJS.Timeout | null = null
+// Die Übergabe wurde nur wegen der Frist für gescheitert erklärt (der Installer kann noch kommen).
+let _handoverTimedOut = false
+
+function stopHandoverTimer(): void {
+  if (_handoverTimer) clearTimeout(_handoverTimer)
+  _handoverTimer = null
+}
+
+// Die Übergabe an den Installer ist gescheitert: festhalten und im Fenster den Download anbieten.
+function failHandover(version: string, why: string): void {
+  stopHandoverTimer()
+  _handoverRunningFor = null
+  console.error('[AutoUpdate] Übergabe an den Installer gescheitert:', why)
+  writeHandover('failed', version)
+  // In diesem Lauf nicht noch einmal versuchen (der Vermerk selbst sperrt erst den nächsten).
+  _handoverFailedThisRun = true
+  _installRequested = false
+  // Vor dem allgemeinen Fehlerereignis der Bibliothek, das electron-updater für denselben
+  // Fehler gleich nachschickt — der Zustand lässt sich davon nicht überschreiben.
+  dispatchUpdate({ type: 'installer-failed', version, releaseUrl: releasePageUrl(version) })
+}
+
 function setupHandoverGuard(updater: import('electron-updater').AppUpdater): void {
   if (!handoverGuardActive) return
   // electron-updater meldet 'update-downloaded' unmittelbar VOR der Übergabe an Squirrel.
   updater.on('update-downloaded', (info) => {
     _handoverRunningFor = info.version
+    _handoverTimedOut = false
     writeHandover('started', info.version)
+    stopHandoverTimer()
+    _handoverTimer = setTimeout(() => {
+      _handoverTimer = null
+      if (_handoverRunningFor === null) return
+      _handoverTimedOut = true
+      failHandover(_handoverRunningFor, `keine Meldung nach ${HANDOVER_TIMEOUT_MS / 60000} Minuten`)
+    }, HANDOVER_TIMEOUT_MS)
+    _handoverTimer.unref?.()
   })
   // Squirrel hat entpackt und geprüft: Übergabe gelungen. ERST JETZT ist das Update bereit —
   // die Meldung von electron-updater oben kommt 10 bis 90 Sekunden früher.
   nativeUpdater.on('update-downloaded', () => {
+    stopHandoverTimer()
     _handoverRunningFor = null
     clearHandover()
+    // Kam die Meldung erst nach der Frist, war der Installer nur langsam: Sperre zurücknehmen.
+    if (_handoverTimedOut) {
+      _handoverTimedOut = false
+      _handoverFailedThisRun = false
+    }
     dispatchUpdate({ type: 'installer-ready' })
   })
-  // Squirrel meldet selbst einen Fehler: festhalten und im Fenster den Download anbieten.
-  nativeUpdater.on('error', (error) => {
+  // Squirrel findet im übergebenen Paket nichts zu installieren: die Übergabe ist gescheitert,
+  // auch wenn er es nicht als Fehler meldet.
+  nativeUpdater.on('update-not-available', () => {
     if (_handoverRunningFor === null) return
-    const version = _handoverRunningFor
-    _handoverRunningFor = null
-    console.error('[AutoUpdate] Installer meldet Fehler:', error?.message)
-    writeHandover('failed', version)
-    // In diesem Lauf nicht noch einmal versuchen (der Vermerk selbst sperrt erst den nächsten).
-    _handoverFailedThisRun = true
-    // Vor dem allgemeinen Fehlerereignis der Bibliothek, das electron-updater für denselben
-    // Fehler gleich nachschickt — der Zustand lässt sich davon nicht überschreiben.
-    dispatchUpdate({ type: 'installer-failed', version, releaseUrl: releasePageUrl(version) })
+    failHandover(_handoverRunningFor, 'Installer meldet „kein Update“')
+  })
+  // Squirrel meldet selbst einen Fehler — beim Entpacken (Übergabe läuft) oder erst beim
+  // Neustart: dann ist die Übergabe längst als gelungen abgehakt, der Zustand steht auf `restarting`.
+  nativeUpdater.on('error', (error) => {
+    const state = getUpdateState()
+    const version = _handoverRunningFor ?? (state.phase === 'restarting' ? state.version : null)
+    if (!version) return
+    failHandover(version, error?.message ?? 'unbekannter Fehler')
   })
   // Reguläres Beenden während der Übergabe ist kein Absturz.
   app.on('before-quit', () => {
+    stopHandoverTimer()
     if (_handoverRunningFor !== null) {
       _handoverRunningFor = null
       clearHandover()
@@ -285,7 +331,19 @@ async function checkViaGitHub(reason: 'platform' | 'dev'): Promise<void> {
   })
 }
 
-async function runCheck(source: CheckSource): Promise<UpdateState> {
+// Die gerade laufende Prüfung — wer ihr Ergebnis braucht (Systemdialog), wartet darauf.
+let _checkPromise: Promise<UpdateState> | null = null
+
+function runCheck(source: CheckSource): Promise<UpdateState> {
+  const promise = performCheck(source)
+  _checkPromise = promise
+  void promise.finally(() => {
+    if (_checkPromise === promise) _checkPromise = null
+  })
+  return promise
+}
+
+async function performCheck(source: CheckSource): Promise<UpdateState> {
   // Von der IT abgeschaltet: keine Verbindung zu GitHub (shared/updateCheckPolicy.ts).
   if (isUpdateCheckDisabledByEnv(process.env)) {
     if (source === 'manual') dispatchUpdate({ type: 'check-disabled' })
@@ -368,6 +426,8 @@ async function runInstall(): Promise<boolean> {
     return true
   } catch (error) {
     console.error('[AutoUpdate] Neustart fehlgeschlagen:', error)
+    // Nach neuem Prüfen und Laden darf der Neustart wieder versucht werden.
+    _installRequested = false
     dispatchUpdate({ type: 'error', reason: classifyUpdateError(error) })
     return false
   }
@@ -385,7 +445,10 @@ async function showNativeUpdateDialog(): Promise<void> {
   _nativeDialogOpen = true
   _pendingOpen = false
   try {
-    if (canCheck(getUpdateState().phase)) await runCheck('manual')
+    // Läuft schon eine Prüfung (Startprüfung, oder der Menüklick hat sie eben angestoßen),
+    // ihr Ergebnis abwarten — sonst stünde hier nur „Der Updater arbeitet gerade“.
+    if (_checkPromise) await _checkPromise.catch(() => undefined)
+    else if (canCheck(getUpdateState().phase)) await runCheck('manual')
     const state = getUpdateState()
     const spec = nativeUpdateDialog({
       state,
@@ -463,7 +526,7 @@ export function registerUpdateIpc(d: UpdateIpcDeps): void {
   })
 
   ipcMain.handle('update-check', async (event, source: unknown) => {
-    if (!fromMainWindow(event)) return getUpdateState()
+    if (!fromMainWindow(event)) return INITIAL_UPDATE_STATE
     return runCheck(source === 'startup' ? 'startup' : 'manual')
   })
 
@@ -479,7 +542,7 @@ export function registerUpdateIpc(d: UpdateIpcDeps): void {
 
   // Testschalter NUR in der Entwicklungsfassung: schiebt den Zustand in eine Phase, damit sich
   // Dialog und Hinweisleiste ohne echtes Release ansehen lassen. Lädt und installiert nichts.
-  if (isDevRun() && !app.isPackaged) {
+  if (process.env.NODE_ENV === 'development' && !app.isPackaged) {
     ipcMain.handle('update-dev-simulate', (event, phase: unknown, patch: unknown) => {
       if (!fromMainWindow(event)) return false
       if (typeof phase !== 'string' || !DEV_PHASES.includes(phase as UpdatePhase)) return false

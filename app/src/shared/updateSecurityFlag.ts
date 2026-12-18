@@ -77,19 +77,37 @@ export function stripSecurityFlagMarkdown(markdown: string): string {
   return lines.slice(0, last).join('\n').replace(/\s+$/, '')
 }
 
+// Die Kennzeichen-Zeile im rohen HTML: Doppelpunkt und Leerraum auch als Zeichenverweis.
+const FLAG_IN_HTML = /sicherheitsupdate(?::|&#0*58;|&#x0*3a;|&colon;)(?:\s|&nbsp;|&#0*160;|&#x0*a0;)*ja/gi
+const INLINE_TAGS = 'strong|b|em|i|u|code|span'
+
 /**
- * HTML: die Kennzeichen-Zeile am Ende entfernen. GitHub rendert sie als eigenen Absatz oder —
- * ohne Leerzeile davor — nach einem Umbruch im letzten Absatz.
+ * HTML: die Kennzeichen-Zeile am Ende entfernen — in jeder Form, in der hasSecurityFlag sie
+ * erkennt: als eigener Absatz oder Listenpunkt (auch in einem umschließenden Container, auch
+ * fett/kursiv ausgezeichnet) oder nach einem Umbruch im letzten Absatz.
  */
 export function stripSecurityFlagHtml(html: string): string {
   if (!hasSecurityFlag({ format: 'html', text: html })) return html
-  const flag = 'sicherheitsupdate:(?:\\s|&nbsp;)*ja'
-  const ownBlock = new RegExp(`<(p|div|li)(\\s[^>]*)?>\\s*${flag}\\s*</\\1>\\s*$`, 'i')
-  if (ownBlock.test(html)) return html.replace(ownBlock, '').replace(/\s+$/, '')
-  const afterBreak = new RegExp(`(?:<br\\s*/?>\\s*|\\n\\s*)${flag}\\s*(</[a-z0-9]+>\\s*)$`, 'i')
-  if (afterBreak.test(html)) return html.replace(afterBreak, '$1').replace(/\s+$/, '')
-  const bare = new RegExp(`${flag}\\s*$`, 'i')
-  return html.replace(bare, '').replace(/\s+$/, '')
+  let match: RegExpExecArray | null = null
+  for (const m of html.matchAll(FLAG_IN_HTML)) match = m
+  if (!match) return html
+  let head = html.slice(0, match.index)
+  let tail = html.slice(match.index + match[0].length)
+  // Hinter der Zeile dürfen nur noch schließende Tags stehen.
+  if (!/^(?:\s|<\/[a-z0-9]+\s*>)*$/i.test(tail)) return html
+  // Auszeichnung um die Zeile herum mitnehmen (<strong>…</strong>).
+  head = head.replace(new RegExp(`(?:<(?:${INLINE_TAGS})(?:\\s[^>]*)?>\\s*)+$`, 'i'), '')
+  tail = tail.replace(new RegExp(`^(?:\\s*</(?:${INLINE_TAGS})\\s*>)+`, 'i'), '')
+  const block = /<(p|div|li)(?:\s[^>]*)?>\s*$/i.exec(head)
+  if (block) {
+    // Eigener Block: samt öffnendem und schließendem Tag entfernen, äußere Container bleiben.
+    head = head.slice(0, block.index)
+    tail = tail.replace(new RegExp(`^\\s*</${block[1]}\\s*>`, 'i'), '')
+  } else {
+    // Letzte Zeile eines Absatzes: den Umbruch davor mit entfernen.
+    head = head.replace(/(?:<br\s*\/?>\s*|\n\s*)$/i, '')
+  }
+  return (head.replace(/\s+$/, '') + tail.replace(/^\s+/, '')).replace(/\s+$/, '')
 }
 
 export function stripSecurityFlag(notes: UpdateNotes | null): UpdateNotes | null {
