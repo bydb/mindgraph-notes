@@ -1363,7 +1363,8 @@ function bestItemLayout(layouts: LayoutInfo[], slide: PptxSlideInput): LayoutInf
   // Ohne ausdrückliche Wahl nur Karten-Layouts — keine Schritte (die nimmt man beim Namen) — außer die Anzahl passt genau.
   return layouts
     .filter(l => fitsGraphics(l, slide))
-    .filter(l => itemSlots(l).length >= nItems && (nItems > 0 ? itemSlots(l).length > 0 : contentSlots(l).length > 0 || !slide.body))
+    // Ohne Karten nie ein Karten-Layout: die Fläche bliebe leer, und die Prüfung unten wiese die Folie ab (agy F12).
+    .filter(l => itemSlots(l).length >= nItems && (nItems > 0 ? itemSlots(l).length > 0 : itemSlots(l).length === 0 && (contentSlots(l).length > 0 || !slide.body)))
     .filter(l => !needsExactCount(l) || itemSlots(l).length === nItems)
     .filter(l => l.placeholders.some(isTakeaway) === wantsBanner)
     .sort((a, b) => Number(needsExactCount(a)) - Number(needsExactCount(b)) || itemSlots(a).length - itemSlots(b).length)[0]
@@ -2102,6 +2103,19 @@ export async function buildPptxFromTemplate(templateBytes: Uint8Array, rawInput:
         if (hasText || !area) issues.push(`Folie ${n}: Layout "${layout.name}" hat keinen Platz für ein Bild — ein Layout mit Bild- oder zweitem Inhaltsbereich wählen`)
         else shapes.push(picXml(shapeId++, rid, s.image, null, meta, containBox(meta, area), 'fill'))
       }
+    }
+
+    // Halbe Folien abweisen (18.12.2026): Ein Modell teilte EINE Folie auf zwei auf — die eine trug
+    // nur Überschrift und Kernaussage auf einem Karten-Layout (Kartenfläche leer), die nächste nur
+    // die Karten ohne Überschrift. Beides sah fertig aus und wurde ohne Hinweis gebaut.
+    const titleSlot = layout.placeholders.find(p => p.type === 'title' || p.type === 'ctrTitle')
+    // Reine Bildfolien dürfen ohne Titel bleiben (agy F12).
+    const pictureOnly = !!s.image && !items.length && !(s.body ?? '').trim() && !(s.body2 ?? '').trim() && !(s.takeaway ?? '').trim() && !(s.subtitle ?? '').trim()
+    if (!title && titleSlot && !pictureOnly) {
+      issues.push(`Folie ${n}: kein Titel — jede Folie braucht ihren eigenen Titel. Gehört der Inhalt zur Folie davor, übergib Titel und Inhalt zusammen als EINE Folie`)
+    }
+    if (!items.length && itemSlots(layout).length > 0 && !needsExactCount(layout)) {
+      issues.push(`Folie ${n}: Layout "${layout.name}" hat ${itemSlots(layout).length} Karten-Plätze, die Folie nennt aber keine Karten (items) — die Fläche bliebe leer. Die Karten gehören in DIESELBE Folie wie Titel und Kernaussage; sonst ein Layout ohne Karten wählen`)
     }
 
     // Fußzeile

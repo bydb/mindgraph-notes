@@ -25,7 +25,8 @@ import {
   listFolderManifest, readFolderFile, collectFolderTable,
   resolveFolderName, countFolderTables, describeIncomplete, readImageForAgent, contextKindFromFilename, type FolderManifest
 } from './contextFiles'
-import { registerResult, registerDataset, getDataset, recordFolderFileRead, registerNoteSet, getNoteSet, type AgentRun } from './runRegistry'
+import { randomBytes } from 'crypto'
+import { MAX_REPLACEMENTS, registerResult, registerDataset, getDataset, recordFolderFileRead, registerNoteSet, getNoteSet, type AgentRun } from './runRegistry'
 import { scanNotes, toNoteSet, recheckEntries, addSemanticNotes } from './findNotes'
 import { todayIsoDate } from '../../shared/aiProvenance'
 /** Ab dieser Länge zeigt die Ergebnisvorschau nur den Anfang (noteAgent/ipc.ts, MAX_PREVIEW_CHARS). */
@@ -392,24 +393,59 @@ export function repairImageSrcAttributes(html: string, ctx: NoteAgentContext): s
   )
 }
 
+/** Fließtext-Formate, die die App nach einer abgeschnittenen Antwort aufteilen lässt (outputCut.ts). */
+const SPLIT_KINDS = new Set(['md', 'html', 'docx'])
+
 async function registerStagedResult(
   ctx: NoteAgentContext,
   fileName: string,
   kind: 'md' | 'xlsx' | 'docx' | 'txt' | 'csv' | 'html' | 'json' | 'png' | 'jpg' | 'pptx' | 'excalidraw',
   data: Buffer | string,
-  summary: string
+  summary: string,
+  // keep: dieses Ergebnis ersetzt nichts und wird nicht ersetzt (Sammelnotiz).
+  // noSplit: nach Vorlage gebaut — wird nie auf „Teil 1, Teil 2“ verteilt, bleibt also ersetzbar.
+  opts: { keep?: boolean; noSplit?: boolean } = {}
 ): Promise<ToolResult> {
-  const stagingPath = await writeStagingFile(ctx.run, fileName, data)
+  // Jedes Format gibt es nur einmal je Lauf — erzwungen, nicht nur im Prompt (18.12.2026): qwen4
+  // schrieb dieselbe Präsentation rund fünfzehnmal, am Ende standen vierzehn Karten da. Eine neue
+  // Fassung ERSETZT die vorige (so bleibt eine Korrektur möglich), höchstens MAX_REPLACEMENTS-mal.
+  // Ausgenommen (agy F10): Bilder (mehrere je Lauf sind gewollt), Sammelnotizen, über die Shell
+  // übergebene Dateien (tragen kein `replaceable`) und Fließtext, den die App nach einer
+  // abgeschnittenen Antwort selbst auf „Teil 1, Teil 2“ verteilen ließ.
+  const replaceable = kind !== 'png' && kind !== 'jpg' && !opts.keep && !(ctx.run.splitAllowed && !opts.noSplit && SPLIT_KINDS.has(kind))
+  const previous = replaceable ? [...ctx.run.results.values()].filter(r => r.kind === kind && !r.consumed && r.replaceable) : []
+  const replacedSoFar = ctx.run.replacedKinds?.get(kind) ?? 0
+  if (previous.length > 0 && replacedSoFar >= MAX_REPLACEMENTS) {
+    return err(`Die Datei "${previous[0].suggestedName}" steht schon und wurde bereits ${replacedSoFar}-mal ersetzt. Schreibe sie NICHT noch einmal. Beende den Auftrag jetzt mit deiner Abschlussantwort und nenne darin, was an der Datei noch nicht stimmt.`)
+  }
+  // Eigener Zwischenname je Ergebnis: zwei Karten mit gleichem Dateinamen (korrigierter „Teil 1“, Notiz
+  // neben gleichnamiger Sammelnotiz) teilten sich sonst EINE Datei — die zweite Karte lief nach dem
+  // Übernehmen der ersten ins Leere (agy F19). Angezeigt und übernommen wird `suggestedName`.
+  const stagingPath = await writeStagingFile(ctx.run, `res-${randomBytes(6).toString('hex')}${path.extname(fileName)}`, data)
   const entry = registerResult(ctx.run, {
     stagingPath,
     suggestedName: fileName,
     kind,
     summary,
-    sources: Array.from(ctx.run.sources)
+    sources: Array.from(ctx.run.sources),
+    replaceable
   })
   if (!entry) {
     await fs.rm(stagingPath, { force: true }).catch(() => undefined)
     return err('Lauf wurde abgebrochen — Ergebnis verworfen')
+  }
+  for (const old of previous) {
+    ctx.run.results.delete(old.resultId)
+    await fs.rm(old.stagingPath, { force: true }).catch(() => undefined)
+  }
+  if (previous.length > 0) {
+    (ctx.run.replacedKinds ??= new Map()).set(kind, replacedSoFar + 1)
+    const left = MAX_REPLACEMENTS - replacedSoFar - 1
+    return {
+      ok: true,
+      content: `Datei "${fileName}" wurde erzeugt (${summary}) und ERSETZT die vorige Fassung "${previous[0].suggestedName}" — der Nutzer sieht nur noch diese eine. ${left > 0 ? `Du kannst sie noch ${left}-mal ersetzen; tu das nur, wenn wirklich etwas falsch ist.` : 'Weiteres Ersetzen ist nicht mehr möglich.'} Sonst beende jetzt mit der Abschlussantwort.`,
+      display: `${fileName} — ${summary} (ersetzt die vorige Fassung)`
+    }
   }
   return {
     ok: true,
@@ -1362,7 +1398,7 @@ export function createNoteAgentRegistry(): ToolRegistry<NoteAgentContext> {
         set.complete ? '' : 'Suche unvollständig',
         built.markdown.length > NOTE_LIST_PREVIEW_CHARS ? 'Vorschau zeigt nur den Anfang' : ''
       ].filter(Boolean).join(' · ')
-      const res = await registerStagedResult(ctx, fileName, 'md', built.markdown, summary)
+      const res = await registerStagedResult(ctx, fileName, 'md', built.markdown, summary, { keep: true })
       const notes = [
         unknown.length ? `Nummern, die es in ${set.id} nicht gibt: ${unknown.map(n => `n${n}`).join(', ')}.` : '',
         bad.length ? `Nicht als Nummer lesbar: ${bad.join(', ')}.` : '',
@@ -1547,34 +1583,27 @@ export function createNoteAgentRegistry(): ToolRegistry<NoteAgentContext> {
           const parts = [`${words} Wörter`, `Vorlage ${path.basename(templateRel)}`]
           if (result.filled.length) parts.push(`Felder: ${result.filled.join(', ')}`)
           if (result.unfilled.length) parts.push(`leer geblieben: ${result.unfilled.join(', ')}`)
-          return registerStagedResult(ctx, fileName, 'docx', Buffer.from(result.bytes), parts.join(', '))
+          return registerStagedResult(ctx, fileName, 'docx', Buffer.from(result.bytes), parts.join(', '), { noSplit: true })
         } catch (e) {
           return err(`Vorlage konnte nicht gefüllt werden: ${e instanceof Error ? e.message : String(e)}`)
         }
       }
 
-      // markdownToDocx schreibt selbst — in eine temp-Datei im Staging rendern lassen.
-      const stagingPath = await writeStagingFile(ctx.run, fileName, '')
-      // Provenienz explizit: das Agenten-Markdown trägt kein Frontmatter, aus dem
-      // markdownToDocx das Modell sonst zieht (gleiche Kennzeichnung wie write_html).
-      await markdownToDocx(markdown, stagingPath, { aiModel: ctx.run.model })
-      await fs.rm(stagingPath + '.tmp', { force: true }).catch(() => undefined)
-      const entry = registerResult(ctx.run, {
-        stagingPath,
-        suggestedName: fileName,
-        kind: 'docx',
-        summary: `${markdown.split(/\s+/).length} Wörter`,
-        sources: Array.from(ctx.run.sources)
-      })
-      if (!entry) {
-        await fs.rm(stagingPath, { force: true }).catch(() => undefined)
-        return err('Lauf wurde abgebrochen — Ergebnis verworfen')
+      // markdownToDocx schreibt selbst — in eine eigene Zwischendatei rendern lassen und dann wie
+      // jedes andere Ergebnis ablegen (eine Fassung je Format, agy F11). Nicht unter dem Zielnamen
+      // rendern: dort kann die vorige Fassung liegen.
+      const renderPath = await writeStagingFile(ctx.run, `.render-${randomBytes(6).toString('hex')}.docx`, '')
+      let bytes: Buffer
+      try {
+        // Provenienz explizit: das Agenten-Markdown trägt kein Frontmatter, aus dem
+        // markdownToDocx das Modell sonst zieht (gleiche Kennzeichnung wie write_html).
+        await markdownToDocx(markdown, renderPath, { aiModel: ctx.run.model })
+        bytes = await fs.readFile(renderPath)
+      } finally {
+        await fs.rm(renderPath + '.tmp', { force: true }).catch(() => undefined)
+        await fs.rm(renderPath, { force: true }).catch(() => undefined)
       }
-      return {
-        ok: true,
-        content: `Datei "${fileName}" wurde erzeugt. Sie wird dem Nutzer zur Übernahme angezeigt. Erzeuge sie NICHT erneut.`,
-        display: `${fileName} — Word-Dokument`
-      }
+      return registerStagedResult(ctx, fileName, 'docx', bytes, `${markdown.split(/\s+/).length} Wörter`)
     }
   })
 
@@ -1647,7 +1676,7 @@ export function createNoteAgentRegistry(): ToolRegistry<NoteAgentContext> {
         const filled = await fillDocxTableCells(new Uint8Array(templateBytes), entries)
         const fileName = sanitizeOutputFileName(rawName, '.docx')
         ctx.run.sources.add(templateRel)
-        return registerStagedResult(ctx, fileName, 'docx', Buffer.from(filled), `${entries.length} Formularfelder aus Vorlage ${path.basename(templateRel)}`)
+        return registerStagedResult(ctx, fileName, 'docx', Buffer.from(filled), `${entries.length} Formularfelder aus Vorlage ${path.basename(templateRel)}`, { noSplit: true })
       } catch (e) {
         return err(e instanceof Error ? e.message : String(e))
       }

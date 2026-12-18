@@ -45,6 +45,9 @@ export interface AgentResultEntry {
   summary: string
   sources: string[]
   consumed: boolean
+  /** Nur solche Ergebnisse ersetzt eine neuere Fassung desselben Formats (skills.ts, registerStagedResult).
+   *  Nicht gesetzt bei Shell-Übergaben, Sammelnotizen, Bildern und Teilen eines aufgeteilten Textes. */
+  replaceable?: boolean
 }
 
 // Renderer-sichtbare Form — bewusst ohne Pfade.
@@ -104,6 +107,19 @@ export interface AgentRun {
   // angehobenem Kontextfenster (shared/folderCoverage.ts). `coverageAsked`: die eine Rückfrage kam schon.
   folderFilesRead: Map<string, Set<string>>
   coverageAsked?: boolean
+  // Dazwischenreden (shared/agentInterjection.ts): Hinweise des Nutzers, die auf den nächsten
+  // Modellaufruf warten. Der Loop leert die Liste, wenn er sie zustellt.
+  interjections?: string[]
+  // Wie oft ein Format in diesem Lauf schon durch eine neuere Fassung ersetzt wurde (skills.ts).
+  replacedKinds?: Map<string, number>
+  // Die App hat dem Modell nach einer abgeschnittenen Antwort erlaubt, Fließtext auf mehrere Dateien
+  // gleichen Formats zu verteilen (outputCut.ts) — dann ersetzt Teil 2 nicht Teil 1.
+  splitAllowed?: boolean
+  // Zugestellte Hinweise des Nutzers: das Verdichten soll sie wie den Auftrag berücksichtigen.
+  deliveredInterjections?: string[]
+  // „Erst abstimmen“ (shared/agentPlanFirst.ts): erster Durchgang ohne Schreibwerkzeuge, endet mit
+  // Entwurf und Fragen. Nie im Folgelauf und nie im Recherche-Lauf gesetzt.
+  planFirst?: boolean
   // Ordner, die folder_digest ganz ausgewertet hat — nur DIESE gelten für die Lese-Abdeckung als erledigt (Codex F12).
   digestedFolders?: Set<string>
   // Ordner, für die collect_table bereits gelaufen ist — danach sind gezielte
@@ -339,6 +355,7 @@ export function finishRun(run: AgentRun, status: Exclude<AgentRunStatus, 'runnin
   if (run.status === 'running') run.status = status
   activityEnds.get(run.runId)?.()
   activityEnds.delete(run.runId)
+  const hasKind = (kind: string): boolean => [...run.results.values()].some(r => r.kind === kind)
   // Fortsetzbar ist nur der zuletzt beendete Lauf eines Fensters — und nur ein erfolgreicher
   // ohne Webrecherche. Der Stand liegt NEBEN dem Lauf, weil ein Lauf, dessen Karten alle
   // entschieden sind, sofort aus der Registry fällt (pruneRunIfConsumed) — genau dann will
@@ -360,7 +377,14 @@ export function finishRun(run: AgentRun, status: Exclude<AgentRunStatus, 'runnin
       ...(run.skillBlocks?.size ? { skillBlocks: new Map(run.skillBlocks) } : {}),
       ...(run.foreignData ? { foreignData: run.foreignData } : {}),
       ...(run.mcpServers?.length ? { mcpServers: run.mcpServers } : {}),
-      ...(run.rules ? { rules: run.rules } : {})
+      ...(run.rules ? { rules: run.rules } : {}),
+      sources: [...run.sources],
+      ...(run.htmlSourceStyles ? { htmlSourceStyles: run.htmlSourceStyles } : {}),
+      skillsUsed: [...run.skillsUsed],
+      // Nur solange die verlangte Datei noch fehlt: sonst meldete ein Folgelauf, der nur eine
+      // Begleitnotiz schreibt, „keine Präsentation entstanden“ (agy F17).
+      ...(run.expectedPptxSkill && !hasKind('pptx') ? { expectedPptxSkill: run.expectedPptxSkill } : {}),
+      ...(run.expectedMindmapSkill && !hasKind('excalidraw') ? { expectedMindmapSkill: run.expectedMindmapSkill } : {})
     })
   } else {
     continuations.delete(run.senderId)
@@ -370,6 +394,13 @@ export function finishRun(run: AgentRun, status: Exclude<AgentRunStatus, 'runnin
 }
 
 export interface RunContinuation {
+  /** Gelesenes aus dem Vorgänger, das der Folgelauf nicht erneut liest, aber für Karte, Formathinweis
+   *  und Zeitbilanz braucht — tragend nach „Erst abstimmen“, wo Runde 1 liest und Runde 2 baut (agy F03). */
+  sources?: string[]
+  htmlSourceStyles?: string
+  skillsUsed?: Array<{ id: string; label: string }>
+  expectedPptxSkill?: string
+  expectedMindmapSkill?: string
   /** Regelwerk des Vorgängers: Kennungen und Lesestand gelten im Folgelauf weiter. */
   rules?: AgentRulesRunState
   runId: string
@@ -407,6 +438,28 @@ export function inheritContinuation(run: AgentRun, prev: RunContinuation): void 
   if (prev.digestedFolders?.size) run.digestedFolders = new Set(prev.digestedFolders)
   for (const folder of prev.collectedFolders) run.collectedFolders.add(folder)
   if (prev.skillBlocks?.size) run.skillBlocks = new Map(prev.skillBlocks)
+  for (const src of prev.sources ?? []) run.sources.add(src)
+  if (prev.htmlSourceStyles && !run.htmlSourceStyles) run.htmlSourceStyles = prev.htmlSourceStyles
+  for (const skill of prev.skillsUsed ?? []) if (!run.skillsUsed.some(s => s.id === skill.id)) run.skillsUsed.push(skill)
+  if (prev.expectedPptxSkill && !run.expectedPptxSkill) run.expectedPptxSkill = prev.expectedPptxSkill
+  if (prev.expectedMindmapSkill && !run.expectedMindmapSkill) run.expectedMindmapSkill = prev.expectedMindmapSkill
+}
+
+/** Wie oft eine neuere Fassung desselben Formats die vorige ersetzen darf (drei Fassungen je Lauf). */
+export const MAX_REPLACEMENTS = 2
+
+/** Kann ein Hinweis des Nutzers in diesem Lauf noch etwas bewirken? Nein, sobald ein Ergebnis
+ *  steht, das sich nicht mehr ersetzen lässt (Web-Lauf: genau ein Ergebnis). Bilder zählen nicht —
+ *  sie entstehen VOR dem eigentlichen Ergebnis (agy F07). Loop und Handler fragen dieselbe Funktion. */
+export function interjectionsClosed(run: AgentRun): boolean {
+  if (run.web) return run.web.wrote
+  // Nach erlaubtem Aufteilen schreibt der Agent noch weitere Teile (agy F18).
+  if (run.splitAllowed) return false
+  // Nur was der Agent selbst als Ergebnis geschrieben hat: über die Shell übergebene Dateien tragen
+  // kein `replaceable` und sagen nichts darüber, ob noch etwas kommt.
+  const fixed = [...run.results.values()].filter(r => r.kind !== 'png' && r.kind !== 'jpg' && r.replaceable !== undefined)
+  if (fixed.length === 0) return false
+  return fixed.every(r => !r.replaceable || (run.replacedKinds?.get(r.kind) ?? 0) >= MAX_REPLACEMENTS)
 }
 
 /** Stand zum Fortsetzen — nur für denselben Absender und genau diesen Lauf. Nur lesen:

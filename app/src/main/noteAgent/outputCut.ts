@@ -43,6 +43,11 @@ const SPLIT_ADVICE =
   'Das gilt nur für Fließtext (Notiz, HTML-Seite, Word-Dokument ohne Vorlage) — nie für Zeichnungen, Präsentationen, Tabellen, Formulare oder Dokumente nach Vorlage. ' +
   'Für diese Teile gilt die Regel „höchstens zwei Dateien, jedes Format nur einmal“ nicht; ein weiteres verlangtes Ergebnis (z. B. eine Zeichnung) erstellst du danach trotzdem.'
 
+/** Bekommt ein abgeschnittener Aufruf dieses Werkzeugs den Rat zum Aufteilen? Nur dann darf Teil 2 neben Teil 1 stehen. */
+export function splitAdviceApplies(toolName: string): boolean {
+  return SPLITTABLE_TOOLS.has(toolName)
+}
+
 /** Antwort an jeden abgeschnittenen Werkzeugaufruf (Rolle `tool`). */
 export function cutToolCallMessage(toolName: string, opts: { allowSplit?: boolean } = {}): string {
   return (

@@ -962,3 +962,47 @@ describe('MindGraph-Hausstil-Vorlage', () => {
     expect(info.layouts[2].areas).toBeUndefined()
   })
 })
+
+describe('halbe Folien (18.12.2026)', () => {
+  const build = async (slides: unknown[]) => {
+    const fs = await import('fs/promises')
+    const { fileURLToPath } = await import('url')
+    const template = await fs.readFile(fileURLToPath(new URL('../../resources/starter-skills/praesentation-nach-vorlage/MindGraph-Hausstil.pptx', import.meta.url)))
+    return buildPptxFromTemplate(template, { slides } as never)
+  }
+  const issuesOf = async (slides: unknown[]): Promise<string[]> => {
+    try { await build(slides); return [] } catch (e) { return e instanceof PptxInputError ? e.issues : [String(e)] }
+  }
+
+  it('lehnt ein Karten-Layout ohne Karten und eine Folie ohne Titel ab', async () => {
+    const issues = await issuesOf([
+      { title: 'Start', subtitle: 'Untertitel' },
+      { title: 'Vier Kriterien', layout: 'Vier Karten mit Kernaussage', takeaway: 'Ein Kriterium genügt.' },
+      { layout: 'Vier Karten', items: [{ title: 'A', text: 'a' }, { title: 'B', text: 'b' }, { title: 'C', text: 'c' }, { title: 'D', text: 'd' }] }
+    ])
+    expect(issues.some(i => i.startsWith('Folie 2:') && i.includes('keine Karten'))).toBe(true)
+    expect(issues.some(i => i.startsWith('Folie 3: kein Titel'))).toBe(true)
+  })
+
+  it('baut dieselbe Folie, wenn Titel, Karten und Kernaussage zusammenstehen', async () => {
+    const issues = await issuesOf([
+      { title: 'Start', subtitle: 'Untertitel' },
+      { title: 'Vier Kriterien', layout: 'Vier Karten mit Kernaussage', takeaway: 'Ein Kriterium genügt.', items: [{ title: 'A', text: 'a' }, { title: 'B', text: 'b' }, { title: 'C', text: 'c' }, { title: 'D', text: 'd' }] }
+    ])
+    expect(issues).toEqual([])
+  })
+
+  it('eine reine Bildfolie darf ohne Titel bleiben, und die Automatik wählt ohne Karten kein Karten-Layout (agy F12)', async () => {
+    const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=='
+    const fs = await import('fs/promises')
+    const { fileURLToPath } = await import('url')
+    const template = await fs.readFile(fileURLToPath(new URL('../../resources/starter-skills/praesentation-nach-vorlage/MindGraph-Hausstil.pptx', import.meta.url)))
+    const tryBuild = async (slides: unknown[], extra: Record<string, unknown> = {}): Promise<string[]> => {
+      try { await buildPptxFromTemplate(template, { slides, ...extra } as never); return [] } catch (e) { return e instanceof PptxInputError ? e.issues : [String(e)] }
+    }
+    const statement = await tryBuild([{ title: 'Start', subtitle: 'U' }, { title: 'Fazit', takeaway: 'Ein Satz.' }])
+    expect(statement).toEqual([])
+    const picture = await tryBuild([{ title: 'Start', subtitle: 'U' }, { image: 'foto.png' }], { images: { 'foto.png': Buffer.from(png, 'base64') } })
+    expect(picture.filter(i => i.includes('kein Titel'))).toEqual([])
+  })
+})

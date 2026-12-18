@@ -5,6 +5,7 @@
 // unter der Notiz und Agent-Tab). Zwei Implementierungen derselben Karten wären
 // zwei Orte für dieselben Fehler.
 
+import { AgentAnswerText } from './AgentAnswerText'
 import { AgentRulesCheck } from './AgentRulesCheck'
 import { useUIStore } from '../../stores/uiStore'
 import { computerStepLabel } from '../../../shared/computerControl'
@@ -17,6 +18,7 @@ import { SkillReferencePrompt } from './SkillReferencePrompt'
 import type { AcceptOpenTarget, AgentRunUiState } from '../../stores/noteAgentStore'
 import { contextGauge, type ContextSnapshot } from '../../../shared/contextBudget'
 import type { McpRunProvenance } from '../../../shared/types'
+import { endsWithQuestion } from '../../../shared/agentClosingQuestion'
 
 export interface AgentPreviewResponse {
   success: boolean
@@ -37,6 +39,8 @@ interface Props {
   onRemember: (text: string) => Promise<{ success: boolean; relPath?: string; error?: string }>
   /** Antwort auf die letzte Nachricht — setzt den Lauf mit allem bisher Gelesenen fort. */
   onContinue?: (answer: string) => Promise<boolean>
+  /** Dazwischenreden: Hinweis an den laufenden Lauf — kommt vor dem nächsten Arbeitsschritt beim Agenten an. */
+  onInterject?: (text: string) => Promise<{ ok: true } | { ok: false; code: string }>
 }
 
 /**
@@ -167,7 +171,7 @@ function ContextMeter({ context, running, turns, hitTurnLimit }: { context: Cont
   )
 }
 
-export function AgentRunPanel({ run, onCancel, onAccept, onDiscard, onPreview, onDismiss, onRemember, onContinue }: Props) {
+export function AgentRunPanel({ run, onCancel, onAccept, onDiscard, onPreview, onDismiss, onRemember, onContinue, onInterject }: Props) {
   const { t } = useTranslation()
   const en = useUIStore(st => st.language) === 'en'
   const finalText = useAgentFinalText(run)
@@ -175,17 +179,78 @@ export function AgentRunPanel({ run, onCancel, onAccept, onDiscard, onPreview, o
   // wie ein Hänger aus; mit Uhr sieht man, dass etwas passiert und wie lange schon.
   const elapsed = useElapsedLabel(run.startedAt, run.phase === 'running')
 
-  const pluginClaims = usePluginEditorClaims(run.results.some(r => isPluginResultFormat(r.suggestedName)))
+  const pluginClaims = usePluginEditorClaims([...run.results, ...(run.earlier ?? [])].some(r => isPluginResultFormat(r.suggestedName)))
 
   // Antworten und weitermachen: nur nach einem erfolgreichen Lauf ohne Webrecherche (dort gilt
   // „genau ein Ergebnis“). Offene Karten zuerst entscheiden — der Folgelauf ersetzt die Anzeige.
   const [replyText, setReplyText] = useState('')
   const canContinue = !!onContinue && run.phase === 'review' && run.outcome === 'ok' && !run.webResearch
-  const openCards = run.results.some(r => r.state === 'pending')
+  // Karten früherer Durchgänge, die beim Antworten offen waren — weiter übernehmbar.
+  const earlier = run.earlier ?? []
+  const openCards = [...run.results, ...earlier].some(r => r.state === 'pending')
+  // Das Feld wächst mit dem Text; „Größer“ gibt Platz für längere Antworten (mehrere Punkte, Stilvorgaben).
+  const [replyLarge, setReplyLarge] = useState(false)
+  // Arbeitsschritte sind eingeklappt: während des Laufs steht nur der jüngste da, danach nur die Zahl.
+  const [stepsOpen, setStepsOpen] = useState(false)
+  // Nach „Erst abstimmen“ ist die Antwort der nächste Schritt: Feld gleich groß zeigen.
+  const awaitsPlanAnswer = run.planFirst === true && run.phase === 'review' && run.outcome === 'ok'
+  useEffect(() => { if (awaitsPlanAnswer) setReplyLarge(true) }, [awaitsPlanAnswer])
+  const replyRef = useRef<HTMLTextAreaElement>(null)
+  const asksBack = run.outcome === 'ok' && endsWithQuestion(run.text || '')
+  useEffect(() => {
+    const el = replyRef.current
+    if (!el) return
+    el.style.height = 'auto'
+    el.style.height = `${el.scrollHeight + 2}px`
+  }, [replyText, replyLarge, canContinue])
+  // Dazwischenreden während des Laufs. Was beim Laufende noch nicht angekommen ist, wandert ins
+  // Antwortfeld — der Nutzer soll nie ins Leere geschrieben haben.
+  const [noteText, setNoteText] = useState('')
+  const [noteError, setNoteError] = useState('')
+  const noteRef = useRef<HTMLTextAreaElement>(null)
+  const waitingNotes = (run.interjections ?? []).filter(i => !i.delivered)
+  // Sperren gegen doppeltes Enter/Doppelklick, solange der Aufruf läuft (agy F13).
+  const sendingNote = useRef(false)
+  const sendingReply = useRef(false)
+  const submitNote = async () => {
+    if (!onInterject || !noteText.trim() || sendingNote.current) return
+    sendingNote.current = true
+    try {
+      const res = await onInterject(noteText.trim())
+      if (res.ok) { setNoteText(''); setNoteError(''); return }
+      setNoteError(t(res.code === 'too-long' ? 'aiBar.agent.noteTooLong' : res.code === 'too-many' ? 'aiBar.agent.noteTooMany' : res.code === 'too-late' ? 'aiBar.agent.noteTooLate' : 'aiBar.agent.noteNotRunning'))
+    } finally { sendingNote.current = false }
+  }
+  // Neuer Lauf: angefangener Hinweis, Fehlertext und Feldgröße des vorigen bleiben nicht stehen.
+  useEffect(() => {
+    setNoteText('')
+    setNoteError('')
+    // Nicht pauschal zuklappen: beim Wiederkommen in den Tab läuft dieser Effekt auch, und beim Abstimmen bleibt das Feld groß (agy F20).
+    setReplyLarge(awaitsPlanAnswer)
+    setStepsOpen(false)
+  }, [run.runId])
+  useEffect(() => {
+    const el = noteRef.current
+    if (!el) return
+    el.style.height = 'auto'
+    el.style.height = `${el.scrollHeight + 2}px`
+  }, [noteText, run.phase])
+  const missedNotes = run.phase === 'review' ? waitingNotes.map(i => i.text) : []
+  const missedKey = missedNotes.join('\n\n')
+  const prefilledFor = useRef<string | null>(null)
+  useEffect(() => {
+    if (!missedKey || prefilledFor.current === run.runId) return
+    prefilledFor.current = run.runId
+    setReplyText(cur => (cur.trim() ? cur : missedKey))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [missedKey, run.runId])
   const submitReply = async () => {
-    if (!onContinue || !replyText.trim() || openCards) return
-    // Nur bei gestartetem Folgelauf leeren — sonst wäre die Antwort nach einer Ablehnung weg.
-    if (await onContinue(replyText.trim())) setReplyText('')
+    if (!onContinue || !replyText.trim() || sendingReply.current) return
+    sendingReply.current = true
+    try {
+      // Nur bei gestartetem Folgelauf leeren — sonst wäre die Antwort nach einer Ablehnung weg.
+      if (await onContinue(replyText.trim())) setReplyText('')
+    } finally { sendingReply.current = false }
   }
 
   // Mitlernen (Stufe 3): Merksatz-Eingabe in der Review-Phase.
@@ -296,7 +361,12 @@ export function AgentRunPanel({ run, onCancel, onAccept, onDiscard, onPreview, o
       {run.context && <ContextMeter context={run.context} running={run.phase === 'running'} turns={run.turns} hitTurnLimit={run.phase !== 'running' && run.hitMaxIterations} />}
       {run.steps.length > 0 && (
         <div className="ai-bar-agent-steps">
-          {run.steps.map(s => (
+          <button type="button" className="ai-bar-agent-steps-toggle" aria-expanded={stepsOpen} onClick={() => setStepsOpen(o => !o)}>
+            <span className={`ai-bar-agent-steps-caret ${stepsOpen ? 'is-open' : ''}`} aria-hidden="true" />
+            {t('aiBar.agent.stepsTitle')} · {run.steps.length}
+            <span className="ai-bar-agent-steps-action">{t(stepsOpen ? 'aiBar.agent.stepsHide' : 'aiBar.agent.stepsShow')}</span>
+          </button>
+          {(stepsOpen ? run.steps : run.phase === 'running' ? run.steps.slice(-1) : []).map(s => (
             <div key={s.seq} className="ai-bar-agent-step" style={s.skill === 'shell_execute' || s.skill.startsWith('mcp__') ? { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 240, overflowY: 'auto' } : undefined} title={s.skill}>{s.seq}. {computerStepLabel(s.skill, en ? 'en' : 'de') ?? agentStepLabel(s.skill, en ? 'en' : 'de') ?? s.skill}{s.summary ? ` — ${s.summary}` : ''}</div>
           ))}
         </div>
@@ -310,25 +380,72 @@ export function AgentRunPanel({ run, onCancel, onAccept, onDiscard, onPreview, o
           <button type="button" className="ai-bar-cancel" onClick={onCancel}>{t('aiBar.cancel')}</button>
         </div>
       )}
+      {run.phase === 'running' && onInterject && (
+        <div className="ai-bar-agent-reply ai-bar-agent-note">
+          <div className="ai-bar-agent-reply-head">
+            <span className="ai-bar-agent-reply-title">{t('aiBar.agent.noteTitle')}</span>
+          </div>
+          <textarea
+            ref={noteRef}
+            className="ai-bar-context-search ai-bar-agent-reply-input"
+            rows={2}
+            placeholder={t('aiBar.agent.notePlaceholder')}
+            value={noteText}
+            onChange={e => { setNoteText(e.target.value); setNoteError('') }}
+            onKeyDown={e => {
+              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void submitNote() }
+            }}
+          />
+          <div className="ai-bar-agent-reply-foot">
+            <span className="ai-bar-agent-reply-hint">{noteError || t('aiBar.agent.noteHint')}</span>
+            <button type="button" className="ai-bar-send" onClick={() => void submitNote()} disabled={!noteText.trim()}>
+              {t('aiBar.agent.noteSend')}
+            </button>
+          </div>
+          {waitingNotes.map((n, i) => (
+            <div key={i} className="ai-bar-agent-note-waiting">{t('aiBar.agent.noteWaiting')}: {n.text}</div>
+          ))}
+        </div>
+      )}
       {run.phase === 'review' && (
         <>
-          {finalText && <div className="ai-bar-agent-text">{finalText}</div>}
+          {finalText && (run.outcome === 'ok'
+            ? <AgentAnswerText text={finalText} plan={run.planFirst === true} />
+            : <div className="ai-bar-agent-text">{finalText}</div>)}
+          {missedNotes.length > 0 && (
+            <div className="ai-bar-agent-note-missed">
+              {t(canContinue ? 'aiBar.agent.noteMissed' : 'aiBar.agent.noteMissedNoReply')}
+              {missedNotes.map((n, i) => <div key={i} className="ai-bar-agent-note-waiting">{n}</div>)}
+            </div>
+          )}
           {canContinue && (
-            <div className="ai-bar-agent-reply">
-              <div className="ai-bar-agent-remember">
-                <input
-                  className="ai-bar-context-search"
-                  placeholder={t('aiBar.agent.replyPlaceholder')}
-                  value={replyText}
-                  disabled={openCards}
-                  onChange={e => setReplyText(e.target.value)}
-                  onKeyDown={e => { if (e.key === 'Enter') void submitReply() }}
-                />
-                <button type="button" className="ai-bar-send" onClick={() => void submitReply()} disabled={!replyText.trim() || openCards}>
-                  {t('aiBar.agent.reply')}
+            <div className={replyLarge ? 'ai-bar-agent-reply ai-bar-agent-reply-large' : 'ai-bar-agent-reply'}>
+              <div className="ai-bar-agent-reply-head">
+                <span className="ai-bar-agent-reply-title">
+                  {t(awaitsPlanAnswer ? 'aiBar.agent.replyTitlePlan' : asksBack ? 'aiBar.agent.replyTitleQuestion' : 'aiBar.agent.replyTitle')}
+                </span>
+                <button type="button" className="agent-card-link-btn" aria-expanded={replyLarge} onClick={() => setReplyLarge(v => !v)}>
+                  {t(replyLarge ? 'aiBar.agent.replyShrink' : 'aiBar.agent.replyEnlarge')}
                 </button>
               </div>
-              {openCards && <div className="ai-bar-agent-reply-hint">{t('aiBar.agent.replyBlocked')}</div>}
+              <textarea
+                ref={replyRef}
+                className="ai-bar-context-search ai-bar-agent-reply-input"
+                rows={replyLarge ? 8 : 2}
+                placeholder={t(awaitsPlanAnswer ? 'aiBar.agent.replyPlaceholderPlan' : 'aiBar.agent.replyPlaceholder')}
+                value={replyText}
+                onChange={e => setReplyText(e.target.value)}
+                onKeyDown={e => {
+                  // Enter sendet, Umschalt+Enter macht eine neue Zeile; nicht während einer Zeicheneingabe (IME).
+                  if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void submitReply() }
+                }}
+              />
+              <div className="ai-bar-agent-reply-foot">
+                <span className="ai-bar-agent-reply-hint">{openCards ? t('aiBar.agent.replyKeepsCards') : t('aiBar.agent.replyKeys')}</span>
+                <button type="button" className="ai-bar-send" onClick={() => void submitReply()} disabled={!replyText.trim()}>
+                  {t(awaitsPlanAnswer ? 'aiBar.agent.replyBuild' : 'aiBar.agent.reply')}
+                </button>
+              </div>
             </div>
           )}
           {/* Webrecherche-Provenienz: „N Suchen · M Seiten" inkl. Fehlversuchen (P1-1). */}
@@ -355,8 +472,9 @@ export function AgentRunPanel({ run, onCancel, onAccept, onDiscard, onPreview, o
           )}
           {run.mcp && <McpProvenanceBlock mcp={run.mcp} />}
           {run.rules && run.results.length > 0 && <AgentRulesCheck status={run.rules} />}
-          {run.results.map(r => (
+          {[...run.results, ...earlier].map(r => (
             <div key={r.resultId} className="ai-bar-agent-card">
+              {r.fromRunId && <div className="ai-bar-agent-card-earlier">{t('aiBar.agent.earlierCard')}</div>}
               <div className="ai-bar-agent-card-head">
                 <span className="ai-bar-agent-card-name" title={r.suggestedName}>{r.suggestedName}</span>
                 <span className="ai-bar-agent-card-meta">{r.summary}</span>

@@ -22313,6 +22313,11 @@ details.callout[open] > summary.callout-title .callout-fold-indicator::after {
 .ai-bar-agent-context-tight .ai-bar-agent-context-note,
 .ai-bar-agent-context-full .ai-bar-agent-context-note { color: var(--ctx-color); }
 .ai-bar-agent-steps { display: flex; flex-direction: column; gap: 2px; }
+.ai-bar-agent-steps-toggle { display: flex; align-items: center; gap: 6px; padding: 2px 0; border: 0; background: none; font: inherit; font-size: 12px; color: var(--text-secondary); cursor: pointer; text-align: left; }
+.ai-bar-agent-steps-toggle:hover { color: var(--text-primary); }
+.ai-bar-agent-steps-caret { width: 0; height: 0; border-left: 5px solid currentColor; border-top: 4px solid transparent; border-bottom: 4px solid transparent; transition: transform .12s; }
+.ai-bar-agent-steps-caret.is-open { transform: rotate(90deg); }
+.ai-bar-agent-steps-action { margin-left: auto; color: var(--accent-color); }
 .ai-bar-agent-step {
   font-size: 11px;
   color: var(--text-secondary);
@@ -22324,6 +22329,21 @@ details.callout[open] > summary.callout-title .callout-fold-indicator::after {
 .ai-bar-agent-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .ai-bar-agent-working { font-size: 12px; color: var(--text-secondary); }
 .ai-bar-agent-text { font-size: 12px; color: var(--text-primary); line-height: 1.5; white-space: pre-wrap; }
+/* Abschlussantwort des Agenten als formatierter Text; nach „Erst abstimmen“ mit zwei Flächen. */
+.agent-answer { display: flex; flex-direction: column; gap: 10px; font-size: 13px; line-height: 1.55; color: var(--text-primary); max-width: 76ch; }
+.agent-answer-md > :first-child { margin-top: 0; }
+.agent-answer-md > :last-child { margin-bottom: 0; }
+.agent-answer-md p { margin: 0 0 8px; }
+.agent-answer-md h1, .agent-answer-md h2, .agent-answer-md h3, .agent-answer-md h4 { font-size: 13px; font-weight: 650; margin: 12px 0 6px; }
+.agent-answer-md ol, .agent-answer-md ul { margin: 0 0 8px; padding-left: 22px; }
+.agent-answer-md li { margin: 0 0 6px; }
+.agent-answer-md li::marker { color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.agent-answer-md code { font-size: 12px; padding: 1px 4px; border-radius: 4px; background: var(--bg-secondary); }
+.agent-answer-part { padding: 12px 14px; border: 1px solid var(--border-color); border-radius: var(--radius-md); background: var(--bg-secondary); }
+.agent-answer-questions { border-color: color-mix(in srgb, var(--accent-color) 35%, var(--border-color)); background: color-mix(in srgb, var(--accent-color) 6%, var(--bg-primary)); }
+.agent-answer-label { font-size: 11px; font-weight: 650; letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-secondary); margin-bottom: 8px; }
+.agent-answer-questions .agent-answer-label { color: var(--accent-color); }
+.agent-answer-draft .agent-answer-md li strong:first-child { color: var(--text-primary); }
 .ai-bar-agent-card {
   display: flex;
   flex-direction: column;
@@ -22382,6 +22402,14 @@ details.callout[open] > summary.callout-title .callout-fold-indicator::after {
 /* Antworten und weitermachen: direkt unter dem Schlusstext, abgesetzt wie eine Antwortzeile */
 .ai-bar-agent-reply { display: flex; flex-direction: column; gap: 4px; padding: 8px 0 4px; border-top: 1px solid var(--border-color); }
 .ai-bar-agent-reply-hint { font-size: 11px; color: var(--text-secondary); }
+.ai-bar-agent-reply { gap: 6px; }
+.ai-bar-agent-reply-head, .ai-bar-agent-reply-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ai-bar-agent-reply-title { font-size: 12px; font-weight: 600; color: var(--text-primary); }
+.ai-bar-agent-reply-input { width: 100%; box-sizing: border-box; resize: none; font-family: inherit; font-size: 13px; line-height: 1.5; padding: 8px 10px; min-height: 52px; max-height: 180px; overflow-y: auto; }
+.ai-bar-agent-reply-large .ai-bar-agent-reply-input { min-height: 200px; max-height: 50vh; }
+.ai-bar-agent-note-waiting { font-size: 11.5px; color: var(--text-secondary); white-space: pre-wrap; overflow-wrap: anywhere; padding-left: 8px; border-left: 2px solid var(--border-color); }
+.ai-bar-agent-card-earlier { font-size: 11px; color: var(--text-secondary); margin-bottom: 2px; }
+.ai-bar-agent-note-missed { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-primary); }
 .ai-bar-agent-followup { font-size: 12px; color: var(--text-secondary); font-style: italic; white-space: pre-wrap; }
 /* Zeitbilanz: Rückfrage nach der Referenzzeit eines Skills (SkillReferencePrompt) */
 .ai-bar-agent-skillref { display: flex; flex-direction: column; gap: 4px; }
@@ -24169,6 +24197,9 @@ body.presentation-mode *::after {
 /* Leiste in der Karte: Anhängen links, Start rechts. */
 .agent-card-bar { display: flex; align-items: flex-end; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 6px 20px 14px; }
 .agent-card-bar-docs { flex: 1; min-width: 0; }
+.agent-card-plan-first { display: inline-flex; align-items: center; gap: 6px; padding: 9px 4px; font-size: 13px; color: var(--text-secondary); cursor: pointer; white-space: nowrap; }
+.agent-card-plan-first input { accent-color: var(--accent-color); margin: 0; }
+.agent-card-plan-first.is-off { opacity: .5; cursor: default; }
 .agent-card-bar .ai-bar-context-btn.is-icon {
   width: 28px; height: 28px; padding: 0; border-radius: 50%; justify-content: center;
   border: 1px solid transparent; background: none; color: var(--text-primary);

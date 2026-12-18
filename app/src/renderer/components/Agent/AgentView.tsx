@@ -561,7 +561,7 @@ export function AgentView({ tabId }: Props) {
   const webButton: TranslationKey = webState === 'modOff' ? 'agentCard.btnWebModule' : webState === 'setup' ? 'agentCard.btnWebSetup' : 'agentCard.btnWeb'
   // Offene Ergebnis-Karten zuerst entscheiden: ein neuer Lauf ersetzt die Karten, die
   // Dateien blieben ohne Knopf zum Übernehmen im Zwischenspeicher (Codex F35).
-  const resultsPending = run.phase === 'review' && run.results.some(r => r.state === 'pending')
+  const resultsPending = run.phase === 'review' && [...run.results, ...(run.earlier ?? [])].some(r => r.state === 'pending')
   const gateBlock = preGate && !preGate.ok ? preGate.code : scope.startGate?.code ?? null
   // Frische Installation: KI an, aber kein Modell gewählt — ohne diese Zeile sah die Karte
   // startklar aus, und der Lauf scheiterte erst im Main (Codex F29).
@@ -590,6 +590,8 @@ export function AgentView({ tabId }: Props) {
   const [menu, setMenu] = useState<'perms' | 'model' | null>(null)
   // Lücken erst nach einem Startversuch in Warnfarbe zeigen, nicht schon auf der leeren Karte.
   const [tried, setTried] = useState(false)
+  // „Erst abstimmen“: Entwurf und Fragen vor dem Bauen. Nicht mit Webrecherche (nicht fortsetzbar).
+  const [planFirst, setPlanFirst] = useState(false)
   const settingsWrapRef = useRef<HTMLDivElement>(null)
   // Beispiele nur auf Wunsch: offen wirkte die leere Karte überfrachtet (Nutzerbefund 24.11.2026).
   const [showExamples, setShowExamples] = useState(false)
@@ -629,6 +631,7 @@ export function AgentView({ tabId }: Props) {
       cloud,
       cloudLabel,
       webResearch: webOn && !mcpOn,
+      planFirst: planFirst && !(webOn && !mcpOn),
       shellAccess,
       computerAccess,
       instructionMs: compose.take(),
@@ -898,7 +901,7 @@ export function AgentView({ tabId }: Props) {
               />
             </div>
             <div className="agent-card-task-foot">
-              <span className="agent-card-help">{t('agentCard.inputHelp')}</span>
+              <span className="agent-card-help">{t(planFirst && !(webOn && !mcpOn) ? 'agentCard.inputHelpPlan' : 'agentCard.inputHelp')}</span>
               {!hasTask && !busy && (
                 <button type="button" className="agent-card-link-btn" aria-expanded={showExamples} onClick={() => setShowExamples(v => !v)}>
                   {t(showExamples ? 'agentCard.examplesHide' : 'agentCard.examplesShow')}
@@ -952,6 +955,10 @@ export function AgentView({ tabId }: Props) {
                 iconOnly
               />
             </div>
+            <label className={`agent-card-plan-first ${webOn && !mcpOn ? 'is-off' : ''}`} title={t(webOn && !mcpOn ? 'agentCard.planFirstWebTitle' : 'agentCard.planFirstTitle')}>
+              <input type="checkbox" checked={planFirst && !(webOn && !mcpOn)} disabled={busy || (webOn && !mcpOn)} onChange={e => setPlanFirst(e.target.checked)} />
+              {t('agentCard.planFirst')}
+            </label>
             <button type="button" className={`agent-card-start ${busy ? '' : 'is-ready'}`} onClick={tryStart} disabled={busy}>
               {busy ? t('aiBar.agent.working') : t('agentCard.btnStart')}{canRun && <span className="agent-card-kbd"> {SUBMIT_KEYS}</span>}
             </button>
@@ -1386,6 +1393,7 @@ export function AgentView({ tabId }: Props) {
           onPreview={id => store().previewResult(tabId, id)}
           onDismiss={() => store().dismissRun(tabId)}
           onContinue={answer => store().continueRun(tabId, answer)}
+          onInterject={text => store().interjectRun(tabId, text)}
           onRemember={async text => {
             if (!vaultPath) return { success: false, error: 'Kein Vault geöffnet' }
             const res = await window.electronAPI.noteAgentRemember(vaultPath, text)
