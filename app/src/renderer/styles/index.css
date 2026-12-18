@@ -22344,6 +22344,18 @@ details.callout[open] > summary.callout-title .callout-fold-indicator::after {
 .agent-answer-label { font-size: 11px; font-weight: 650; letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-secondary); margin-bottom: 8px; }
 .agent-answer-questions .agent-answer-label { color: var(--accent-color); }
 .agent-answer-draft .agent-answer-md li strong:first-child { color: var(--text-primary); }
+/* Rückfragen mit Antworten zum Anklicken */
+.agent-answer-qlist { margin: 0; padding-left: 22px; display: flex; flex-direction: column; gap: 14px; }
+.agent-answer-q::marker { color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.agent-answer-options { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.agent-answer-option { font: inherit; font-size: 12.5px; line-height: 1.35; text-align: left; padding: 6px 11px; border-radius: 999px; border: 1px solid var(--border-color); background: var(--bg-primary); color: var(--text-primary); cursor: pointer; transition: background 0.12s, border-color 0.12s; }
+.agent-answer-option:hover:not(:disabled) { border-color: var(--accent-color); background: color-mix(in srgb, var(--accent-color) 8%, var(--bg-primary)); }
+.agent-answer-option:focus-visible { outline: 2px solid var(--accent-color); outline-offset: 2px; }
+.agent-answer-option-picked, .agent-answer-option-picked:hover:not(:disabled) { border-color: var(--accent-color); background: var(--accent-color); color: var(--bg-primary); }
+.agent-answer-qlist + .agent-answer-md { margin-top: 12px; }
+.agent-answer-qnote { margin-top: 8px; color: var(--text-secondary); }
+.agent-answer-questions > .agent-answer-md + .agent-answer-qlist { margin-top: 10px; }
+.agent-answer-option:disabled { cursor: default; opacity: 0.75; }
 .ai-bar-agent-card {
   display: flex;
   flex-direction: column;

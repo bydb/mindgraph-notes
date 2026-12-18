@@ -591,7 +591,7 @@ export interface NoteAgentAttachment {
   id: string;
   name: string;
   // Wie ContextFileKind im Main (noteAgent/contextFiles.ts) — 'html' und 'image' fehlten hier.
-  kind: 'xlsx' | 'docx' | 'pptx' | 'pdf' | 'md' | 'txt' | 'csv' | 'html' | 'image' | 'folder';
+  kind: 'xlsx' | 'docx' | 'pptx' | 'pdf' | 'md' | 'txt' | 'csv' | 'html' | 'json' | 'image' | 'folder';
   insideVault: boolean;
   sizeBytes: number;
 }
@@ -651,6 +651,8 @@ export interface NoteAgentDoneEvent {
   error?: string;
   text?: string;
   hitMaxIterations?: boolean;
+  /** Der Lauf hielt an der Kostengrenze, der Text ist die Meldung der App dazu. */
+  stoppedAtCostLimit?: boolean;
   /** Abgleich mit dem Regelwerk-Ordner. Fehlt, wenn der Vault keinen Regelordner hat. */
   rules?: import('./agentRules').AgentRulesRunStatus;
   results: NoteAgentResultCard[];

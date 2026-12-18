@@ -474,10 +474,13 @@ export function createNoteAgentRegistry(): ToolRegistry<NoteAgentContext> {
 
   registry.register({
     name: 'read_attachment',
-    description: 'Liest eine vom Nutzer angehängte Kontext-Datei (oder ein Ordner-Manifest mit Inhalten). Parameter: name = exakte Bezeichnung aus der Anhang-Liste; bei Vault-Anhängen kann sie den relativen Pfad enthalten.',
+    description: 'Liest eine vom Nutzer angehängte Kontext-Datei (oder ein Ordner-Manifest mit Inhalten). Parameter: name = exakte Bezeichnung aus der Anhang-Liste; bei Vault-Anhängen kann sie den relativen Pfad enthalten. Optional offset = erste Zeile, wenn eine JSON-Datei mit „weiter mit offset=…“ endete.',
     parameters: {
       type: 'object',
-      properties: { name: { type: 'string', description: 'Exakte Bezeichnung des Anhangs aus der Liste, z.B. "Projekt A/liste.xlsx"' } },
+      properties: {
+        name: { type: 'string', description: 'Exakte Bezeichnung des Anhangs aus der Liste, z.B. "Projekt A/liste.xlsx"' },
+        offset: { type: 'number', description: 'Nur JSON-Dateien: erste Zeile, ab der weitergelesen wird' }
+      },
       required: ['name']
     },
     isWrite: false,
@@ -489,7 +492,7 @@ export function createNoteAgentRegistry(): ToolRegistry<NoteAgentContext> {
       if (!info) return err(`Anhang "${name}" nicht gefunden. Verfügbar: ${infos.map(i => i.name).join(', ') || '(keine)'}`)
       let res: Awaited<ReturnType<typeof readAttachmentRaw>>
       try {
-        res = await readAttachmentRaw(ctx.senderId, info.id, ctx.run.instruction, ocrContextFor(ctx))
+        res = await readAttachmentRaw(ctx.senderId, info.id, ctx.run.instruction, ocrContextFor(ctx), typeof args.offset === 'number' ? args.offset : 1)
       } catch (e) {
         // Texterkennung fehlt oder scheitert: den offenen Weg zum Ansehen nennen, statt den
         // Agenten in die Sackgasse „Bild nicht lesbar“ zu schicken (F07).
@@ -552,7 +555,7 @@ export function createNoteAgentRegistry(): ToolRegistry<NoteAgentContext> {
   registry.register({
     name: 'read_context_file',
     description:
-      'Liest EINE Datei aus einem angehängten Ordner oder seinen Unterordnern (Excel, Word, PowerPoint, PDF, Markdown, Text, CSV, HTML). Parameter: folder = exakte Ordnerbezeichnung aus der Anhang-Liste, file = Pfad der Datei relativ zum Ordner, genau wie im Manifest (z. B. "2026/03/eintrag.md"; bei Dateien direkt im Ordner nur der Name), optional sheet (Excel: Blattname oder Nummer), offset (erste Zeile, 1-basiert, Default 1) und max_rows (Default 200 Tabellenzeilen bzw. 400 Textzeilen). Bei großen Dateien in Abschnitten lesen statt alles auf einmal.',
+      'Liest EINE Datei aus einem angehängten Ordner oder seinen Unterordnern (Excel, Word, PowerPoint, PDF, Markdown, Text, CSV, HTML, JSON). Parameter: folder = exakte Ordnerbezeichnung aus der Anhang-Liste, file = Pfad der Datei relativ zum Ordner, genau wie im Manifest (z. B. "2026/03/eintrag.md"; bei Dateien direkt im Ordner nur der Name), optional sheet (Excel: Blattname oder Nummer), offset (erste Zeile, 1-basiert, Default 1) und max_rows (Default 200 Tabellenzeilen bzw. 400 Textzeilen). Bei großen Dateien in Abschnitten lesen statt alles auf einmal.',
     parameters: {
       type: 'object',
       properties: {

@@ -57,7 +57,7 @@ paths:
 ## Notiz-Agent: `write_edumap` (Edumaps-Pinnwand als JSON)
 - **Tool `write_edumap`** (`main/noteAgent/skills.ts`) + Skill `resources/starter-skills/edumap/SKILL.md` (auch im Katalog `docs/skills/`). Modell liefert `title` + `columns` (Spalten mit `annotation` und `boxes`), das Gerüst baut `shared/edumap.ts` (`buildEdumap`, getestet); Ergebnis-Art `json`, Import in Edumaps über „Map importieren" → „Edumaps (json)".
 - **Format ist nicht öffentlich dokumentiert** — Gerüst nach einem echten Export (Pinnwand, 09/2026). Unbekannte Felder (`flags` der Box, `mapbg`, `extras`) werden wie im Export gesetzt, nie vom Modell. Schrift fest Arial (`mapfont` 18 — Nummern aus `edu_get_fontname` im Edumaps-Skript). Freigaben/Kommentare/Passwort trägt das JSON nicht — die stellt die Lehrkraft nach dem Import ein.
-- **Nie überladen ist hart**: `EDUMAP_LIMITS` (8 Spalten, 10 Boxen/Spalte, 40 gesamt, 800 Zeichen/Box) lehnt ab statt still zu kürzen. Leere Spalten = Mitmach-Spalten und brauchen eine `annotation`. Im Web-Lauf gesperrt (kein Platz für den Quellenblock).
+- **Nie überladen ist hart**: `EDUMAP_LIMITS` (8 Spalten, 10 Boxen/Spalte, 40 gesamt, 1 500 Zeichen/Box) lehnt ab statt still zu kürzen. Leere Spalten = Mitmach-Spalten und brauchen eine `annotation`. Im Web-Lauf gesperrt (kein Platz für den Quellenblock).
 
 ## Starter-Skill Edupool-Recherche (Medien im Edupool Hessen)
 - `resources/starter-skills/edupool-recherche/` = `SKILL.md` + `scripts/edupool_suche.py` (Python, nur Standardbibliothek, nur lesend). Vorbild: Prompt eines anderen Medienzentrums, nachgebaut und am Portal geprüft (27.10.2026).

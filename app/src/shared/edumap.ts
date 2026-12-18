@@ -1,3 +1,4 @@
+import { isJsonBlob, jsonBlobNote, jsonLines } from './jsonText'
 // Edumaps-Export für den Notiz-Agenten (Werkzeug `write_edumap`, Skill „Edumap erstellen").
 //
 // Edumaps (edumaps.de, in Hessen über das Edupool der Medienzentren) importiert Maps
@@ -18,7 +19,9 @@ export const EDUMAP_LIMITS = {
   maxTotalBoxes: 40,
   maxTitleChars: 120,
   maxAnnotationChars: 400,
-  maxBoxContentChars: 800,
+  // 1 500 seit 18.12.2026 (Nutzerentscheidung): in Edumaps selbst gewachsene Boxen hatten bis zu
+  // 1 386 Zeichen, eine exportierte Map ließ sich mit 800 nicht zurückschreiben.
+  maxBoxContentChars: 1500,
   maxHintChars: 200
 } as const
 
@@ -103,7 +106,7 @@ export function toEdumapText(markdown: string): string {
       const heading = /^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$/.exec(line)
       if (heading) return `**${heading[1]}**`
       return line
-        .replace(/\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\)/g, '{$1}{$2}')
+        .replace(/\[([^\]\n]+)\]\((https?:\/\/(?:[^()\s]|\([^()\s]*\))+)\)/g, '{$1}{$2}')
         .replace(/^(\s*)\*\s+/, '$1- ')
     })
     .join('\n')
@@ -216,4 +219,113 @@ export function buildEdumap(input: EdumapInput): EdumapBuildResult {
 // Labels speichert Edumaps als HTML-Schnipsel (im Export steht `&nbsp;`).
 function escapeLabel(text: string): string {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+}
+
+// ── Lesen: eine exportierte Edumap zurück in die Form von write_edumap ──────────────────────
+
+const colorName = (hex: unknown): string | undefined => {
+  const value = str(hex).trim()
+  if (!value) return undefined
+  const found = Object.entries(EDUMAP_COLORS).find(([, h]) => h.toLowerCase() === value.toLowerCase())
+  return found ? found[0] : value
+}
+
+/** Edumaps-Textauszeichnung zurück nach Markdown: {Text}{https://…} → [Text](https://…). */
+export function fromEdumapText(text: string): string {
+  return text.replace(/\r\n?/g, '\n').replace(/\{([^{}\n]+)\}\{(https?:\/\/[^{}\s]+)\}/g, '[$1]($2)').trim()
+}
+
+// `&nbsp;` und `&quot;` stehen im Export; ohne Rückwandlung verdoppelte escapeLabel sie beim
+// Neuschreiben zu `&amp;nbsp;` (agy F30). `&amp;` zuletzt.
+const unescapeLabel = (text: string): string =>
+  text.replace(/<br\s*\/?>/gi, '\n').replace(/&nbsp;/g, ' ').replace(/&quot;/g, '"')
+    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
+
+/** Fremder Text in einer Kopfzeile der App: einzeilig, ohne eckige Klammern, begrenzt (agy F28). */
+const headerSafe = (text: string, max = 300): string => {
+  const one = text.replace(/\s+/g, ' ').replace(/\[/g, '(').replace(/\]/g, ')').trim()
+  return one.length > max ? `${one.slice(0, max)} …` : one
+}
+
+const filled = (v: unknown): boolean =>
+  v !== null && v !== undefined && v !== '' && v !== '0' && v !== 0 && !(Array.isArray(v) && v.length === 0)
+
+/**
+ * Lesbare Fassung einer Edumaps-Datei für den Agenten, oder `null`, wenn es keine ist.
+ * Gezeigt wird, was write_edumap als Eingabe nimmt (title, hint, lang, columns → boxes); Angaben,
+ * die das Werkzeug nicht setzen kann (Sichtbarkeit, Buchung, Positionen, Hintergrund), stehen
+ * nicht dabei und werden beim Neuschreiben auf die Vorgaben der App gesetzt — das sagt die Kopfzeile.
+ */
+export function edumapForReading(parsed: unknown): string | null {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+  const map = parsed as { mapdata?: unknown; paths?: unknown; labels?: unknown }
+  if (!map.mapdata || typeof map.mapdata !== 'object' || Array.isArray(map.mapdata) || !Array.isArray(map.paths)) return null
+  const data = map.mapdata as Record<string, unknown>
+  // Nur was wie eine Edumap aussieht: sonst würden bei fremdem JSON mit denselben zwei Schlüsseln
+  // alle übrigen Felder still verworfen (agy F28).
+  if (typeof data.title !== 'string') return null
+
+  let blobs = 0
+  const text = (v: unknown): string => {
+    const s = str(v)
+    if (isJsonBlob(s)) { blobs++; return jsonBlobNote(s) }
+    return fromEdumapText(s)
+  }
+  const lost = new Set<string>()
+  const columns = map.paths.map(p => {
+    const path = (p && typeof p === 'object' && !Array.isArray(p) ? p : {}) as Record<string, unknown>
+    if (filled(path.showdate)) lost.add('Datumsanzeige')
+    const boxes = (Array.isArray(path.boxes) ? path.boxes : []).map(b => {
+      const box = (b && typeof b === 'object' ? b : {}) as Record<string, unknown>
+      if (filled(box.subject)) lost.add('Fach/Thema je Box')
+      if (filled(box.extras)) lost.add('angehängte Dateien und Medien')
+      if (filled(box.showdate)) lost.add('Datumsanzeige')
+      if (filled(box.booktime) || filled(box.booklimit)) lost.add('Buchungen')
+      const content = text(box.content)
+      const color = colorName(box.color)
+      return { title: str(box.title), ...(content ? { content } : {}), ...(color ? { color } : {}) }
+    })
+    const annotation = text(path.annotation)
+    const color = colorName(path.color)
+    return { title: str(path.title), ...(annotation ? { annotation } : {}), ...(color ? { color } : {}), boxes }
+  })
+  if (filled(data.tags)) lost.add('Schlagwörter')
+  if (filled(data.maptype) || filled(data.mapformat)) lost.add('Darstellungsart (wird zur Pinnwand)')
+  const language = str(data.language) || 'de'
+  if (language !== 'de' && language !== 'en') lost.add(`Sprache „${headerSafe(language, 20)}“ (wird Deutsch)`)
+
+  const labels = (Array.isArray(map.labels) ? map.labels : [])
+    .map(l => unescapeLabel(str((l as Record<string, unknown> | null)?.content)).trim())
+    .filter(Boolean)
+  const subtitle = str(data.subtitle).trim()
+  const shown = {
+    title: str(data.title),
+    ...(labels[0] ? { hint: labels[0] } : {}),
+    lang: language,
+    columns
+  }
+  const boxCount = columns.reduce((n, c) => n + c.boxes.length, 0)
+
+  // Was write_edumap so nicht annimmt: die Kopfzeile verspricht sonst eine Form, die abgelehnt wird.
+  const L = EDUMAP_LIMITS
+  const over: string[] = []
+  if (columns.length > L.maxColumns) over.push(`${columns.length} Spalten (höchstens ${L.maxColumns})`)
+  if (boxCount > L.maxTotalBoxes) over.push(`${boxCount} Boxen (höchstens ${L.maxTotalBoxes})`)
+  const crowded = columns.filter(c => c.boxes.length > L.maxBoxesPerColumn).length
+  if (crowded) over.push(`${crowded} Spalten mit mehr als ${L.maxBoxesPerColumn} Boxen`)
+  const longBoxes = columns.reduce((n, c) => n + c.boxes.filter(b => (b.content ?? '').length > L.maxBoxContentChars).length, 0)
+  if (longBoxes) over.push(`${longBoxes} Boxen über ${L.maxBoxContentChars} Zeichen`)
+  const emptyOpen = columns.filter(c => c.boxes.length === 0 && !c.annotation).length
+  if (emptyOpen) over.push(`${emptyOpen} leere Spalten ohne annotation`)
+  if ((labels[0] ?? '').length > L.maxHintChars) over.push(`Hinweiszettel über ${L.maxHintChars} Zeichen`)
+
+  const notes = [
+    `[Edumap (edumaps.de): ${columns.length} Spalten, ${boxCount} Boxen. Gezeigt in der Form, die write_edumap erwartet; Links stehen als [Text](Adresse). Einstellungen der Map wie Hintergrund, Sichtbarkeit und Positionen stehen nicht dabei und werden beim Neuschreiben mit write_edumap auf die Vorgaben der App gesetzt.]`
+  ]
+  if (lost.size) notes.push(`[Geht beim Neuschreiben außerdem verloren: ${[...lost].join(', ')}.]`)
+  if (over.length) notes.push(`[So nimmt write_edumap die Map nicht an, vorher kürzen oder teilen: ${over.join('; ')}.]`)
+  if (blobs) notes.push(`[${blobs} eingebettete Daten durch einen Vermerk ersetzt.]`)
+  if (subtitle) notes.push(`[Untertitel der Map (kann write_edumap nicht setzen): ${headerSafe(subtitle)}]`)
+  if (labels.length > 1) notes.push(`[Weitere Hinweiszettel (write_edumap setzt nur einen): ${labels.slice(1, 6).map(l => headerSafe(l, 200)).join(' | ')}]`)
+  return `${notes.join('\n')}\n${jsonLines(shown)}`
 }
