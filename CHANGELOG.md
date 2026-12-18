@@ -2,6 +2,22 @@
 
 Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert.
 
+## [1.4.40] - 2026-12-18
+
+**Du kannst den Agenten jetzt begleiten, statt erst das fertige Ergebnis nachzuarbeiten.** Während er arbeitet, gibst du ihm Hinweise mit. Mit „Erst abstimmen“ zeigt er zuerst seinen Entwurf und höchstens drei Fragen und baut erst nach deiner Antwort. Eine neue Fassung ersetzt die vorige, statt weitere Karten anzulegen.
+
+### Hintergrund
+
+- **Auslöser:** Wer erst das fertige Ergebnis sieht, sitzt an der Nacharbeit oft so lange, als hätte er es selbst gebaut. Die Steuerung liegt deshalb beim Nutzer, nicht beim Modell.
+- **Hinweis mitgeben:** Im laufenden Auftrag steht das Feld „Dem Agenten etwas mitgeben“. Der Hinweis kommt vor dem nächsten Arbeitsschritt an und wird im Protokoll abgehakt. Steht schon eine Datei, darf der Agent sie einmal neu schreiben. Was nicht mehr ankam, liegt nach dem Lauf im Antwortfeld.
+- **Erst abstimmen:** Das Häkchen steht neben dem Startknopf. Im ersten Durchgang liest der Agent, bekommt aber kein Werkzeug, das schreibt, etwas übergibt oder am Rechner wirkt. Shell und Rechner-Steuerung fragt er erst im zweiten Durchgang an. Entwurf und Fragen stehen in zwei getrennten Flächen.
+- **Ein Ergebnis je Format:** Schreibt der Agent dieselbe Präsentation oder Notiz noch einmal, ersetzt sie die vorige Fassung, höchstens zweimal. Vorher standen nach einem Lauf bis zu vierzehn Karten derselben Präsentation da.
+- **Folien:** Eine Folie nur mit Überschrift und eine Folie nur mit Karten ohne Überschrift weist der Folienbauer ab; der Agent muss sie zusammenlegen.
+- **Antworten bei offenen Karten:** Wer „mach das anders“ sagt, muss die bisherige Fassung nicht erst verwerfen. Offene Karten bleiben stehen und lassen sich nach dem Folgelauf noch übernehmen.
+- **Anzeige:** Die Arbeitsschritte sind eingeklappt, das Antwortfeld wächst mit dem Text, und die Abschlussantwort ist formatiert statt mit sichtbaren Sternchen.
+- **Schrift:** Agent und Chat sollen keine chinesischen, japanischen oder koreanischen Schriftzeichen mehr einstreuen. Das ist eine Anweisung an das Modell und wird im Ergebnis nicht nachgeprüft.
+- **Grenzen:** „Erst abstimmen“ gibt es nicht bei Aufträgen mit Websuche und nicht in der Leiste unter der Notiz. Externe Dienste, die du ohne Rückfrage freigegeben hast, bleiben im ersten Durchgang nutzbar. Wie zuverlässig lokale Modelle einen Hinweis mitten im Lauf befolgen und sich an drei Fragen halten, ist nicht gemessen. Beim Ersetzen gewinnt die letzte Fassung, nicht die beste.
+
 ## [1.4.39] - 2026-12-17
 
 **Die Einstellungen unter „KI & Modelle“ sagen jetzt an fünf Stellen genauer, was los ist.** Das Speicherbild nennt, wie viel Speicher weitere geladene Modelle belegen. Wird das Fenster des llama.cpp-Servers geschlossen, merkt die Seite das von selbst. Auf Windows-Rechnern ohne passende Grafikkarte führt ein Knopf direkt zu Ollama.
