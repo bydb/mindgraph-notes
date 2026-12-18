@@ -69,7 +69,7 @@ describe('Lauf ohne Regelwerk-Ordner', () => {
     expect(system.includes(vault)).toBe(false)
     const toolDefs = JSON.stringify(tools.map(t => ({ name: t.name, description: t.description, parameters: t.parameters })))
     expect(sha(system)).toBe('738733595feb6af7700255fbffb6f0cc8d9b8b5183d542103deb88d32f8a67c8')
-    expect(sha(toolDefs)).toBe('72acfb9f7378a1f1b71bfaa33ef4ab1a20b728492182e453f3a1a1357ef807ba')
+    expect(sha(toolDefs)).toBe('787164bf741157ec62dfbb401805e4ce5c2cfc2123bdb7e7dd550939986db76b')
   })
 
   // F17: Runde 1 ohne Anhang allein deckt zu wenig ab. Die folgenden Fälle halten auch
@@ -108,7 +108,7 @@ describe('Lauf ohne Regelwerk-Ordner', () => {
       const transcript = transcriptOf(1)
       expect(transcript.includes(vault)).toBe(false)
       expect(sha(transcript)).toBe('aaecf039c639fcbf6396b31786888ae14de3d1bff689f9d3fb1c40a41855f86f')
-      expect(sha(defsOf(0))).toBe('121b8eba586efbcec0d12c9e58ca053ca964e726fdd8a8adf006413f2ffc0da5')
+      expect(sha(defsOf(0))).toBe('d10a88f02f1f4c61e2dbfed35eb8724c65d20f3d87d2c5d0e1fa8d67276b0958')
       expect([...agentRun.sources].sort()).toEqual(['[[Vorgabe Verleih]]', '[[innen]]'])
       expect(sha(JSON.stringify({ text: res.text, hit: res.hitMaxIterations }))).toBe('ece604e27327a7330bd9e828d4ac153a2c36af19c098b6bb8df66dc782dc7982')
     } finally {
@@ -124,7 +124,7 @@ describe('Lauf ohne Regelwerk-Ordner', () => {
     })
     await runNoteAgentLoop({ run: makeRun(), noteContent: '', agentMemory: '', chatOptions: { backend: 'ollama' } as never, onStep: vi.fn(), onContext: vi.fn() })
     expect(mockChat).toHaveBeenCalledTimes(20)
-    expect(sha(defsOf(19))).toBe('2cbd5fa5dd7b896e07d5e55c04ca3756b1627f12f9fea63a8670b9f2662c03a5')
+    expect(sha(defsOf(19))).toBe('0eb5a83b59122e062a12cecd8ce3e6d40cabd4c59075126dfde5961e23401e4b')
     expect(sha(transcriptOf(19))).toBe('17768ebdfe03eebe4902ab210581ab543b5b5c41cecb1fc99df06df9e88b4140')
   })
 
@@ -140,7 +140,7 @@ describe('Lauf ohne Regelwerk-Ordner', () => {
       }
     } as never)
     expect(sha(transcriptOf(0))).toBe('83b75fc8fb5b050f901aecd5f4f5f50796905d928ab552305ce30e02f1f36b2b')
-    expect(sha(defsOf(0))).toBe('72acfb9f7378a1f1b71bfaa33ef4ab1a20b728492182e453f3a1a1357ef807ba')
+    expect(sha(defsOf(0))).toBe('787164bf741157ec62dfbb401805e4ce5c2cfc2123bdb7e7dd550939986db76b')
   })
 })
 

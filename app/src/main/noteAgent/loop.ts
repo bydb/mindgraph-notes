@@ -468,7 +468,7 @@ export async function runNoteAgentLoop(params: NoteAgentLoopParams): Promise<Not
     if (Array.from(run.results.values()).some(r => r.kind === 'excalidraw')) return ''
     const subject = run.expectedMindmapSkill
       ? `Der Skill „${run.expectedMindmapSkill}“ verlangt eine Excalidraw-Zeichnung, es ist aber keine entstanden.`
-      : 'Der Auftrag verlangt eine Zeichnung (Mindmap, Begriffsnetz oder Vier-Felder-Matrix), es ist aber keine Excalidraw-Datei entstanden.'
+      : 'Der Auftrag verlangt eine Zeichnung (Mindmap, Begriffsnetz, Vier-Felder-Matrix oder Schaubild), es ist aber keine Excalidraw-Datei entstanden.'
     const why = run.web
       ? 'Mit eingeschalteter Webrecherche gibt es das Zeichenwerkzeug nicht, weil eine Zeichnung keinen Platz für die Quellenangaben hat. Starte den Auftrag ohne Web. Wenn du Inhalte aus dem Netz brauchst: erst mit Web eine Notiz recherchieren lassen, dann daraus ohne Web die Zeichnung.'
       : !allowed.has('write_excalidraw')
@@ -1359,6 +1359,10 @@ function summarizeArgs(skill: string, args: Record<string, unknown>): string {
     }
     case 'write_excalidraw': {
       if (args.diagram === 'matrix') return `${pick('file_name')} (Vier-Felder-Matrix)`
+      if (args.diagram === 'schaubild') {
+        const n = Array.isArray(args.stations) ? args.stations.length : 0
+        return `${pick('file_name')} (Schaubild${n ? `, ${n} Stationen` : ''})`
+      }
       if (args.diagram === 'begriffsnetz') {
         const n = Array.isArray(args.concepts) ? args.concepts.length : 0
         return `${pick('file_name')} (Begriffsnetz${n ? `, ${n} Begriffe` : ''})`

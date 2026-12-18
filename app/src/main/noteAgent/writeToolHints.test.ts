@@ -51,14 +51,14 @@ describe('write_note lehnt .html modus-bewusst ab', () => {
   })
 })
 
-describe('write_excalidraw: Diagrammart-Weiche (Mindmap, Matrix, Begriffsnetz)', () => {
+describe('write_excalidraw: Diagrammart-Weiche (Mindmap, Matrix, Begriffsnetz, Schaubild)', () => {
   const tool = registry.get('write_excalidraw')!
   const ctx = (): NoteAgentContext => makeCtx(['write_excalidraw'])
 
   it('unbekannte Art wird mit den erlaubten Werten abgelehnt', async () => {
     const res = await tool.run({ file_name: 'x.excalidraw', diagram: 'venn' }, ctx())
     expect(res.ok).toBe(false)
-    expect(res.content).toMatch(/"mindmap", "matrix" und "begriffsnetz"/)
+    expect(res.content).toMatch(/"mindmap", "matrix", "begriffsnetz" und "schaubild"/)
   })
 
   it('ohne Angabe bleibt es die Mindmap (alte Aufrufe ohne diagram)', async () => {
@@ -86,6 +86,17 @@ describe('write_excalidraw: Diagrammart-Weiche (Mindmap, Matrix, Begriffsnetz)',
     const wrongType = await tool.run({ file_name: 'm.excalidraw', diagram: 'matrix', quadrants, x_axis: ['Dringlichkeit'] }, ctx())
     expect(wrongType.ok).toBe(false)
     expect(wrongType.content).toMatch(/"x_axis" muss ein Objekt mit label, low und high sein/)
+  })
+
+  it('Schaubild: Stationen als JSON-Text werden gelesen, Fehler nennen Art und Station', async () => {
+    expect((await tool.run({ file_name: 's.excalidraw', diagram: 'schaubild', title: 'T' }, ctx())).content).toMatch(/"stations" fehlt/)
+    const res = await tool.run({
+      file_name: 's.excalidraw', diagram: 'schaubild', title: 'T',
+      stations: JSON.stringify([{ title: 'Eins', blocks: [{ type: 'torte' }] }, { title: 'Zwei', blocks: [{ type: 'text', text: 'x' }] }])
+    }, ctx())
+    expect(res.ok).toBe(false)
+    expect(res.content).toMatch(/Das Schaubild wurde nicht erzeugt: Station 1, Baustein 1: Baustein „torte" unbekannt/)
+    expect(res.content).toMatch(/diagram: "schaubild"/)
   })
 
   it('Begriffsnetz: Listen als JSON-Text werden gelesen, Fehler nennen die Art', async () => {

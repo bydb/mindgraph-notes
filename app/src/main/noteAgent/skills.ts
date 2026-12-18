@@ -47,6 +47,7 @@ import { buildEdumap, EdumapInputError, EDUMAP_COLORS, EDUMAP_LIMITS, type Eduma
 import { IGNORED_DIRECTORY_NAMES } from '../../shared/ignoredDirectories'
 import { buildExcalidrawMindmap, MindmapInputError, MINDMAP_LIMITS, resolveWikilinkInPaths, type MindmapBranchInput } from '../../shared/excalidrawMindmap'
 import { buildExcalidrawConceptMap, buildExcalidrawMatrix, CONCEPT_LIMITS, MATRIX_LIMITS, type ConceptMapInput, type MatrixInput } from '../../shared/excalidrawDiagrams'
+import { buildExcalidrawSchaubild, SCHAUBILD_BLOCK_TYPES, SCHAUBILD_LIMITS, type SchaubildInput } from '../../shared/excalidrawSchaubild'
 import { buildPptxFromTemplate, inspectPptxTemplate, describePptxTemplate, PptxInputError, PPTX_LIMITS, LAYOUT_KINDS, type PptxSlideInput, type PptxSource } from '../../shared/pptxTemplate'
 import { resolveInVaultSafe } from '../telegram/agent/tools/vaultPaths'
 import { webSearch } from '../webResearch/providers'
@@ -1893,27 +1894,58 @@ export function createNoteAgentRegistry(): ToolRegistry<NoteAgentContext> {
     }
   })
 
-  // Excalidraw-Zeichnungen (Skills „Mindmap", „Vier-Felder-Matrix", „Begriffsnetz"). Wie write_edumap
-  // liefert das Modell nur Inhalt und Struktur; Szene, Layout, Schrift und Farben bauen
-  // shared/excalidrawMindmap.ts und shared/excalidrawDiagrams.ts. EIN Werkzeug mit `diagram`, damit
-  // Freigaben, Web-Sperre, Formathinweis und Ergebniskarte für alle drei gleich gelten.
+  // Excalidraw-Zeichnungen (Skills „Mindmap", „Vier-Felder-Matrix", „Begriffsnetz", „Schaubild"). Wie
+  // write_edumap liefert das Modell nur Inhalt und Struktur; Szene, Layout, Schrift und Farben bauen
+  // shared/excalidrawMindmap.ts, shared/excalidrawDiagrams.ts und shared/excalidrawSchaubild.ts. EIN
+  // Werkzeug mit `diagram`, damit Freigaben, Web-Sperre, Formathinweis und Ergebniskarte für alle gleich gelten.
   // Plan + Codex-Review der Mindmap: docs/codex-collab/excalidraw-mindmap.md
   const kindEnum = { type: 'string', enum: ['problem', 'solution', 'info'] }
   const axisSchema = { type: 'object', properties: { label: { type: 'string' }, low: { type: 'string' }, high: { type: 'string' } } }
   registry.register({
     name: 'write_excalidraw',
     description:
-      `Erzeugt eine Zeichnung als Excalidraw-Datei (.excalidraw) im MindGraph-Stil, die der Nutzer in Excalidraw weiterbearbeiten kann — Layout, Schrift und Farben setzt die App, du lieferst nur Inhalt und Struktur. Parameter für alle: file_name (Endung .excalidraw), diagram ("mindmap" = Standard, "matrix" oder "begriffsnetz"), optional style ("klar" = Standard, "skizze" = Handzeichnungs-Optik). ` +
+      `Erzeugt eine Zeichnung als Excalidraw-Datei (.excalidraw) im MindGraph-Stil, die der Nutzer in Excalidraw weiterbearbeiten kann — Layout, Schrift und Farben setzt die App, du lieferst nur Inhalt und Struktur. Parameter für alle: file_name (Endung .excalidraw), diagram ("mindmap" = Standard, "matrix", "begriffsnetz" oder "schaubild"), optional style ("klar" = Standard, "skizze" = Handzeichnungs-Optik). ` +
       `MINDMAP: title (Text der Mitte, kurz), branches (Äste, ${MINDMAP_LIMITS.minBranches}–${MINDMAP_LIMITS.maxBranches}; jeder Ast: text, optional kind, optional link, optional children = Blätter mit text, optional kind, optional link; höchstens ${MINDMAP_LIMITS.maxLeavesPerBranch} Blätter je Ast, ${MINDMAP_LIMITS.maxNodes} Knoten insgesamt; Mitte höchstens ${MINDMAP_LIMITS.maxCenterChars} Zeichen, Knoten ${MINDMAP_LIMITS.maxNodeChars}). ` +
       `MATRIX (Vier-Felder, z. B. SWOT, Eisenhower, Aufwand/Nutzen): optional title (Überschrift), quadrants = genau 4 Felder in der Reihenfolge oben links, oben rechts, unten links, unten rechts; jedes Feld: title, items (Liste kurzer Texte, höchstens ${MATRIX_LIMITS.maxItemsPerQuadrant}, leer erlaubt), optional kind; optional x_axis und y_axis mit label, low, high (x: low links, high rechts; y: low unten, high oben) — nur, wenn die Felder wirklich an zwei Achsen hängen. ` +
       `BEGRIFFSNETZ (Concept Map): optional title (Leitfrage), concepts = ${CONCEPT_LIMITS.minConcepts}–${CONCEPT_LIMITS.maxConcepts} Begriffe (text, optional kind, optional link; der ERSTE ist der Hauptbegriff), relations = ${CONCEPT_LIMITS.minRelations}–${CONCEPT_LIMITS.maxRelations} Pfeile mit from, to (genau der Text eines Begriffs) und label (Verb oder kurze Wendung, höchstens ${CONCEPT_LIMITS.maxLabelChars} Zeichen, z. B. "verursacht", "ist Teil von"); jeder Begriff braucht mindestens einen Pfeil. ` +
-      `Für alle: Stichworte statt Sätze, höchstens ${MINDMAP_LIMITS.maxLines} Zeilen je Kasten. Nur lateinische Schrift — keine Emojis, kein Markdown. kind färbt: "problem", "solution" oder "info" — nur setzen, wenn der Inhalt es trägt. link: nur "[[Ordner/Notiz]]" auf eine Notiz, die es im Vault gibt (ohne .md); keine URLs. Die Zeichnung lässt sich in eine Notiz einbetten — schreibe dafür KEINE eigene Notiz. Die genaue Einbettungszeile zeigt die Ergebniskarte nach dem Übernehmen; erwähne in der Abschlussnachricht nur, dass es sie gibt.`,
+      `SCHAUBILD (ein Thema in Stationen auf einer großen Fläche, auch als Präsentation: jede Station ist ein Rahmen 16:9 mit Knöpfen zur nächsten; die Startfolie mit Sprungkarten baut die App): title, optional subtitle, stations = ${SCHAUBILD_LIMITS.minStations}–${SCHAUBILD_LIMITS.maxStations} Stationen in Vortragsreihenfolge; jede Station: title (eine Zeile, höchstens ${SCHAUBILD_LIMITS.maxStationTitleChars} Zeichen), optional short (Kurztitel für die Startfolie, höchstens ${SCHAUBILD_LIMITS.maxShortChars}), blocks = 1–${SCHAUBILD_LIMITS.maxBlocksPerStation} Bausteine untereinander. Bausteine (type): "ablauf" (steps: ${SCHAUBILD_LIMITS.minSteps}–${SCHAUBILD_LIMITS.maxSteps} Schritte mit title, optional text, optional highlight: true für das Ergebnis; Pfeile setzt die App), "karten" (cards: ${SCHAUBILD_LIMITS.minCards}–${SCHAUBILD_LIMITS.maxCards} gleichrangige Punkte mit title, optional text, optional link), "vergleich" (columns: ${SCHAUBILD_LIMITS.minColumns}–${SCHAUBILD_LIMITS.maxColumns} Spalten mit title, optional sub, optional kind; rows: höchstens ${SCHAUBILD_LIMITS.maxRows} Zeilen mit label und cells = genau eine Zelle je Spalte), "hinweis" (text, oder items = bis ${SCHAUBILD_LIMITS.maxNotes} Hinweise nebeneinander), "kernaussage" (text, EIN Satz als Banner), "text" (text, Fließtext). Im Schaubild sind kurze ganze Sätze erlaubt: Überschriften höchstens ${SCHAUBILD_LIMITS.maxHeadChars} Zeichen, Erläuterungen und Zellen ${SCHAUBILD_LIMITS.maxBodyChars}. Eine Station hat feste Größe — ist sie zu voll, lehnt die App ab und nennt die Station: dann kürzen oder teilen. ` +
+      `Für Mindmap, Matrix und Begriffsnetz: Stichworte statt Sätze, höchstens ${MINDMAP_LIMITS.maxLines} Zeilen je Kasten. Für alle: Nur lateinische Schrift — keine Emojis, kein Markdown. kind färbt: "problem", "solution" oder "info" — nur setzen, wenn der Inhalt es trägt. link: nur "[[Ordner/Notiz]]" auf eine Notiz, die es im Vault gibt (ohne .md); keine URLs. Die Zeichnung lässt sich in eine Notiz einbetten — schreibe dafür KEINE eigene Notiz. Die genaue Einbettungszeile zeigt die Ergebniskarte nach dem Übernehmen; erwähne in der Abschlussnachricht nur, dass es sie gibt.`,
     parameters: {
       type: 'object',
       properties: {
         file_name: { type: 'string' },
-        diagram: { type: 'string', enum: ['mindmap', 'matrix', 'begriffsnetz'], description: 'Art der Zeichnung, Standard mindmap' },
-        title: { type: 'string', description: 'Mindmap: Text der Mitte. Matrix/Begriffsnetz: Überschrift (optional)' },
+        diagram: { type: 'string', enum: ['mindmap', 'matrix', 'begriffsnetz', 'schaubild'], description: 'Art der Zeichnung, Standard mindmap' },
+        title: { type: 'string', description: 'Mindmap: Text der Mitte. Matrix/Begriffsnetz: Überschrift (optional). Schaubild: Titel der Startfolie' },
+        subtitle: { type: 'string', description: 'Nur Schaubild, optional: Untertitel der Startfolie' },
+        stations: {
+          type: 'array',
+          description: 'Nur Schaubild: Stationen in Vortragsreihenfolge',
+          items: {
+            type: 'object',
+            properties: {
+              title: { type: 'string' },
+              short: { type: 'string', description: 'Kurztitel für Startfolie und Rahmenname' },
+              blocks: {
+                type: 'array',
+                description: 'Bausteine untereinander',
+                items: {
+                  type: 'object',
+                  properties: {
+                    type: { type: 'string', enum: [...SCHAUBILD_BLOCK_TYPES] },
+                    steps: { type: 'array', description: 'ablauf', items: { type: 'object', properties: { title: { type: 'string' }, text: { type: 'string' }, highlight: { type: 'boolean' } }, required: ['title'] } },
+                    cards: { type: 'array', description: 'karten', items: { type: 'object', properties: { title: { type: 'string' }, text: { type: 'string' }, link: { type: 'string' } }, required: ['title'] } },
+                    columns: { type: 'array', description: 'vergleich: Spalten', items: { type: 'object', properties: { title: { type: 'string' }, sub: { type: 'string' }, kind: kindEnum }, required: ['title'] } },
+                    rows: { type: 'array', description: 'vergleich: Zeilen', items: { type: 'object', properties: { label: { type: 'string' }, cells: { type: 'array', items: { type: 'string' } } }, required: ['label', 'cells'] } },
+                    items: { type: 'array', description: 'hinweis: mehrere nebeneinander', items: { type: 'string' } },
+                    text: { type: 'string', description: 'hinweis, kernaussage, text' }
+                  },
+                  required: ['type']
+                }
+              }
+            },
+            required: ['title', 'blocks']
+          }
+        },
         branches: {
           type: 'array',
           description: 'Nur Mindmap: Äste in Lesereihenfolge',
@@ -1965,8 +1997,8 @@ export function createNoteAgentRegistry(): ToolRegistry<NoteAgentContext> {
       const rawName = requireString(args, 'file_name')
       if (!rawName) return err('Parameter "file_name" fehlt')
       const diagram = (typeof args.diagram === 'string' ? args.diagram.trim().toLowerCase() : '') || 'mindmap'
-      if (!['mindmap', 'matrix', 'begriffsnetz'].includes(diagram)) {
-        return err(`Parameter "diagram" ist "${String(args.diagram)}" — erlaubt sind "mindmap", "matrix" und "begriffsnetz".`)
+      if (!['mindmap', 'matrix', 'begriffsnetz', 'schaubild'].includes(diagram)) {
+        return err(`Parameter "diagram" ist "${String(args.diagram)}" — erlaubt sind "mindmap", "matrix", "begriffsnetz" und "schaubild".`)
       }
       // Manche Modelle liefern verschachtelte Listen/Objekte als JSON-String.
       const parsed = (name: string): { ok: true; value: unknown } | { ok: false; error: string } => {
@@ -2000,7 +2032,7 @@ export function createNoteAgentRegistry(): ToolRegistry<NoteAgentContext> {
       }
       const hasLinkIn = (list: unknown[]): boolean => list.some(x => typeof (x as { link?: unknown })?.link === 'string' && ((x as { link: string }).link).trim() !== '')
       const fileName = sanitizeOutputFileName(rawName, '.excalidraw')
-      const label = diagram === 'matrix' ? 'Vier-Felder-Matrix' : diagram === 'begriffsnetz' ? 'Das Begriffsnetz' : 'Die Mindmap'
+      const label = diagram === 'matrix' ? 'Vier-Felder-Matrix' : diagram === 'begriffsnetz' ? 'Das Begriffsnetz' : diagram === 'schaubild' ? 'Das Schaubild' : 'Die Mindmap'
       try {
         if (diagram === 'matrix') {
           const quadrants = listArg('quadrants', 'genau 4 Felder mit title und items')
@@ -2034,6 +2066,23 @@ export function createNoteAgentRegistry(): ToolRegistry<NoteAgentContext> {
           const built = buildExcalidrawConceptMap({
             title: typeof args.title === 'string' ? args.title : undefined,
             concepts: concepts as ConceptMapInput['concepts'], relations: relations as ConceptMapInput['relations'], style: styleArg
+          }, { now: Date.now(), resolveLink, ...brand })
+          return registerStagedResult(ctx, fileName, 'excalidraw', built.json, built.summary)
+        }
+        if (diagram === 'schaubild') {
+          const stations = listArg('stations', 'Stationen mit title und blocks')
+          if (typeof stations === 'string') return err(stations)
+          // Links gibt es nur an Karten; tief verschachtelt, deshalb hier eigens gesucht.
+          const hasLink = stations.some(st => {
+            const blocks = (st as { blocks?: unknown })?.blocks
+            return Array.isArray(blocks) && blocks.some(b => Array.isArray((b as { cards?: unknown })?.cards) && hasLinkIn((b as { cards: unknown[] }).cards))
+          })
+          const resolveLink = await linkResolver(hasLink)
+          if (typeof resolveLink === 'string') return err(resolveLink)
+          const built = buildExcalidrawSchaubild({
+            title: typeof args.title === 'string' ? args.title : '',
+            subtitle: typeof args.subtitle === 'string' ? args.subtitle : undefined,
+            stations: stations as SchaubildInput['stations'], style: styleArg
           }, { now: Date.now(), resolveLink, ...brand })
           return registerStagedResult(ctx, fileName, 'excalidraw', built.json, built.summary)
         }
@@ -2423,7 +2472,7 @@ export function createNoteAgentRegistry(): ToolRegistry<NoteAgentContext> {
       if (/\.excalidraw$/i.test(rawName)) {
         return err(
           isToolAvailable(ctx, 'write_excalidraw')
-            ? 'write_note schreibt ausschließlich Markdown. Für eine Mindmap, Vier-Felder-Matrix oder ein Begriffsnetz das Werkzeug write_excalidraw benutzen (diagram: mindmap, matrix oder begriffsnetz) — die App baut daraus die Excalidraw-Zeichnung.'
+            ? 'write_note schreibt ausschließlich Markdown. Für eine Mindmap, Vier-Felder-Matrix, ein Begriffsnetz oder ein Schaubild das Werkzeug write_excalidraw benutzen (diagram: mindmap, matrix, begriffsnetz oder schaubild) — die App baut daraus die Excalidraw-Zeichnung.'
             : 'write_note schreibt ausschließlich Markdown, und Excalidraw-Zeichnungen sind in diesem Lauf nicht verfügbar. Gib der Datei die Endung .md.'
         )
       }
