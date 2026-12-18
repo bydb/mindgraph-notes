@@ -146,6 +146,18 @@ const HANDOVER_TIMEOUT_MS = 5 * 60 * 1000
 let _handoverTimer: NodeJS.Timeout | null = null
 // Die Übergabe wurde nur wegen der Frist für gescheitert erklärt (der Installer kann noch kommen).
 let _handoverTimedOut = false
+// Version, die der Installer zuletzt übernommen hat / die er fertig bereithält.
+let _handoverVersion: string | null = null
+let _squirrelReadyVersion: string | null = null
+
+// Der Installer hält ein Update bereit, das Fenster zeigt es aber nicht (späte Meldung nach
+// erneuter Suche): nachmelden. Der Zustand nimmt das nur an, wo es passt.
+function announceSquirrelReady(): void {
+  if (!_squirrelReadyVersion) return
+  const phase = getUpdateState().phase
+  if (phase === 'ready' || phase === 'restarting') return
+  dispatchUpdate({ type: 'installer-ready', version: _squirrelReadyVersion, releaseUrl: releasePageUrl(_squirrelReadyVersion) })
+}
 
 function stopHandoverTimer(): void {
   if (_handoverTimer) clearTimeout(_handoverTimer)
@@ -171,6 +183,8 @@ function setupHandoverGuard(updater: import('electron-updater').AppUpdater): voi
   // electron-updater meldet 'update-downloaded' unmittelbar VOR der Übergabe an Squirrel.
   updater.on('update-downloaded', (info) => {
     _handoverRunningFor = info.version
+    _handoverVersion = info.version
+    _squirrelReadyVersion = null
     _handoverTimedOut = false
     writeHandover('started', info.version)
     stopHandoverTimer()
@@ -189,21 +203,29 @@ function setupHandoverGuard(updater: import('electron-updater').AppUpdater): voi
     _handoverRunningFor = null
     clearHandover()
     // Kam die Meldung erst nach der Frist, war der Installer nur langsam: Sperre zurücknehmen.
-    if (_handoverTimedOut) {
+    const late = _handoverTimedOut
+    if (late) {
       _handoverTimedOut = false
       _handoverFailedThisRun = false
     }
-    dispatchUpdate({ type: 'installer-ready' })
+    _squirrelReadyVersion = _handoverVersion
+    // Späte Meldung: inzwischen kann neu gesucht worden sein — mit Version melden, damit der
+    // Zustand auch vom Handweg oder aus einem Fehler heraus auf „bereit“ geht.
+    if (late) announceSquirrelReady()
+    else dispatchUpdate({ type: 'installer-ready' })
   })
   // Squirrel findet im übergebenen Paket nichts zu installieren: die Übergabe ist gescheitert,
   // auch wenn er es nicht als Fehler meldet.
   nativeUpdater.on('update-not-available', () => {
+    // Nach der Frist: es kommt nichts mehr, die Sperre bleibt.
+    _handoverTimedOut = false
     if (_handoverRunningFor === null) return
     failHandover(_handoverRunningFor, 'Installer meldet „kein Update“')
   })
   // Squirrel meldet selbst einen Fehler — beim Entpacken (Übergabe läuft) oder erst beim
   // Neustart: dann ist die Übergabe längst als gelungen abgehakt, der Zustand steht auf `restarting`.
   nativeUpdater.on('error', (error) => {
+    _handoverTimedOut = false
     const state = getUpdateState()
     const version = _handoverRunningFor ?? (state.phase === 'restarting' ? state.version : null)
     if (!version) return
@@ -335,7 +357,14 @@ async function checkViaGitHub(reason: 'platform' | 'dev'): Promise<void> {
 let _checkPromise: Promise<UpdateState> | null = null
 
 function runCheck(source: CheckSource): Promise<UpdateState> {
-  const promise = performCheck(source)
+  // Läuft schon eine Prüfung, bekommt der zweite Aufruf deren Ergebnis — er darf sie nicht
+  // aus `_checkPromise` verdrängen (die Startprüfung fällt real mitten in eine Menüprüfung).
+  if (_checkPromise) return _checkPromise
+  const promise: Promise<UpdateState> = performCheck(source).then(() => {
+    // Hat sich der Installer WÄHREND der Prüfung doch noch gemeldet, jetzt nachziehen.
+    announceSquirrelReady()
+    return getUpdateState()
+  })
   _checkPromise = promise
   void promise.finally(() => {
     if (_checkPromise === promise) _checkPromise = null
@@ -376,6 +405,11 @@ async function performCheck(source: CheckSource): Promise<UpdateState> {
       return getUpdateState()
     }
     dispatchUpdate({ type: 'check-available', version, notes, security, releaseUrl })
+    // Genau diese Version hält der Installer schon bereit: nicht noch einmal laden.
+    if (_squirrelReadyVersion === version) {
+      announceSquirrelReady()
+      return getUpdateState()
+    }
     // Sicherheitsupdate: genau hier, einmal, am Ende der Prüfung — nie im Ereignis
     // 'update-available' der Bibliothek.
     if (shouldAutoDownload({ security, selfUpdating: true, installerSkipped: false, disabledByAdmin: false })) {

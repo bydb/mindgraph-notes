@@ -87,7 +87,8 @@ export type UpdateEvent =
   /** electron-updater meldet „geladen“. macOS: der Installer prüft noch (needsVerify). */
   | { type: 'download-finished'; needsVerify: boolean }
   /** macOS: der Installer hat entpackt und geprüft. */
-  | { type: 'installer-ready' }
+  /** `version`/`releaseUrl` nur bei einer SPÄTEN Meldung des Installers (nach abgelaufener Frist). */
+  | { type: 'installer-ready'; version?: string; releaseUrl?: string | null }
   | { type: 'download-failed'; reason: UpdateErrorReason }
   | { type: 'restart-requested' }
   | { type: 'installer-failed'; version: string; releaseUrl: string }
@@ -169,8 +170,24 @@ export function reduceUpdate(state: UpdateState, event: UpdateEvent): UpdateStat
     case 'installer-ready':
       // Auch aus `installerFailed`: der Main erklärt die Übergabe nach einer Frist für gescheitert;
       // meldet der Installer danach doch noch Erfolg, liegt das Update wirklich bereit.
-      if (state.phase !== 'verifying' && state.phase !== 'downloading' && state.phase !== 'installerFailed') return state
-      return { ...state, phase: 'ready', percent: 100, manualReason: null }
+      if (state.phase === 'verifying' || state.phase === 'downloading' || state.phase === 'installerFailed') {
+        return { ...state, phase: 'ready', percent: 100, manualReason: null }
+      }
+      // Späte Meldung: inzwischen wurde neu gesucht, der Zustand steht woanders (Handweg, Fehler,
+      // „aktuell“ …). Der Installer hält das Update trotzdem bereit und spielt es beim Beenden
+      // ein — das muss das Fenster zeigen. Eine laufende Prüfung bleibt unberührt; der Main
+      // meldet danach erneut.
+      if (!event.version) return state
+      if (state.phase !== 'manual' && state.phase !== 'error' && state.phase !== 'upToDate' && state.phase !== 'available' && state.phase !== 'idle') return state
+      return {
+        ...INITIAL_UPDATE_STATE,
+        phase: 'ready',
+        version: event.version,
+        notes: state.version === event.version ? state.notes : null,
+        security: state.version === event.version ? state.security : false,
+        releaseUrl: event.releaseUrl ?? null,
+        percent: 100
+      }
 
     case 'download-failed':
       if (state.phase !== 'downloading') return state

@@ -149,6 +149,19 @@ describe('reduceUpdate: Neustart und Installer-Fehler', () => {
     expect(late.phase).toBe('ready')
     expect(late.manualReason).toBeNull()
   })
+  it('zeigt ein spät gemeldetes Update auch nach erneuter Suche als bereit', () => {
+    const late = { type: 'installer-ready', version: '1.4.42', releaseUrl: 'r' } as const
+    const manual = { ...INITIAL_UPDATE_STATE, phase: 'manual', version: '1.4.42', manualReason: 'installer-failed', security: true } as const
+    const fromManual = reduceUpdate(manual, late)
+    expect(fromManual).toMatchObject({ phase: 'ready', version: '1.4.42', manualReason: null, security: true, releaseUrl: 'r' })
+    const fromError = reduceUpdate({ ...INITIAL_UPDATE_STATE, phase: 'error', errorReason: 'offline' }, late)
+    expect(fromError).toMatchObject({ phase: 'ready', version: '1.4.42', errorReason: null })
+    // Eine laufende Prüfung und ein laufender Neustart bleiben unberührt.
+    expect(reduceUpdate({ ...INITIAL_UPDATE_STATE, phase: 'checking' }, late).phase).toBe('checking')
+    expect(reduceUpdate({ ...INITIAL_UPDATE_STATE, phase: 'restarting' }, late).phase).toBe('restarting')
+    // Ohne Version (normale Meldung) gilt weiter nur der direkte Weg.
+    expect(reduceUpdate(manual, { type: 'installer-ready' }).phase).toBe('manual')
+  })
   it('nimmt einen allgemeinen Fehler nur beim Prüfen durch den Installer und beim Neustart an', () => {
     expect(reduceUpdate({ ...ready, phase: 'restarting' }, { type: 'error', reason: 'signature' }).phase).toBe('error')
     expect(reduceUpdate({ ...ready, phase: 'verifying' }, { type: 'error', reason: 'signature' }).phase).toBe('error')

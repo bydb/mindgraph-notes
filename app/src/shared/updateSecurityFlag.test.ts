@@ -86,7 +86,14 @@ describe('Kennzeichen-Zeile ausblenden', () => {
       ['<ul><li>Punkt</li><li>Sicherheitsupdate: ja</li></ul>', '<ul><li>Punkt</li></ul>'],
       ['<div><p>Text</p><p>Sicherheitsupdate: ja</p></div>', '<div><p>Text</p></div>'],
       ['<div class="markdown-body">\n<p>Text</p>\n<p dir="auto"><em>Sicherheitsupdate: ja</em></p>\n</div>', '<div class="markdown-body">\n<p>Text</p></div>'],
-      ['<p>Satz.<br />Sicherheitsupdate: ja</p>', '<p>Satz.</p>']
+      ['<p>Satz.<br />Sicherheitsupdate: ja</p>', '<p>Satz.</p>'],
+      // Auszeichnung nur paarweise abtragen: sie umschließt hier mehr als die Zeile.
+      ['<p><strong>Wichtiger Hinweis.<br>Sicherheitsupdate: ja</strong></p>', '<p><strong>Wichtiger Hinweis.</strong></p>'],
+      ['<pre><code>Zeile 1\nSicherheitsupdate: ja</code></pre>', '<pre><code>Zeile 1</code></pre>'],
+      // Auszeichnung mitten in der Zeile.
+      ['<p>Text</p><p><strong>Sicherheitsupdate:</strong> ja</p>', '<p>Text</p>'],
+      ['<p>Text</p><p>Sicherheitsupdate: <em>ja</em></p>', '<p>Text</p>'],
+      ['<p>Satz.<br><strong>Sicherheitsupdate:</strong> ja</p>', '<p>Satz.</p>']
     ]
     for (const [input, expected] of cases) {
       expect(hasSecurityFlag(html(input)), input).toBe(true)

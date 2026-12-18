@@ -77,14 +77,21 @@ export function stripSecurityFlagMarkdown(markdown: string): string {
   return lines.slice(0, last).join('\n').replace(/\s+$/, '')
 }
 
-// Die Kennzeichen-Zeile im rohen HTML: Doppelpunkt und Leerraum auch als Zeichenverweis.
-const FLAG_IN_HTML = /sicherheitsupdate(?::|&#0*58;|&#x0*3a;|&colon;)(?:\s|&nbsp;|&#0*160;|&#x0*a0;)*ja/gi
 const INLINE_TAGS = 'strong|b|em|i|u|code|span'
+const INLINE_TAG = `</?(?:${INLINE_TAGS})(?:\\s[^>]*)?>`
+// Die Kennzeichen-Zeile im rohen HTML: Doppelpunkt und Leerraum auch als Zeichenverweis,
+// Auszeichnung auch mitten in der Zeile (`<strong>Sicherheitsupdate:</strong> ja`).
+const FLAG_IN_HTML = new RegExp(
+  `sicherheitsupdate(?:${INLINE_TAG})*(?::|&#0*58;|&#x0*3a;|&colon;)(?:\\s|&nbsp;|&#0*160;|&#x0*a0;|${INLINE_TAG})*ja`,
+  'gi'
+)
 
 /**
  * HTML: die Kennzeichen-Zeile am Ende entfernen — in jeder Form, in der hasSecurityFlag sie
  * erkennt: als eigener Absatz oder Listenpunkt (auch in einem umschließenden Container, auch
  * fett/kursiv ausgezeichnet) oder nach einem Umbruch im letzten Absatz.
+ * Auszeichnung wird nur PAARWEISE abgetragen. Ginge das nicht auf, bleibt der Text unverändert:
+ * lieber eine sichtbare Steuerzeile als kaputtes HTML.
  */
 export function stripSecurityFlagHtml(html: string): string {
   if (!hasSecurityFlag({ format: 'html', text: html })) return html
@@ -95,14 +102,38 @@ export function stripSecurityFlagHtml(html: string): string {
   let tail = html.slice(match.index + match[0].length)
   // Hinter der Zeile dürfen nur noch schließende Tags stehen.
   if (!/^(?:\s|<\/[a-z0-9]+\s*>)*$/i.test(tail)) return html
-  // Auszeichnung um die Zeile herum mitnehmen (<strong>…</strong>).
-  head = head.replace(new RegExp(`(?:<(?:${INLINE_TAGS})(?:\\s[^>]*)?>\\s*)+$`, 'i'), '')
-  tail = tail.replace(new RegExp(`^(?:\\s*</(?:${INLINE_TAGS})\\s*>)+`, 'i'), '')
+
+  const openerAtEnd = (tag?: string): RegExp => new RegExp(`<(${tag ?? INLINE_TAGS})(?:\\s[^>]*)?>\\s*$`, 'i')
+  const closerAtStart = (tag: string): RegExp => new RegExp(`^\\s*</${tag}\\s*>`, 'i')
+
+  // Auszeichnung, die IN der Zeile auf- oder zugeht, braucht ihr Gegenstück davor bzw. dahinter.
+  const open: string[] = []
+  for (const t of match[0].matchAll(/<(\/?)([a-z0-9]+)[^>]*>/gi)) {
+    const name = t[2].toLowerCase()
+    if (!t[1]) { open.push(name); continue }
+    if (open[open.length - 1] === name) { open.pop(); continue }
+    if (open.length > 0) return html
+    const opener = openerAtEnd(name).exec(head)
+    if (!opener) return html
+    head = head.slice(0, opener.index)
+  }
+  while (open.length > 0) {
+    const name = open.pop() as string
+    if (!closerAtStart(name).test(tail)) return html
+    tail = tail.replace(closerAtStart(name), '')
+  }
+  // Auszeichnung um die Zeile herum (<strong>…</strong>): nur als Paar.
+  for (;;) {
+    const opener = openerAtEnd().exec(head)
+    if (!opener || !closerAtStart(opener[1]).test(tail)) break
+    head = head.slice(0, opener.index)
+    tail = tail.replace(closerAtStart(opener[1]), '')
+  }
   const block = /<(p|div|li)(?:\s[^>]*)?>\s*$/i.exec(head)
-  if (block) {
+  if (block && closerAtStart(block[1]).test(tail)) {
     // Eigener Block: samt öffnendem und schließendem Tag entfernen, äußere Container bleiben.
     head = head.slice(0, block.index)
-    tail = tail.replace(new RegExp(`^\\s*</${block[1]}\\s*>`, 'i'), '')
+    tail = tail.replace(closerAtStart(block[1]), '')
   } else {
     // Letzte Zeile eines Absatzes: den Umbruch davor mit entfernen.
     head = head.replace(/(?:<br\s*\/?>\s*|\n\s*)$/i, '')
