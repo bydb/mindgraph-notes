@@ -703,25 +703,35 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Update-Checker & What's New
   getAppVersion: () => ipcRenderer.invoke('get-app-version'),
   getSystemMemory: () => ipcRenderer.invoke('get-system-memory'),
-  checkForUpdates: () => ipcRenderer.invoke('check-for-updates'),
   // Fester Wert beim Laden: die IT setzt die Variable vor dem Start (shared/updateCheckPolicy.ts).
   updateCheckDisabledByAdmin: isUpdateCheckDisabledByEnv(process.env),
-  installUpdate: () => ipcRenderer.invoke('install-update'),
-  downloadUpdate: () => ipcRenderer.invoke('download-update'),
   openExternal: (url: string) => ipcRenderer.invoke('open-external', url),
   getWhatsNewContent: (version: string) => ipcRenderer.invoke('get-whats-new-content', version),
-  onAutoUpdateAvailable: (callback: (info: { version: string }) => void) => {
-    ipcRenderer.on('auto-update-available', (_event, info) => callback(info))
+  // Update auf Befehl (main/update/ipc.ts): der Zustand liegt im Main, das Fenster liest ihn
+  // und bekommt jede Änderung über EIN Ereignis. Beide Abonnements geben ihre Abmeldung zurück.
+  updateGetState: () => ipcRenderer.invoke('update-get-state'),
+  updateCheck: (source: 'startup' | 'manual') => ipcRenderer.invoke('update-check', source),
+  updateDownload: () => ipcRenderer.invoke('update-download'),
+  updateInstall: () => ipcRenderer.invoke('update-install'),
+  updateOpenAck: () => ipcRenderer.invoke('update-open-ack'),
+  onUpdateState: (callback: (state: unknown) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, state: unknown): void => callback(state)
+    ipcRenderer.on('update-state', handler)
+    return () => { ipcRenderer.removeListener('update-state', handler) }
   },
-  onAutoUpdateProgress: (callback: (progress: { percent: number }) => void) => {
-    ipcRenderer.on('auto-update-progress', (_event, progress) => callback(progress))
+  onUpdateOpen: (callback: () => void) => {
+    const handler = (): void => callback()
+    ipcRenderer.on('update-open', handler)
+    return () => { ipcRenderer.removeListener('update-open', handler) }
   },
-  onAutoUpdateDownloaded: (callback: (info: { version: string }) => void) => {
-    ipcRenderer.on('auto-update-downloaded', (_event, info) => callback(info))
-  },
-  onAutoUpdateInstallerFailed: (callback: (info: { version: string; releaseUrl: string }) => void) => {
-    ipcRenderer.on('auto-update-installer-failed', (_event, info) => callback(info))
-  },
+  // Testschalter, nur in der Entwicklungsfassung vorhanden (der Main meldet die Handler sonst nicht an).
+  ...(process.env.NODE_ENV === 'development'
+    ? {
+        updateDevSimulate: (phase: string, patch?: Record<string, unknown>) =>
+          ipcRenderer.invoke('update-dev-simulate', phase, patch),
+        updateDevMenuClick: () => ipcRenderer.invoke('update-dev-menu-click')
+      }
+    : {}),
 
   // Quiz / Spaced Repetition
   quizGenerateQuestions: (model: string, content: string, count: number, sourcePath: string, cloud?: { model: string } | null) =>

@@ -9,6 +9,7 @@ import { VALUED_TYPES, MAX_SKILL_REFERENCE_MINUTES, isReferenceable, isSkillId, 
 import type { TabTFn } from './settingsTypes'
 import { PresentationSection } from './PresentationSection'
 import { PageHeader, SectionTitle, Card, Row, Details, Toggle, Segmented, Select, Button, TextInput } from './SettingsUI'
+import { useUpdateStore } from '../../stores/updateStore'
 
 export const GeneralSettingsTab: React.FC<{ t: TabTFn }> = ({ t }) => {
   const workFocus = useUIStore(s => s.workFocus)
@@ -218,6 +219,11 @@ export const GeneralSettingsTab: React.FC<{ t: TabTFn }> = ({ t }) => {
           htmlFor="general-update-check"
         >
           <Toggle id="general-update-check" checked={updateCheckOnStart && !updateCheckByAdmin} onChange={setUpdateCheckOnStart} disabled={updateCheckByAdmin} />
+        </Row>
+        <Row label={t('settings.general.updateNow')} hint={t('settings.general.updateNowHint')}>
+          <Button onClick={() => useUpdateStore.getState().openDialog()}>
+            {t('settings.general.updateNowButton')}
+          </Button>
         </Row>
       </Card>
 

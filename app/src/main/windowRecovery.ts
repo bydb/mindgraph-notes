@@ -118,6 +118,37 @@ interface WindowHang {
 }
 const hangFor = new WeakMap<BrowserWindow, WindowHang>()
 
+/**
+ * Kann dieses Fenster gerade etwas anzeigen? Gebraucht vom Update-Menüeintrag: sein Dialog lebt
+ * im Hauptfenster, bei einem kranken Fenster zeigt der Main den Zustand selbst (main/update/ipc.ts).
+ */
+export type WindowTrouble = 'unresponsive' | 'renderer-gone' | 'load-failed'
+const troubleFor = new WeakMap<BrowserWindow, WindowTrouble>()
+const troubleListeners: Array<(win: BrowserWindow, trouble: WindowTrouble) => void> = []
+
+export function windowTrouble(win: BrowserWindow): WindowTrouble | null {
+  return troubleFor.get(win) ?? null
+}
+
+export function onWindowTrouble(fn: (win: BrowserWindow, trouble: WindowTrouble) => void): void {
+  troubleListeners.push(fn)
+}
+
+function markTrouble(win: BrowserWindow, trouble: WindowTrouble | null): void {
+  if (trouble === null) {
+    troubleFor.delete(win)
+    return
+  }
+  troubleFor.set(win, trouble)
+  for (const fn of troubleListeners) {
+    try {
+      fn(win, trouble)
+    } catch (err) {
+      console.warn('[Window] Störungsmeldung nicht zustellbar:', err)
+    }
+  }
+}
+
 /** Pro Hauptfenster einmal aufrufen (in `createWindow`). */
 export function attachWindowRecovery(win: BrowserWindow): void {
   const wc = win.webContents
@@ -174,8 +205,16 @@ export function attachWindowRecovery(win: BrowserWindow): void {
 
   wc.on('did-navigate', () => { generation++ })
 
+  // Störungsstand für windowTrouble(): eine fertig geladene Seite gilt wieder als gesund.
+  wc.on('did-finish-load', () => markTrouble(win, null))
+  wc.on('did-fail-load', (_event, errorCode, _description, _url, isMainFrame) => {
+    // -3 = abgebrochen (z.B. durch eine neue Navigation) — kein Ladefehler.
+    if (isMainFrame && errorCode !== -3) markTrouble(win, 'load-failed')
+  })
+
   wc.on('render-process-gone', (_event, details) => {
     generation++
+    markTrouble(win, 'renderer-gone')
     logLifecycle('render-process-gone', `reason=${details.reason} exitCode=${details.exitCode}`)
     clearUnresponsive()
     if (userRequestedReload) {
@@ -187,6 +226,7 @@ export function attachWindowRecovery(win: BrowserWindow): void {
   })
 
   win.on('unresponsive', () => {
+    markTrouble(win, 'unresponsive')
     if (unresponsiveTimer || unresponsiveDialog) return
     unresponsiveSince = Date.now()
     logLifecycle('unresponsive')
@@ -197,6 +237,7 @@ export function attachWindowRecovery(win: BrowserWindow): void {
   })
 
   win.on('responsive', () => {
+    if (windowTrouble(win) === 'unresponsive') markTrouble(win, null)
     if (!unresponsiveTimer && !unresponsiveDialog) return
     logLifecycle('responsive', `nach ${Math.round((Date.now() - unresponsiveSince) / 1000)} s`)
     clearUnresponsive()
@@ -248,6 +289,9 @@ async function checkAfterWake(trigger: string): Promise<void> {
     // Electrons `unresponsive` braucht unbeantwortete Eingaben — ein hängendes Fenster, das
     // niemand anklickt, meldet es nie. Deshalb hier selbst fragen.
     if (!isAlive(win) || !hang) return
+    // Auch für windowTrouble() gilt das Fenster jetzt als hängend — `unresponsive` käme von
+    // Electron erst nach einer unbeantworteten Eingabe im Fenster, ein Klick ins Menü zählt nicht.
+    if (hang.generation() === generationAtStart) markTrouble(win, 'unresponsive')
     if (hang.generation() !== generationAtStart) {
       logLifecycle('wake-check', `${trigger}: Probe veraltet (Renderer inzwischen neu) — keine Rückfrage`)
       return
@@ -255,6 +299,7 @@ async function checkAfterWake(trigger: string): Promise<void> {
     hang.ask(`wake-check ${trigger}`, probeStarted)
     return
   }
+  if (windowTrouble(win) === 'unresponsive') markTrouble(win, null)
   logLifecycle('wake-check', `${trigger}: JS antwortet (${ms} ms), Neuzeichnen angestoßen, Sichtbarkeit nicht messbar; ${gpu}`)
 }
 

@@ -3,6 +3,7 @@ import * as path from 'path'
 import { SECURE_WEB_PREFERENCES } from '../windowSecurity'
 import { attachNavigationGuard } from '../navigationGuard'
 import { pathToFileURL } from 'url'
+import { isBlockedInCaptureWindow } from '../../shared/appMenuTemplate'
 
 let tray: Tray | null = null
 let transportWindow: BrowserWindow | null = null
@@ -114,6 +115,12 @@ function createTransportWindow(_resourcesPath: string): BrowserWindow {
       preload: path.join(__dirname, '../preload/index.js'),
       sandbox: false
     }
+  })
+
+  // Das Anwendungsmenü gilt für den ganzen Prozess: seine Kürzel für Zoom und Neuladen träfen
+  // auch dieses kleine Fenster (shared/appMenuTemplate.ts).
+  transportWindow.webContents.on('before-input-event', (event, input) => {
+    if (isBlockedInCaptureWindow(input)) event.preventDefault()
   })
 
   // Sicherheitsnetz: Falls das Fenster-Manager trotzdem maximiert/fullscreen triggert,

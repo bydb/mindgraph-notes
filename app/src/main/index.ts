@@ -133,7 +133,9 @@ import { registerVaultRagIpc } from './rag/ipc'
 import { registerPolystrataIpc } from './polystrata/ipc'
 import { registerLlamaCppIpc } from './llamacpp/ipc'
 import { classifyModelsResponse, localServerBaseUrl, type LocalModelsResult } from '../shared/localServer'
-import { registerUpdateIpc } from './update/ipc'
+import { registerUpdateIpc, openUpdateFromMenu } from './update/ipc'
+import { installAppMenu, rebuildAppMenu } from './appMenu'
+import { stripSecurityFlagMarkdown } from '../shared/updateSecurityFlag'
 import { registerQuitWatchdog } from './quitWatchdog'
 import { watchVaultTree } from './vaultWatcher/treeWatcher'
 import { registerNoteAgentIpc, classifyAgentRoute } from './noteAgent/ipc'
@@ -1592,6 +1594,14 @@ function createWindow(): void {
   // Weißes Fenster nach Ruhezustand/Absturz: Renderer neu laden, Bild neu anstoßen, protokollieren.
   attachWindowRecovery(mainWindow)
 
+  // Nach dem Schließen (macOS: App läuft weiter) ist das Objekt zerstört. Ohne dieses Zurücksetzen
+  // blieb der Verweis stehen, und wer danach etwas ans Fenster schickte — etwa der Updater
+  // mitten im Download —, lief in „Object has been destroyed“.
+  const createdWindow = mainWindow
+  createdWindow.on('closed', () => {
+    if (mainWindow === createdWindow) mainWindow = null
+  })
+
   // In Entwicklung: Vite Dev Server
   if (process.env.NODE_ENV === 'development') {
     mainWindow.loadURL('http://localhost:5173')
@@ -1710,6 +1720,19 @@ app.whenReady().then(async () => {
       : path.join(app.getAppPath(), 'resources/icon.png')
     app.dock?.setIcon(dockIconPath)
   }
+
+  // Eigenes Anwendungsmenü in der App-Sprache, mit „Nach Updates suchen …“ (main/appMenu.ts).
+  // Vor dem Fenster, damit es unter Windows/Linux gleich die richtige Menüleiste trägt.
+  // „Über MindGraph Notes“ steht unter Windows/Linux im Hilfe-Menü. Unter Linux zeigt Electron dort
+  // nichts, solange die Angaben nicht gesetzt sind. macOS bleibt bei den Werten aus dem App-Paket.
+  if (process.platform !== 'darwin') {
+    app.setAboutPanelOptions({
+      applicationName: app.name,
+      applicationVersion: app.getVersion(),
+      website: 'https://mindgraph-notes.de'
+    })
+  }
+  installAppMenu({ getLanguage: () => currentLanguage, onCheckUpdates: openUpdateFromMenu })
 
   createWindow()
   console.timeEnd('app-ready')
@@ -1995,8 +2018,10 @@ registerJsDialogIpc({ getLanguage: () => currentLanguage })
 
 // Sprache für Main-Process-Dialoge setzen (vom Renderer bei Sprachwechsel aufgerufen)
 ipcMain.handle('set-main-language', (_event, lang: string) => {
-  if (lang === 'de' || lang === 'en') {
+  if ((lang === 'de' || lang === 'en') && lang !== currentLanguage) {
     currentLanguage = lang
+    // Das Anwendungsmenü trägt die App-Sprache (main/appMenu.ts).
+    if (app.isReady()) rebuildAppMenu()
   }
   return true
 })
@@ -9536,7 +9561,11 @@ ipcMain.handle('remove-custom-logo', async () => {
   return true
 })
 
-registerUpdateIpc({ getMainWindow: () => mainWindow })
+registerUpdateIpc({
+  getMainWindow: () => mainWindow,
+  showMainWindow: () => { focusExistingWindow(mainWindow, createWindow) },
+  getLanguage: () => currentLanguage
+})
 // Beenden-Wächter (main/quitWatchdog.ts): beendet unter macOS einen Hauptprozess hart, der nach
 // `quit` nicht endet — sonst blockiert er Update-Installer und Instanzsperre.
 registerQuitWatchdog(app)
@@ -9600,7 +9629,9 @@ function extractVersionSection(changelog: string, version: string): string {
     // zeigt die Version bereits im Titel. Bewusst formatunabhängig auf die erste Zeile:
     // Tags tragen ein Suffix wie "-beta", ein `\d+\.\d+\.\d+`-Muster greift dort nicht.
     section = section.replace(/^## \[[^\]]+\][^\n]*\n*/, '')
-    return section.trim()
+    // Die Steuerzeile „Sicherheitsupdate: ja“ ist für den Updater gedacht, nicht zum Lesen
+    // (shared/updateSecurityFlag.ts).
+    return stripSecurityFlagMarkdown(section.trim())
   }
 
   return ''

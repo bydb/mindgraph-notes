@@ -418,7 +418,8 @@ jobs:
       - name: List artifacts
         run: find artifacts -type f -name "*" | head -20
 
-      - name: Checkout merge script
+      # Sparse-Checkout im Kegelmodus: die Dateien im Wurzelordner (CHANGELOG.md) kommen immer mit.
+      - name: Checkout merge script and changelog
         uses: actions/checkout@v7
         with:
           sparse-checkout: .github/scripts
@@ -435,9 +436,33 @@ jobs:
           rm artifacts/macos-x64/latest-mac.yml
           cat artifacts/macos-arm64/latest-mac.yml
 
+      # Die Release-Beschreibung kommt beim ANLEGEN aus dem CHANGELOG-Eintrag der Tag-Version
+      # (ohne Kopfzeile, bis zur nächsten "## ["-Überschrift). Früher erzeugte GitHub hier eine
+      # Commit-Liste, und die eigentlichen Notes wurden erst nach dem Lauf von Hand gesetzt.
+      # Die App liest aus der Beschreibung das Kennzeichen "Sicherheitsupdate: ja"
+      # (app/src/shared/updateSecurityFlag.ts): in der Lücke dazwischen sah sie es nicht.
+      - name: Release notes from CHANGELOG
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          if [ -f repo/CHANGELOG.md ]; then
+            awk -v v="$version" 'index($0,"## ["v"]")==1{f=1;next} f&&/^## \[/{exit} f&&!s&&/^[[:space:]]*$/{next} f{s=1;print}' repo/CHANGELOG.md > release-notes.raw
+          else
+            : > release-notes.raw
+          fi
+          # Ohne Leerzeilen am Ende: die letzte Zeile der Beschreibung ist dann wirklich die
+          # letzte des Eintrags (bei einem Sicherheitsupdate das Kennzeichen).
+          printf '%s\n' "$(cat release-notes.raw)" > release-notes.md
+          if ! grep -q '[^[:space:]]' release-notes.md; then
+            echo "::warning::Kein CHANGELOG-Eintrag für $version gefunden - das Release bekommt nur einen Verweis."
+            echo "Siehe CHANGELOG.md." > release-notes.md
+          fi
+          echo "--- release-notes.md ---"
+          cat release-notes.md
+
       - name: Create Release
         uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
         with:
+          body_path: release-notes.md
           files: |
             artifacts/**/*.dmg
             artifacts/**/*.zip
@@ -450,6 +475,5 @@ jobs:
             artifacts/**/*.blockmap
           draft: false
           prerelease: false
-          generate_release_notes: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

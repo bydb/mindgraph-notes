@@ -4,6 +4,11 @@ paths:
   - "app/package.json"
   - "app/entitlements*"
   - "app/scripts/build-signer.mjs"
+  - "app/src/main/update/**"
+  - "app/src/main/appMenu.ts"
+  - "app/src/shared/update*.ts"
+  - "app/src/shared/appMenuTemplate.ts"
+  - "app/src/renderer/components/UpdateDialog/**"
 ---
 
 # Code Signing, Notarisierung, Snap
@@ -61,6 +66,25 @@ paths:
 - **Fängt nicht den ersten Absturz ab**, nur die Wiederholung. Wirkt erst ab der Version, die es enthält.
 - **Am echten Absturz nicht nachgewiesen** (nur Typprüfung + Tests der Entscheidungslogik): dafür braucht es einen richtig signierten Build mit niedrigerer Version als das neueste Release. Ein ad hoc signierter `npm run pack`-Build hängt an der Schlüsselbund-Abfrage.
 - **Testfalle:** `MINDGRAPH_USER_DATA_DIR` wirkt nur ungepackt. Ein gepackter Build (auch die installierte App aus dem Terminal) nimmt damit das ECHTE Profil; isolieren geht dort nur mit `--args --user-data-dir=<Ordner>`.
+
+## Update auf Befehl (seit 18.12.2026)
+
+Plan, Prüfbefunde F01–F13 und Nutzerentscheidungen: `docs/codex-collab/updater-auf-befehl.md`.
+
+- **Die App lädt nichts mehr von selbst** (`autoDownload = false`). Geprüft wird beim Start (Schalter `updateCheckOnStart`) und über „Nach Updates suchen …“ (Menü, Einstellungen → Allgemein, Befehlspalette); geladen und neu gestartet nur auf Klick im Update-Dialog.
+- **Ausnahme Sicherheitsupdates:** lautet die LETZTE nichtleere Zeile des CHANGELOG-Eintrags wörtlich `Sicherheitsupdate: ja`, lädt der Main das Release selbst (`shared/updateSecurityFlag.ts`, nur Selbst-Updater, nie gegen die IT-Abschaltung). Der Was-ist-neu-Dialog und der Update-Dialog blenden die Zeile aus und zeigen stattdessen einen Hinweis. Grenzen: nur die Notes der neuesten Version zählen (ein Sicherheitsupdate, auf das ein gewöhnliches Release folgt, lädt nicht mehr von selbst); wer die Release-Beschreibung auf GitHub ändern darf, kann ein gewöhnliches Release selbst laden lassen — installiert wird trotzdem nur Signiertes.
+- **Die Release-Beschreibung kommt beim Anlegen aus dem CHANGELOG** (`build.yml`, Schritt „Release notes from CHANGELOG“, `body_path`). `generate_release_notes` nicht wieder einschalten: sonst steht bis zum Nachtragen von Hand eine Commit-Liste da und die App sieht das Kennzeichen nicht.
+- **`autoInstallOnAppQuit` bleibt, wie es war** (macOS an, Windows aus). Unter macOS reicht electron-updater ein geladenes Update nur bei eingeschaltetem Schalter sofort an Squirrel weiter; darauf baut der Übergabe-Wächter. Folge, die der Dialog offen sagt: ein geladenes Update wird auf dem Mac beim nächsten Beenden eingespielt, auch nach „Später“. Wer den Schalter auf dem Mac ausschaltet, bekommt einen Vermerk `started` ohne laufenden Installer (jeder spätere Absturz sperrt dann das Update) und einen Neustart-Knopf, der bis zu 90 Sekunden stumm hängt.
+- **macOS: „bereit“ erst nach Squirrels eigener Meldung.** electron-updater meldet `update-downloaded` 10 bis 90 Sekunden, BEVOR Squirrel entpackt und die Signatur geprüft hat. Dazwischen gilt die Phase `verifying` ohne Neustart-Knopf; `ready` setzt `nativeUpdater.on('update-downloaded')`. Windows geht direkt auf `ready`. Meldet sich Squirrel fünf Minuten lang nicht (`HANDOVER_TIMEOUT_MS`) oder mit „kein Update“, gilt die Übergabe als gescheitert (`installerFailed`, Release-Seite); kommt die Erfolgsmeldung danach doch noch, geht es auf `ready` zurück.
+- **Kennzeichen vor dem Kürzen lesen.** `prepareReleaseNotes` erkennt und entfernt `Sicherheitsupdate: ja` am ungekürzten Text und kappt erst die Anzeige — die Zeile steht am Ende, eine Obergrenze davor schnitte sie bei langen Notes weg. `stripSecurityFlagHtml` muss jede Form entfernen, die `hasSecurityFlag` erkennt (Tests führen beide über dieselben Fälle).
+- **Ein Zustand, im Main** (`main/update/state.ts`, Übergänge pur in `shared/updateFlow.ts`): IPC `update-get-state`, EIN Ereignis `update-state`. Das Fenster spiegelt ihn nur (`stores/updateStore.ts`). Fehler von Prüfung und Download kommen über das abgelehnte Promise, das Ereignis `error` der Bibliothek zählt nur in `verifying`/`restarting` — sonst stünde jeder Fehler doppelt da. `installerFailed` lässt sich vom nachfolgenden allgemeinen Fehler desselben Vorfalls nicht überschreiben.
+- **Fehler nie roh:** `shared/updateErrors.ts` bildet auf fünf feste Gründe ab (`offline`, `github`, `no-artifact`, `signature`, `unknown`).
+- **Release-Notes sind fremder Text:** Anzeige nur über `renderer/utils/releaseNotesHtml.ts` (Überschriften, Absätze, Listen, fett/kursiv, Code, kein einziges Attribut), nie über `sanitizeHtml` — das lässt Bilder, Rahmen und `style` zu. Links bleiben Text; nach draußen führt nur der Knopf mit der vom Main gebauten Release-Adresse.
+- **Update-Befehle nur vom Hauptfenster** (`fromMainWindow`): das Schnellerfassungs-Fenster lädt denselben Preload.
+- **Menüklick ohne Fenster:** der Wunsch steht als Flag im Main, das Fenster holt ihn beim Laden ab und bestätigt ausdrücklich (`update-open-ack`). Hängt das Hauptfenster (`windowTrouble` aus `windowRecovery.ts`), zeigt der Main den Zustand als Systemdialog. Kein Rückfall nach Zeit.
+- **Anwendungsmenü** (`main/appMenu.ts`, Daten in `shared/appMenuTemplate.ts`, getestet): eigenes, übersetztes Menü auf allen drei Plattformen. Es ERSETZT Electrons Standardmenü samt aller Kürzel — unter macOS arbeiten ⌘C/⌘V/⌘X/⌘Z/⌘A nur über Menürollen. ⌘W/Ctrl+W gehört dem Tab, „Fenster schließen“ liegt auf ⇧⌘W. Neu laden und Entwicklerwerkzeuge bleiben auch im fertigen Build (Support-Weg).
+- **Ansehen ohne Release:** in der Dev-App `window.electronAPI.updateDevSimulate('downloading', { percent: 40 })` (alle Phasen aus `updateFlow.ts`), Menüklick über `updateDevMenuClick()`. Die Handler gibt es im gepackten Build nicht.
+- **Nicht lokal prüfbar:** Download, Übergabe an den Installer, Neustart und das Kennzeichen am echten Release. Der unsignierte lokale Build scheitert an der Signaturprüfung. Erst das übernächste Release zeigt es (das nächste bringt den neuen Updater, das danach ist sein erstes Ziel).
 
 ## Snap Store
 

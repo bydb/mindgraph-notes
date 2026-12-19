@@ -5,7 +5,6 @@ import { normalizeWorkFocus, normalizeAgentTabMode, type WorkFocus, type AgentTa
 import { DEFAULT_COMPUTER_CONTROL, type ComputerControlSettings } from '../../shared/computerControl'
 import { create } from 'zustand'
 import { MAX_SKILL_REFERENCE_MINUTES, isSkillId, type ValuedType, type ReferenceMinutes, type ReferenceSources, type ReferenceSource, type SkillReferences } from '../../shared/activityLog'
-import type { UpdateInfo } from '../../shared/types'
 import type { NoteKindId } from '../utils/noteKind'
 import { DEFAULT_OPENROUTER_SETTINGS, DEFAULT_LLMBASE_SETTINGS, type CloudProviderSettings } from '../../shared/llmBackend'
 import { toggleTaskFolder } from '../../shared/taskFolderFilter'
@@ -934,7 +933,6 @@ interface UIState {
 
   // Update-Checker & What's New
   lastSeenVersion: string
-  updateAvailable: UpdateInfo | null
   whatsNewOpen: boolean
 
   // Custom Colors
@@ -1075,7 +1073,6 @@ interface UIState {
   setBooleanSettingPath: (path: string, value: boolean) => void
   setDailyNote: (settings: Partial<DailyNoteSettings>) => void
   setLastSeenVersion: (version: string) => void
-  setUpdateAvailable: (info: UpdateInfo | null) => void
   setWhatsNewOpen: (open: boolean) => void
   setCustomAccentColor: (color: string) => void
   setCustomBackgroundColorLight: (color: string) => void
@@ -1378,7 +1375,6 @@ const defaultState = {
   appearanceMigratedToLight: false,
   imagenKeyMigratedToSafeStorage: false,
   lastSeenVersion: '',
-  updateAvailable: null as UpdateInfo | null,
   whatsNewOpen: false,
 
   // Custom Colors
@@ -1673,7 +1669,6 @@ export const useUIStore = create<UIState>()((set, get) => ({
     dailyNote: { ...state.dailyNote, ...settings }
   })),
   setLastSeenVersion: (version) => set({ lastSeenVersion: version }),
-  setUpdateAvailable: (info) => set({ updateAvailable: info }),
   setWhatsNewOpen: (open) => set({ whatsNewOpen: open }),
   setCustomAccentColor: (color) => set({ customAccentColor: color }),
   setCustomBackgroundColorLight: (color) => set({ customBackgroundColorLight: color }),
