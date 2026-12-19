@@ -33,6 +33,7 @@ import { mcpPromptBlock } from '../mcp/agentTools'
 import { interjectionsClosed, MAX_REPLACEMENTS, nextSeq, recordToolUse, forgetFolderFileRead, type AgentRun } from './runRegistry'
 import { chatContextBlock } from './chatContext'
 import { costLimitMessage, costLimitReached, knownRunCostUsd } from '../../shared/agentCostLimit'
+import { MAX_SAME_FAILED_CALLS, RepeatedFailedCalls } from './repeatedFailedCalls'
 import { cutAfterResultNote, CUT_FRAGMENT_PLACEHOLDER, cutTextMessage, MAX_OUTPUT_CUTS, cutToolCallMessage, splitAdviceApplies, repeatedCutMessage } from './outputCut'
 
 // 12 statt 8: recherche-lastige Läufe (viele note_read/note_search vor dem Schreiben)
@@ -680,6 +681,9 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
   // Abgelehnte Leseversuche in Folge (Kontext voll). Ab zwei gibt es nur noch Schreibwerkzeuge:
   // Vorher las das Modell trotz Ablehnung weiter, bis das Schrittlimit kam (real, 11.11.2026).
   let rejectedReads = 0
+  // Derselbe abgelehnte Aufruf, wortgleich wiederholt (repeatedFailedCalls.ts).
+  const failedCalls = new RepeatedFailedCalls()
+  let stuckOn = ''
   let coverageDeferredTurn = 0
   let nudgedAfterCoverage = false
   // Verdichtungen je Lauf begrenzen: jede kostet einen Modellaufruf und etwas Genauigkeit.
@@ -1170,6 +1174,8 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
         // Nur ERFOLGREICHE Aufrufe zählen für die Tätigkeitsart: Ein abgelehntes
         // write_xlsx macht aus einem Rechercheauftrag keine Tabellen-Auswertung.
         else recordToolUse(run, call.name)
+        failedCalls.record(call.name, call.arguments, toolResult.ok)
+        if (failedCalls.stuck) stuckOn = `Das Modell hat denselben abgelehnten Aufruf ${MAX_SAME_FAILED_CALLS}-mal wortgleich wiederholt (${shortToolError(toolResult.content)}). Der Lauf wurde beendet, statt alle Runden zu verbrauchen. Starte den Auftrag erneut oder wähle ein anderes Modell.`
         // Gelesene Regel: ihr Wortlaut bleibt stehen (keine Verdichtung) — Zitate werden wörtlich geprüft.
         if (run.rules && toolResult.ok && call.name === 'note_read' && toolResult.display?.startsWith('note_read: ')
           && findRuleByPath(run.rules, toolResult.display.slice('note_read: '.length))) run.rules.protectedCallIds.add(call.id)
@@ -1233,6 +1239,7 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
           content: `Tool-Fehler: ${msg}`
         })
       }
+      if (stuckOn) { saveTranscript(); throw new Error(stuckOn) }
     }
   }
 

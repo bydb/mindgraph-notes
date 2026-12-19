@@ -2060,7 +2060,7 @@ export function createNoteAgentRegistry(): ToolRegistry<NoteAgentContext> {
         if (!p.ok) return `${p.error} Übergib "${name}" direkt als Liste, nicht als Text in Anführungszeichen, und schließe jede geöffnete Klammer genau einmal.`
         if (!Array.isArray(p.value)) {
           console.warn(`[note-agent] write_excalidraw (${diagram}) abgelehnt (${name} fehlt) — angekommen:`, describeArgs(args))
-          return `Parameter "${name}" fehlt oder ist keine Liste (${hint}). Angekommen ist: ${describeArgs(args)}.`
+          return `Parameter "${name}" fehlt oder ist keine Liste (${hint}). Angekommen ist: ${describeArgs(args)}. Jeder Aufruf muss die GANZE Zeichnung enthalten — die App merkt sich nichts aus früheren Aufrufen oder aus deinem Entwurf im Gespräch. Nötig sind in EINEM Aufruf: ${diagram === 'schaubild' ? (args.layout === 'gesamtbild' || args.areas !== undefined ? 'file_name, diagram, layout, title, areas, links' : 'file_name, diagram, title, stations') : 'file_name, diagram, title und die Liste des Diagramms'}.`
         }
         return p.value
       }
