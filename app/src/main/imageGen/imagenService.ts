@@ -12,14 +12,17 @@ import { promises as fs } from 'fs'
 import path from 'path'
 import { assertCloudAllowed } from '../llm/localOnlyGuard'
 
-const IMAGE_MODEL = 'gemini-3.1-flash-image'
+// Nano Banana 3. Gleiche Interactions-Schnittstelle und Antwortform wie der Vorgänger
+// gemini-3.1-flash-image — real gegen die API verifiziert (18.12.2026): 1K 16:9 → 1344×756,
+// 2K 3:4 → 1752×2336, jeweils ein model_output-Schritt mit image/jpeg.
+const IMAGE_MODEL = 'gemini-nano-banana-3'
 const INTERACTIONS_ENDPOINT = 'https://generativelanguage.googleapis.com/v1beta/interactions'
 const INTERACTIONS_API_REVISION = '2026-05-20'
-// gemini-3.1-flash-image liefert AUSSCHLIESSLICH JPEG. `image/png` beantwortet die
-// API mit HTTP 400 ("not supported for 'response_format.mime_type'") — also jeder
-// Aufruf schlägt fehl, nicht nur manche. Real gegen die API verifiziert (11.08.2026);
-// die allgemeine Doku listet PNG, dieses Modell unterstützt es nicht. Der Wert darf
-// nur zusammen mit den Dateiendungen der Aufrufer geändert werden.
+// Es bleibt bei JPEG: Der Vorgänger gemini-3.1-flash-image lieferte AUSSCHLIESSLICH JPEG
+// (image/png → HTTP 400, verifiziert 11.08.2026), und Aufrufer, Werkzeugbeschreibung und
+// Skills rechnen mit .jpg. Nano Banana 3 nimmt image/png an (verifiziert 18.12.2026), die
+// Dateien sind aber gut doppelt so gross. Der Wert darf nur zusammen mit den Dateiendungen
+// der Aufrufer geändert werden.
 const IMAGE_MIME = 'image/jpeg'
 const IMAGE_EXT = '.jpg'
 
