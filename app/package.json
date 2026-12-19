@@ -196,7 +196,7 @@
     "react-pdf": "^10.3.0",
     "reactflow": "^11.11.4",
     "sql.js": "^1.13.0",
-    "tar": "^7.5.19",
+    "tar": "^8.1.9",
     "turndown": "^7.2.4",
     "ws": "^8.23.0",
     "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz",
@@ -205,6 +205,16 @@
   },
   "overrides": {
     "katex": "$katex",
+    "electron-updater": {
+      "semver": "^7.8.6"
+    },
+    "app-builder-lib": {
+      "semver": "^7.8.6",
+      "minimatch": "^11.0.8"
+    },
+    "@electron/universal": {
+      "minimatch": "^11.0.8"
+    },
     "brace-expansion": "^5.0.8",
     "adm-zip": "^0.6.1",
     "sharp": "^0.35.3"
