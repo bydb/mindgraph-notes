@@ -114,8 +114,9 @@ Abschlussnachricht.
 - Format `4:3` oder `1:1`, Modus `illustration`: ein ruhiges Motiv ohne Text im
   Bild. Die Aussage steht in den Bausteinen, nicht im Bild.
 - Das Bild steht rechts, der Inhalt wird schmaler. Eine Station mit Bild
-  verträgt deshalb weniger: höchstens zwei Bausteine, ein `ablauf` mit höchstens
-  vier Schritten, kein `vergleich` mit drei Spalten.
+  verträgt deshalb weniger: höchstens zwei Bausteine, `karten` mit höchstens
+  zwei Karten, ein `ablauf` mit höchstens vier Schritten, kein `vergleich` mit
+  drei Spalten. Drei Karten neben einem Bild werden schmal und schwer lesbar.
 - Meldet die App, eine Station sei zu voll, nimm dort zuerst das Bild heraus.
 
 Schreibe **keine** Begleitnotiz mit Einbettung. Die Zeile zum Einbetten zeigt
