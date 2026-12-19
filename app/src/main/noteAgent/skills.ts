@@ -2008,7 +2008,9 @@ export function createNoteAgentRegistry(): ToolRegistry<NoteAgentContext> {
       }
       const listArg = (name: string, hint: string): unknown[] | string => {
         const p = parsed(name)
-        if (!p.ok) return p.error
+        // Tief verschachtelte Listen (Schaubild: Stationen → Bausteine → Schritte) kommen von lokalen
+        // Modellen öfter als Text mit einer Klammer zu viel an (Modelltest 19.12.2026, qwen3.8:27b).
+        if (!p.ok) return `${p.error} Übergib "${name}" direkt als Liste, nicht als Text in Anführungszeichen, und schließe jede geöffnete Klammer genau einmal.`
         if (!Array.isArray(p.value)) {
           console.warn(`[note-agent] write_excalidraw (${diagram}) abgelehnt (${name} fehlt) — angekommen:`, describeArgs(args))
           return `Parameter "${name}" fehlt oder ist keine Liste (${hint}). Angekommen ist: ${describeArgs(args)}.`

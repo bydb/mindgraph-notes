@@ -99,6 +99,12 @@ describe('write_excalidraw: Diagrammart-Weiche (Mindmap, Matrix, Begriffsnetz, S
     expect(res.content).toMatch(/diagram: "schaubild"/)
   })
 
+  it('Schaubild: kaputter JSON-Text (eine Klammer zu viel) nennt den Ausweg', async () => {
+    const res = await tool.run({ file_name: 's.excalidraw', diagram: 'schaubild', title: 'T', stations: '[{"title":"Eins","blocks":[{"type":"text","text":"x"}]}]}]' }, ctx())
+    expect(res.ok).toBe(false)
+    expect(res.content).toMatch(/"stations" ist kein gültiges JSON\. Übergib "stations" direkt als Liste, nicht als Text/)
+  })
+
   it('Begriffsnetz: Listen als JSON-Text werden gelesen, Fehler nennen die Art', async () => {
     const res = await tool.run({
       file_name: 'b.excalidraw', diagram: 'begriffsnetz',

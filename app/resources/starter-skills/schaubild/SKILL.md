@@ -40,6 +40,8 @@ PowerPoint-Folien im Hausstil (dafür die Präsentation nach Vorlage).
   Das Schaubild zeigt, was dort steht — keine erfundenen Schritte, Zahlen oder
   Zuständigkeiten.
 - Kommt der Inhalt aus dem Auftrag selbst, arbeite damit.
+- Ergänze auch keine Ratschläge, Ziele oder Begründungen, die nicht in der
+  Quelle stehen. Lieber eine Station weniger als eine erfundene Aussage.
 - Fehlt etwas Wesentliches, lass es weg und nenne die Lücke in der
   Abschlussnachricht.
 
@@ -88,6 +90,10 @@ Regeln:
 Rufe `write_excalidraw` auf mit `file_name` (sprechend, Endung `.excalidraw`),
 `diagram: "schaubild"`, `title`, optional `subtitle` und `stations`.
 `style: "skizze"` nur, wenn eine Handzeichnungs-Optik gewünscht ist.
+
+Übergib `stations` als Liste, nicht als Text in Anführungszeichen. Die Liste
+ist tief verschachtelt (Stationen, Bausteine, Schritte): Achte darauf, dass
+jede geöffnete Klammer genau einmal geschlossen wird.
 
 Eine Station hat eine feste Größe. Meldet die App „Station … ist zu voll“,
 kürze dort die Texte, nimm einen Baustein heraus oder teile die Station in
