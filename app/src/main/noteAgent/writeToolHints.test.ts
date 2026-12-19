@@ -129,4 +129,26 @@ describe('write_excalidraw: Diagrammart-Weiche (Mindmap, Matrix, Begriffsnetz, S
     expect(res.ok).toBe(false)
     expect(res.content).toMatch(/Bild "waage\.jpg" gibt es in diesem Lauf nicht.*generate_image/)
   })
+
+  it('Schaubild als Gesamtbild: Formfehler werden abgelehnt, nie still umgedeutet', async () => {
+    const areas = [{ title: 'A', role: 'quelle', boxes: [{ title: 'eins' }] }, { title: 'B', role: 'kern', boxes: [{ title: 'zwei' }] }]
+    const links = [{ from: 'A', to: 'B' }]
+    const base = { file_name: 'g.excalidraw', diagram: 'schaubild', title: 'T' }
+    const run = async (extra: Record<string, unknown>): Promise<string> => {
+      const res = await tool.run({ ...base, ...extra }, ctx())
+      expect(res.ok).toBe(false)
+      return res.content
+    }
+    expect(await run({ layout: 'kreis', areas, links })).toMatch(/"layout" ist "kreis" — erlaubt sind "stationen" und "gesamtbild"/)
+    expect(await run({ areas, links })).toMatch(/zusätzlich layout: "gesamtbild" setzen/)
+    expect(await run({ layout: 'gesamtbild', areas, links, stations: [{ title: 'x', blocks: [] }] })).toMatch(/nicht beides/)
+    expect(await run({ layout: 'gesamtbild', areas, links, image: 'bild.jpg' })).toMatch(/Im Gesamtbild gibt es keine Bilder/)
+    expect(await run({ layout: 'gesamtbild', links })).toMatch(/"areas" fehlt/)
+    expect(await run({ layout: 'gesamtbild', areas })).toMatch(/"links" fehlt/)
+    expect(await run({ layout: 'gesamtbild', areas, links, closing: 'Fazit' })).toMatch(/"closing" ist kein gültiges JSON/)
+    // Listen als JSON-Text werden gelesen; inhaltliche Fehler nennen Art und Ausweg.
+    const bad = await run({ layout: 'gesamtbild', areas: JSON.stringify(areas), links: JSON.stringify([{ from: 'A', to: 'C' }]) })
+    expect(bad).toMatch(/Das Schaubild wurde nicht erzeugt: Pfeil 1: „to" ist „C" — das ist kein Titel eines Bereichs/)
+    expect(bad).toMatch(/diagram: "schaubild"/)
+  })
 })

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { buildExcalidrawSchaubild, SCHAUBILD_LIMITS, type SchaubildImage, type SchaubildInput } from './excalidrawSchaubild'
+import { buildExcalidrawGesamtbild } from './excalidrawGesamtbild'
 import { MindmapInputError } from './excalidrawMindmap'
 import { NOTE_KINDS } from './noteKind'
 
@@ -246,14 +247,17 @@ describe('Schaubild: Ablehnungen', () => {
 })
 
 describe('Schaubild: Skill-Beispiel', () => {
-  it('das Beispiel aus der SKILL.md wird so angenommen, wie es dort steht', async () => {
+  it('jedes Beispiel aus der SKILL.md wird so angenommen, wie es dort steht', async () => {
     const fs = await import('fs')
     const path = await import('path')
     const md = fs.readFileSync(path.resolve(__dirname, '../../resources/starter-skills/schaubild/SKILL.md'), 'utf8')
-    const example = JSON.parse(/```json\n([\s\S]*?)\n```/.exec(md)![1])
-    expect(example.diagram).toBe('schaubild')
-    const res = buildExcalidrawSchaubild(example, { now: NOW })
-    expect(res.summary).toBe('Schaubild, 2 Stationen, 4 Bausteine')
+    const examples = [...md.matchAll(/```json\n([\s\S]*?)\n```/g)].map(m => JSON.parse(m[1]))
+    expect(examples).toHaveLength(2)
+    for (const example of examples) expect(example.diagram).toBe('schaubild')
+    const stationen = examples.find(e => !e.layout)!
+    expect(buildExcalidrawSchaubild(stationen, { now: NOW }).summary).toBe('Schaubild, 2 Stationen, 4 Bausteine')
+    const gesamt = examples.find(e => e.layout === 'gesamtbild')!
+    expect(buildExcalidrawGesamtbild(gesamt, { now: NOW }).summary).toBe('Schaubild als Gesamtbild, 4 Bereiche, 8 Kästen, 4 Pfeile')
   })
 })
 

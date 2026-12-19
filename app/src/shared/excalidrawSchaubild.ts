@@ -83,11 +83,11 @@ const COVER_IMAGE_W = 540
 const IMAGE_GAP = 56
 /** Kleiner wird ein Bild nicht gezeichnet — dann ist die Fläche zu voll dafür. */
 const IMAGE_MIN_H = 160
-const GREY = '#6b6b6b'
+export const GREY = '#6b6b6b'
 
-type El = Record<string, unknown> & { id: string; x: number; y: number; width: number; height: number }
+export type El = Record<string, unknown> & { id: string; x: number; y: number; width: number; height: number }
 
-interface Measured { text: string; lines: string[]; w: number; h: number; fontSize: number }
+export interface Measured { text: string; lines: string[]; w: number; h: number; fontSize: number }
 
 /** Geprüfter Baustein: nur noch saubere Texte. */
 type Block =
@@ -102,7 +102,7 @@ interface Station { title: string; short: string; image: SchaubildImage | null; 
 
 // ── Eingabe prüfen ───────────────────────────────────────────────────────────────────────────
 
-function parseStyle(raw: unknown, issues: string[]): MindmapStyle {
+export function parseStyle(raw: unknown, issues: string[]): MindmapStyle {
   const s = str(raw).trim().toLowerCase()
   if (s === 'skizze' || s === 'klar') return s
   if (s) issues.push(`Stil „${str(raw)}" unbekannt — erlaubt sind „klar" und „skizze"`)
@@ -233,7 +233,7 @@ function prepare(input: SchaubildInput, options: SchaubildBuildOptions, issues: 
 
 // ── Szene ────────────────────────────────────────────────────────────────────────────────────
 
-class Scene {
+export class Scene {
   private readonly rand: () => number
   private readonly used = new Set<string>()
   readonly elements: El[] = []

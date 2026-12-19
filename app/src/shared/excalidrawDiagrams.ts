@@ -25,7 +25,8 @@ import {
 export interface DiagramBuildOptions {
   now: number
   resolveLink?: (target: string) => { path: string } | { error: string }
-  brand?: { fill: string; tint: string }
+  /** `text`: Schriftfarbe mit Lesekontrast auf Weiß und auf `tint` (nur das Gesamtbild nutzt sie). */
+  brand?: { fill: string; tint: string; text?: string }
 }
 
 export interface DiagramBuildResult {

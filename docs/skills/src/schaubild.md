@@ -1,6 +1,6 @@
 ---
 name: Schaubild
-description: Ein Thema als Schaubild in Stationen erklären — Abläufe, Vergleiche, Kernaussagen auf EINER großen Excalidraw-Fläche. Taugt auch als Präsentation: jede Station ist eine Folie mit Knöpfen zur nächsten, die Startfolie springt direkt zu jeder Station.
+description: Ein Thema als Schaubild erklären, auf EINER großen Excalidraw-Fläche und zugleich als Präsentation mit Sprungknöpfen. Zwei Formen: Stationen (Abläufe, Vergleiche, Kernaussagen als Folien nacheinander) oder Gesamtbild (ein zusammenhängendes Bild mit Bereichen und Pfeilen, wenn etwas von A nach B fließt oder ein Kreislauf gezeigt wird).
 ---
 
 # Schaubild erstellen
@@ -33,6 +33,20 @@ Klasse.
 Nicht für eine reine Gliederung (dafür die Mindmap), nicht für ein einzelnes
 Flussdiagramm in einer Notiz (dafür das Ablaufdiagramm) und nicht für
 PowerPoint-Folien im Hausstil (dafür die Präsentation nach Vorlage).
+
+## Zuerst: welche Form?
+
+Das Schaubild hat zwei Formen. Entscheide **vor** dem Planen:
+
+- **Hängen die Teile zusammen?** Etwas fließt von A nach B, Beteiligte haben
+  Rollen, am Ende schließt sich ein Kreis („woher kommt es, wer macht was
+  daraus, wohin geht es“). Dann das **Gesamtbild**: `layout: "gesamtbild"`,
+  weiter im Abschnitt „Gesamtbild“ unten. Schritt 2 bis 4 gelten dafür nicht.
+- **Stehen die Teile nebeneinander?** Kapitel eines Themas, eine Checkliste,
+  ein Vergleich, eine Schrittfolge je Thema. Dann **Stationen** (Standard):
+  weiter mit Schritt 2.
+
+Im Zweifel Stationen. Verlangt der Auftrag Bilder, immer Stationen.
 
 ## Schritt 1: Inhalt beschaffen
 
@@ -99,6 +113,76 @@ Eine Station hat eine feste Größe. Meldet die App „Station … ist zu voll�
 kürze dort die Texte, nimm einen Baustein heraus oder teile die Station in
 zwei — und rufe das Werkzeug erneut mit dem **vollständigen** Schaubild auf.
 Dasselbe gilt für jede andere Ablehnung: Im Fehler steht, was zu ändern ist.
+
+## Gesamtbild
+
+Ein einziges Bild, das man im Vortrag Bereich für Bereich heranzoomt. Die App
+ordnet die Bereiche nach den Pfeilen von links nach rechts, setzt Farben nach
+Rolle, führt die Pfeile und baut die Sprungknöpfe.
+
+- `areas`: **4 bis 6 Bereiche** sind gut (erlaubt: 2 bis 8), in der
+  Reihenfolge, in der du sie vorträgst. Jeder Bereich hat
+  - `title`: eindeutig, höchstens 40 Zeichen. Ist er länger als 14 Zeichen,
+    gib zusätzlich `short` an (Kurzname für die Sprungleiste).
+  - `role`: genau eines von `quelle` (Ausgangsmaterial), `werkzeug`
+    (Hilfsmittel), `mensch` (wer handelt oder entscheidet), `kern` (der
+    Hauptakteur, höchstens einmal), `aussen` (kommt von außen), `ergebnis`
+    (was entsteht).
+  - `boxes`: 1 bis 6 Kästen. **Je Kasten ein Begriff** als `title` und
+    höchstens eine kurze Zeile als `text`. `highlight: true` für den einen
+    Kasten, auf den es ankommt.
+  - optional `note`: ein Merksatz, höchstens 90 Zeichen.
+- `links`: die Pfeile. `from` und `to` sind **genau der `title`** eines
+  Bereichs. `label` nur, wenn der Pfeil sonst unklar ist, höchstens 40
+  Zeichen. Jeder Bereich braucht mindestens einen Pfeil. Ein Pfeil zurück zum
+  Anfang (Kreislauf) ist erlaubt, höchstens zwei.
+- `attached`: Gehört etwas nur zu **einem** Bereich (ein Zulieferer, ein
+  Folgeschritt), hänge es dort an statt einen eigenen Bereich zu machen:
+  `title`, `role`, 1 bis 3 `boxes`, `arrow` (`in` = zum Bereich, `out` = vom
+  Bereich). Ein Anhängsel bekommt keine eigenen `links`.
+- `closing`: optional eine Schlussreihe unter dem Bild, etwa Nutzen und Preis:
+  `title` und 2 bis 4 `boxes`; `muted: true` für einen grauen Kasten.
+
+Höchstens drei Bereiche stehen untereinander (Anhängsel mitgezählt), höchstens
+zwei Pfeile überspringen eine Spalte. Lehnt die App ab, nennt sie den Bereich
+oder den Pfeil: dann kürzen, zusammenfassen oder anhängen und das **ganze**
+Bild erneut liefern.
+
+Beispiel:
+
+```json
+{
+  "file_name": "Vom Antrag zur Ausleihe.excalidraw",
+  "diagram": "schaubild",
+  "layout": "gesamtbild",
+  "title": "Vom Antrag zur Ausleihe",
+  "subtitle": "Wer macht was, und wohin geht es zurück?",
+  "areas": [
+    { "title": "Schule", "role": "quelle", "boxes": [
+      { "title": "Anfrage", "text": "über das Formular" },
+      { "title": "Termin" } ] },
+    { "title": "Medienzentrum", "role": "kern", "boxes": [
+      { "title": "Prüft Verfügbarkeit" },
+      { "title": "Stellt bereit", "highlight": true } ],
+      "attached": { "title": "Katalog", "role": "werkzeug", "arrow": "in",
+        "boxes": [ { "title": "Bestand und Leihfristen" } ] } },
+    { "title": "Lehrkraft", "role": "mensch", "boxes": [
+      { "title": "Holt ab" },
+      { "title": "Setzt im Unterricht ein" } ] },
+    { "title": "Rückgabe", "role": "ergebnis", "boxes": [
+      { "title": "Gerät geprüft zurück" } ] }
+  ],
+  "links": [
+    { "from": "Schule", "to": "Medienzentrum", "label": "Anfrage" },
+    { "from": "Medienzentrum", "to": "Lehrkraft", "label": "Leihschein" },
+    { "from": "Lehrkraft", "to": "Rückgabe" },
+    { "from": "Rückgabe", "to": "Medienzentrum", "label": "wieder verfügbar" }
+  ],
+  "closing": { "title": "Worauf es ankommt", "boxes": [
+    { "title": "Früh anfragen" },
+    { "title": "Leihfrist einhalten" } ] }
+}
+```
 
 ## Bilder (nur auf Wunsch)
 

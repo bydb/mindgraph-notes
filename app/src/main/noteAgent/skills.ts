@@ -48,6 +48,7 @@ import { IGNORED_DIRECTORY_NAMES } from '../../shared/ignoredDirectories'
 import { buildExcalidrawMindmap, MindmapInputError, MINDMAP_LIMITS, resolveWikilinkInPaths, type MindmapBranchInput } from '../../shared/excalidrawMindmap'
 import { buildExcalidrawConceptMap, buildExcalidrawMatrix, CONCEPT_LIMITS, MATRIX_LIMITS, type ConceptMapInput, type MatrixInput } from '../../shared/excalidrawDiagrams'
 import { buildExcalidrawSchaubild, SCHAUBILD_BLOCK_TYPES, SCHAUBILD_LIMITS, type SchaubildInput } from '../../shared/excalidrawSchaubild'
+import { GESAMTBILD_LIMITS, GESAMTBILD_ROLES, buildExcalidrawGesamtbild, type GesamtbildInput } from '../../shared/excalidrawGesamtbild'
 import { loadSchaubildImages, schaubildImageNames } from './schaubildImages'
 import { buildPptxFromTemplate, inspectPptxTemplate, describePptxTemplate, PptxInputError, PPTX_LIMITS, LAYOUT_KINDS, type PptxSlideInput, type PptxSource } from '../../shared/pptxTemplate'
 import { resolveInVaultSafe } from '../telegram/agent/tools/vaultPaths'
@@ -1910,6 +1911,7 @@ export function createNoteAgentRegistry(): ToolRegistry<NoteAgentContext> {
       `MATRIX (Vier-Felder, z. B. SWOT, Eisenhower, Aufwand/Nutzen): optional title (Überschrift), quadrants = genau 4 Felder in der Reihenfolge oben links, oben rechts, unten links, unten rechts; jedes Feld: title, items (Liste kurzer Texte, höchstens ${MATRIX_LIMITS.maxItemsPerQuadrant}, leer erlaubt), optional kind; optional x_axis und y_axis mit label, low, high (x: low links, high rechts; y: low unten, high oben) — nur, wenn die Felder wirklich an zwei Achsen hängen. ` +
       `BEGRIFFSNETZ (Concept Map): optional title (Leitfrage), concepts = ${CONCEPT_LIMITS.minConcepts}–${CONCEPT_LIMITS.maxConcepts} Begriffe (text, optional kind, optional link; der ERSTE ist der Hauptbegriff), relations = ${CONCEPT_LIMITS.minRelations}–${CONCEPT_LIMITS.maxRelations} Pfeile mit from, to (genau der Text eines Begriffs) und label (Verb oder kurze Wendung, höchstens ${CONCEPT_LIMITS.maxLabelChars} Zeichen, z. B. "verursacht", "ist Teil von"); jeder Begriff braucht mindestens einen Pfeil. ` +
       `SCHAUBILD (ein Thema in Stationen auf einer großen Fläche, auch als Präsentation: jede Station ist ein Rahmen 16:9 mit Knöpfen zur nächsten; die Startfolie mit Sprungkarten baut die App): title, optional subtitle, stations = ${SCHAUBILD_LIMITS.minStations}–${SCHAUBILD_LIMITS.maxStations} Stationen in Vortragsreihenfolge; jede Station: title (eine Zeile, höchstens ${SCHAUBILD_LIMITS.maxStationTitleChars} Zeichen), optional short (Kurztitel für die Startfolie, höchstens ${SCHAUBILD_LIMITS.maxShortChars}), blocks = 1–${SCHAUBILD_LIMITS.maxBlocksPerStation} Bausteine untereinander. Bausteine (type): "ablauf" (steps: ${SCHAUBILD_LIMITS.minSteps}–${SCHAUBILD_LIMITS.maxSteps} Schritte mit title, optional text, optional highlight: true für das Ergebnis; Pfeile setzt die App), "karten" (cards: ${SCHAUBILD_LIMITS.minCards}–${SCHAUBILD_LIMITS.maxCards} gleichrangige Punkte mit title, optional text, optional link), "vergleich" (columns: ${SCHAUBILD_LIMITS.minColumns}–${SCHAUBILD_LIMITS.maxColumns} Spalten mit title, optional sub, optional kind; rows: höchstens ${SCHAUBILD_LIMITS.maxRows} Zeilen mit label und cells = genau eine Zelle je Spalte), "hinweis" (text, oder items = bis ${SCHAUBILD_LIMITS.maxNotes} Hinweise nebeneinander), "kernaussage" (text, EIN Satz als Banner), "text" (text, Fließtext). Im Schaubild sind kurze ganze Sätze erlaubt: Überschriften höchstens ${SCHAUBILD_LIMITS.maxHeadChars} Zeichen, Erläuterungen und Zellen ${SCHAUBILD_LIMITS.maxBodyChars}. Eine Station hat feste Größe — ist sie zu voll, lehnt die App ab und nennt die Station: dann kürzen oder teilen. Optional ein Bild je Station und eines auf der Startfolie: image = Dateiname eines Bildes, das du in DIESEM Lauf vorher mit generate_image erzeugt hast (steht rechts neben dem Inhalt, der dadurch schmaler wird). ` +
+      `SCHAUBILD ALS GESAMTBILD (layout: "gesamtbild" — EIN zusammenhängendes Bild statt Stationen, wenn etwas von A nach B fließt oder ein Kreislauf gezeigt wird): title, optional subtitle, areas = ${GESAMTBILD_LIMITS.minAreas}–${GESAMTBILD_LIMITS.maxAreas} Bereiche in Vortragsreihenfolge, links = Pfeile zwischen Bereichen, optional closing (Schlussreihe). Einzelheiten stehen an den Feldern. Dann KEIN stations und kein image. ` +
       `Für Mindmap, Matrix und Begriffsnetz: Stichworte statt Sätze, höchstens ${MINDMAP_LIMITS.maxLines} Zeilen je Kasten. Für alle: Nur lateinische Schrift — keine Emojis, kein Markdown. kind färbt: "problem", "solution" oder "info" — nur setzen, wenn der Inhalt es trägt. link: nur "[[Ordner/Notiz]]" auf eine Notiz, die es im Vault gibt (ohne .md); keine URLs. Die Zeichnung lässt sich in eine Notiz einbetten — schreibe dafür KEINE eigene Notiz. Die genaue Einbettungszeile zeigt die Ergebniskarte nach dem Übernehmen; erwähne in der Abschlussnachricht nur, dass es sie gibt.`,
     parameters: {
       type: 'object',
@@ -1919,6 +1921,43 @@ export function createNoteAgentRegistry(): ToolRegistry<NoteAgentContext> {
         title: { type: 'string', description: 'Mindmap: Text der Mitte. Matrix/Begriffsnetz: Überschrift (optional). Schaubild: Titel der Startfolie' },
         subtitle: { type: 'string', description: 'Nur Schaubild, optional: Untertitel der Startfolie' },
         image: { type: 'string', description: 'Nur Schaubild, optional: Titelbild der Startfolie — Dateiname eines in diesem Lauf mit generate_image erzeugten Bildes' },
+        layout: { type: 'string', enum: ['stationen', 'gesamtbild'], description: 'Nur Schaubild: "stationen" (Standard, braucht stations) oder "gesamtbild" (braucht areas und links)' },
+        areas: {
+          type: 'array',
+          description: 'Nur Schaubild mit layout "gesamtbild": Bereiche in Vortragsreihenfolge. Die App ordnet sie nach den Pfeilen von links nach rechts',
+          items: {
+            type: 'object',
+            properties: {
+              title: { type: 'string', description: `Eindeutig, höchstens ${GESAMTBILD_LIMITS.maxAreaTitleChars} Zeichen — links.from/to beziehen sich darauf` },
+              short: { type: 'string', description: `Optional: Kurzname für die Sprungleiste, höchstens ${GESAMTBILD_LIMITS.maxShortChars} Zeichen` },
+              role: { type: 'string', enum: [...GESAMTBILD_ROLES], description: 'Bestimmt die Farbe: quelle (Ausgangsmaterial), werkzeug (Hilfsmittel), mensch (wer handelt oder entscheidet), kern (der Hauptakteur, höchstens einmal), aussen (von außen, gestrichelt), ergebnis (was entsteht)' },
+              boxes: { type: 'array', description: `1–${GESAMTBILD_LIMITS.maxBoxes} Kästen: je ein Begriff als title, höchstens eine kurze Zeile als text`, items: { type: 'object', properties: { title: { type: 'string' }, text: { type: 'string' }, highlight: { type: 'boolean' } }, required: ['title'] } },
+              note: { type: 'string', description: `Optional: ein Merksatz unter den Kästen, höchstens ${GESAMTBILD_LIMITS.maxNoteChars} Zeichen` },
+              attached: {
+                type: 'object',
+                description: 'Optional: ein Nebenbereich, der direkt unter diesem hängt (Zulieferer oder Folgeschritt). Er bekommt keinen Eintrag in areas und keine eigenen links',
+                properties: {
+                  title: { type: 'string' }, role: { type: 'string', enum: [...GESAMTBILD_ROLES] },
+                  boxes: { type: 'array', items: { type: 'object', properties: { title: { type: 'string' }, text: { type: 'string' } }, required: ['title'] } },
+                  arrow: { type: 'string', enum: ['in', 'out', 'none'], description: 'in = Pfeil vom Nebenbereich zum Bereich (Standard), out = umgekehrt' },
+                  dashed: { type: 'boolean' }, label: { type: 'string' }
+                },
+                required: ['title', 'role', 'boxes']
+              }
+            },
+            required: ['title', 'role', 'boxes']
+          }
+        },
+        links: {
+          type: 'array',
+          description: `Nur Schaubild mit layout "gesamtbild": 1–${GESAMTBILD_LIMITS.maxLinks} Pfeile zwischen Bereichen. Jeder Bereich braucht mindestens einen`,
+          items: { type: 'object', properties: { from: { type: 'string', description: 'Genau der title eines Bereichs' }, to: { type: 'string', description: 'Genau der title eines Bereichs' }, label: { type: 'string', description: `Optional, höchstens ${GESAMTBILD_LIMITS.maxLabelChars} Zeichen` }, dashed: { type: 'boolean' } }, required: ['from', 'to'] }
+        },
+        closing: {
+          type: 'object',
+          description: `Nur Schaubild mit layout "gesamtbild", optional: Schlussreihe unter dem Bild (z. B. Nutzen und Preis) mit title und ${GESAMTBILD_LIMITS.minClosing}–${GESAMTBILD_LIMITS.maxClosing} boxes (title, optional text, optional muted: true für einen grauen Kasten)`,
+          properties: { title: { type: 'string' }, boxes: { type: 'array', items: { type: 'object', properties: { title: { type: 'string' }, text: { type: 'string' }, muted: { type: 'boolean' } }, required: ['title'] } } }
+        },
         stations: {
           type: 'array',
           description: 'Nur Schaubild: Stationen in Vortragsreihenfolge',
@@ -2021,7 +2060,7 @@ export function createNoteAgentRegistry(): ToolRegistry<NoteAgentContext> {
         return p.value
       }
       const styleArg = typeof args.style === 'string' ? args.style : undefined
-      const brand = ctx.run.brand ? { brand: { fill: ctx.run.brand.tokens.fill, tint: ctx.run.brand.tokens.tint } } : {}
+      const brand = ctx.run.brand ? { brand: { fill: ctx.run.brand.tokens.fill, tint: ctx.run.brand.tokens.tint, text: ctx.run.brand.tokens.text } } : {}
       // Links nur auf existierende Notizen, eindeutig aufgelöst (Codex F02). Den Vault nur
       // durchsuchen, wenn überhaupt ein Link vorkommt.
       const linkResolver = async (hasLink: boolean): Promise<((t: string) => { path: string } | { error: string }) | string> => {
@@ -2075,6 +2114,34 @@ export function createNoteAgentRegistry(): ToolRegistry<NoteAgentContext> {
           return registerStagedResult(ctx, fileName, 'excalidraw', built.json, built.summary)
         }
         if (diagram === 'schaubild') {
+          // Zwei Formen. Nie still umdeuten: Was nicht zusammenpasst, wird mit dem Ausweg abgelehnt.
+          const given = (name: string): boolean => args[name] !== undefined && args[name] !== null && args[name] !== ''
+          const layout = (typeof args.layout === 'string' ? args.layout.trim().toLowerCase() : '') || 'stationen'
+          if (!['stationen', 'gesamtbild'].includes(layout)) return err(`Parameter "layout" ist "${String(args.layout)}" — erlaubt sind "stationen" und "gesamtbild".`)
+          if (given('areas') && given('stations')) return err('Entweder "stations" (layout "stationen") oder "areas" und "links" (layout "gesamtbild") — nicht beides in einer Zeichnung.')
+          if (layout === 'stationen' && (given('areas') || given('links')) && !given('stations')) return err('"areas" und "links" gehören zum Gesamtbild: zusätzlich layout: "gesamtbild" setzen. Für Stationen stattdessen "stations" liefern.')
+          if (layout === 'gesamtbild') {
+            if (given('stations')) return err('layout "gesamtbild" kennt keine "stations" — Bereiche in "areas" und Pfeile in "links" liefern, oder layout weglassen.')
+            if (given('image')) return err('Im Gesamtbild gibt es keine Bilder: "image" weglassen (Bilder gehen nur mit Stationen).')
+            const areas = listArg('areas', 'Bereiche mit title, role und boxes')
+            if (typeof areas === 'string') return err(areas)
+            if (areas.some(a => (a as { image?: unknown })?.image)) return err('Im Gesamtbild gibt es keine Bilder: "image" an den Bereichen weglassen.')
+            const links = listArg('links', 'Pfeile mit from und to = Titel eines Bereichs')
+            if (typeof links === 'string') return err(links)
+            let closing: GesamtbildInput['closing'] = null
+            if (given('closing')) {
+              const p = parsed('closing')
+              if (!p.ok) return err(`${p.error} Erwartet: {"title": "…", "boxes": [{"title": "…"}]} — oder closing ganz weglassen.`)
+              if (typeof p.value !== 'object' || Array.isArray(p.value)) return err('Parameter "closing" muss ein Objekt mit title und boxes sein — oder ganz weglassen.')
+              closing = p.value as GesamtbildInput['closing']
+            }
+            const built = buildExcalidrawGesamtbild({
+              title: typeof args.title === 'string' ? args.title : '',
+              subtitle: typeof args.subtitle === 'string' ? args.subtitle : undefined,
+              areas: areas as GesamtbildInput['areas'], links: links as GesamtbildInput['links'], closing, style: styleArg
+            }, { now: Date.now(), ...brand })
+            return registerStagedResult(ctx, fileName, 'excalidraw', built.json, built.summary)
+          }
           const stations = listArg('stations', 'Stationen mit title und blocks')
           if (typeof stations === 'string') return err(stations)
           // Links gibt es nur an Karten; tief verschachtelt, deshalb hier eigens gesucht.
