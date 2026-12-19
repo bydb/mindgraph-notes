@@ -2,6 +2,20 @@
 
 Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert.
 
+## [1.4.43] - 2026-12-19
+
+**Updates kommen jetzt auf deinen Befehl: „Nach Updates suchen …“ steht im Menü, und geladen wird erst nach deinem Klick.** Ein eigenes Fenster zeigt, was neu ist, lädt mit Fortschrittsanzeige und startet die App auf Wunsch neu. Beim Start prüft die App weiterhin, sagt aber nur Bescheid.
+
+### Hintergrund
+
+- **Auslöser:** Bisher lud die App jedes Update sofort nach dem Start im Hintergrund und spielte es auf dem Mac beim Beenden ein. Wer gerade unterwegs oder in einer Präsentation war, hatte darauf keinen Einfluss.
+- **Wo der Befehl steht:** Auf dem Mac im App-Menü unter „Über MindGraph Notes“, unter Windows und Linux im Menü „Hilfe“. Zusätzlich in Einstellungen → Allgemein und in der Befehlspalette.
+- **Das Update-Fenster:** Es zeigt die neue Version mit ihren Neuerungen, lädt nach „Jetzt laden“ und bietet danach „Jetzt neu starten“ an. Auf dem Mac prüft das System das geladene Update erst; der Neustart-Knopf erscheint, wenn es fertig ist. Fehler stehen mit Grund da (kein Netz, GitHub nicht erreichbar, Signatur), statt als stilles „kein Update“. Hängt das Hauptfenster, antwortet die App mit einem Systemdialog.
+- **Neues Menü:** Die App bringt jetzt ein eigenes Menü in der eingestellten Sprache mit, auf allen drei Systemen. ⌘W bzw. Strg+W schließt weiter den Tab; „Fenster schließen“ liegt auf ⇧⌘W bzw. Strg+Umschalt+W.
+- **Sicherheitsupdates:** Ist ein künftiges Release als Sicherheitsupdate gekennzeichnet, lädt die App es weiterhin von selbst und sagt das.
+- **Abhängigkeiten:** Das Prüfen eingespielter Plugin-Pakete nutzt eine neuere Bibliothek und bricht bei zu großen Einträgen früher ab.
+- **Grenzen:** Auf dem Mac wird ein geladenes Update wie bisher beim nächsten Beenden eingespielt, auch nach „Später“. Unter Windows fragt das System vor dem Einspielen nach Administratorrechten; bei „Nein“ bleibt die App geschlossen. Die Linux-Fassungen und die portable Windows-Fassung aktualisieren sich nicht selbst, das Fenster öffnet dort die Release-Seite. Wirksam wird das alles erst ab dem nächsten Update nach diesem: dieses hier kommt noch auf dem alten Weg.
+
 ## [1.4.42] - 2026-12-19
 
 **Der Agent zeichnet jetzt Schaubilder: ein Thema als Folge von Stationen zum Durchklicken oder als ein zusammenhängendes Bild mit Bereichen und Pfeilen.** Du nennst das Thema, die App setzt Anordnung, Farben, Pfeile und Sprungknöpfe. Auf Wunsch kommen erzeugte Bilder mit hinein.
