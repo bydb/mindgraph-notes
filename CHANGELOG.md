@@ -2,6 +2,20 @@
 
 Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert.
 
+## [1.4.42] - 2026-12-19
+
+**Der Agent zeichnet jetzt Schaubilder: ein Thema als Folge von Stationen zum Durchklicken oder als ein zusammenhängendes Bild mit Bereichen und Pfeilen.** Du nennst das Thema, die App setzt Anordnung, Farben, Pfeile und Sprungknöpfe. Auf Wunsch kommen erzeugte Bilder mit hinein.
+
+### Hintergrund
+
+- **Auslöser:** Für einen Vortrag oder ein Erklärvideo braucht es ein Bild, das einen Zusammenhang zeigt. Bisher konnte der Agent Mindmaps, Vier-Felder-Matrizen und Begriffsnetze zeichnen, aber keinen Ablauf und kein Zusammenspiel mehrerer Beteiligter.
+- **Stationen:** Jede Station ist eine Folie im Format 16:9 mit Bausteinen wie Ablauf, Vergleich, Karten oder Kernaussage. Eine Startfolie mit Sprungkarten baut die App selbst. Im Ansichtsmodus von Excalidraw springen die Knöpfe von Station zu Station.
+- **Gesamtbild:** Ein einziges Bild, das man Bereich für Bereich heranzoomt. Jeder Bereich hat eine Rolle (Quelle, Werkzeug, Mensch, Kern, Außen, Ergebnis), die seine Farbe bestimmt. Die App ordnet die Bereiche nach den Pfeilen von links nach rechts, führt Rückwege unten herum und sucht für jede Pfeilbeschriftung einen freien Platz. Eine Leiste oben links springt zu jedem Bereich.
+- **Bilder:** Ein Titelbild und ein Bild je Station sind möglich, wenn du es verlangst. Die Bilder entstehen im selben Auftrag und liegen in der Zeichnung selbst. Die Bilderzeugung nutzt das neuere Modell Nano Banana 3.
+- **Hängender Auftrag:** Wiederholt ein Modell denselben abgelehnten Aufruf dreimal wortgleich, endet der Auftrag jetzt mit dem Grund. Vorher verbrauchte er alle Arbeitsschritte, ohne dass etwas entstand.
+- **Skill aktualisieren:** Wer den Skill „Schaubild“ schon im Vault hat, bekommt die neue Fassung nicht automatisch. Sie steht im Skill-Katalog der Einstellungen.
+- **Grenzen:** Bei eingeschalteter Websuche entstehen keine Zeichnungen; der Agent sagt das jetzt und schreibt stattdessen eine Notiz. Ein Gesamtbild fasst zwei bis acht Bereiche, höchstens drei untereinander, und kennt keine Bilder. Bei mehrdeutigen Kreisläufen entscheidet eine Faustregel, welcher Pfeil der Rückweg ist. Ob ein Schaubild inhaltlich stimmt, prüft die App nicht.
+
 ## [1.4.41] - 2026-12-18
 
 **Der Agent stellt seine Rückfragen jetzt mit Antworten zum Anklicken, und er liest JSON-Dateien.** Nach „Erst abstimmen“ wählst du je Frage einen Vorschlag und ergänzt bei Bedarf einen Satz. Eine aus Edumaps exportierte Map lässt sich anhängen, überarbeiten und als neue Map zurückschreiben.
