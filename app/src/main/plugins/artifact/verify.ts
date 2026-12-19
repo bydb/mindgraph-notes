@@ -78,72 +78,51 @@ async function gunzipCapped(archive: Buffer, maxOut: number): Promise<Buffer> {
   return Buffer.concat(chunks)
 }
 
-/** Parst das (entpackte) Tar in eine Map path→Bytes; nur reguläre Files, alle Limits/Pfadregeln. */
+/**
+ * Parst das (entpackte) Tar in eine Map path→Bytes; nur reguläre Files, alle Limits/Pfadregeln.
+ *
+ * tar 8 (seit 16.12.2026): Einträge kommen über `entries()` statt über Parser-Ereignisse. Die
+ * Grenzen greifen jetzt WÄHREND des Lesens — ein zu großer Eintrag wird nicht erst ganz in den
+ * Speicher gelesen. Der erste Verstoß beendet das Lesen (vorher: merken, Rest durchlaufen lassen;
+ * das Ergebnis ist dasselbe, gemeldet wird der erste Verstoß).
+ */
 async function extractEntries(plainTar: Buffer, limits: ArtifactLimits): Promise<Map<string, Buffer>> {
   const tar = await import('tar')
   const files = new Map<string, Buffer>()
   let count = 0
   let contentTotal = 0
-  let pending: ArtifactError | null = null
-  const fail = (e: ArtifactError): void => {
-    if (!pending) pending = e
-  }
 
-  const parser = new tar.Parser()
-  parser.on('entry', (entry) => {
-    if (pending) {
-      entry.resume()
-      return
-    }
-    if (entry.type !== 'File') {
-      fail(new ArtifactError('entry-type', `Eintrag '${entry.path}' ist kein reguläres File (${entry.type})`))
-      entry.resume()
-      return
-    }
-    const pErr = artifactPathError(entry.path, limits)
-    if (pErr) {
-      fail(new ArtifactError('path-invalid', `Eintrag '${entry.path}': ${pErr}`))
-      entry.resume()
-      return
-    }
-    if (files.has(entry.path)) {
-      fail(new ArtifactError('duplicate-path', `Doppelter Eintrag '${entry.path}'`))
-      entry.resume()
-      return
-    }
-    if (++count > limits.maxFiles) {
-      fail(new ArtifactError('limit-files', `Mehr als ${limits.maxFiles} Dateien`))
-      entry.resume()
-      return
-    }
-    const cap = perFileCap(entry.path, limits)
-    const chunks: Buffer[] = []
-    let n = 0
-    entry.on('data', (d: Buffer) => {
-      n += d.length
-      contentTotal += d.length
-      chunks.push(d)
-    })
-    entry.on('end', () => {
-      if (pending) return
-      if (n > cap) {
-        fail(new ArtifactError('limit-file-size', `'${entry.path}' überschreitet ${cap} Bytes`))
-        return
+  try {
+    for await (const entry of tar.entries(plainTar)) {
+      if (entry.type !== 'File') {
+        throw new ArtifactError('entry-type', `Eintrag '${entry.path}' ist kein reguläres File (${entry.type})`)
       }
-      if (contentTotal > limits.maxTotalUnpackedBytes) {
-        fail(new ArtifactError('limit-total-size', `Gesamtinhalt überschreitet ${limits.maxTotalUnpackedBytes} Bytes`))
-        return
+      const pErr = artifactPathError(entry.path, limits)
+      if (pErr) throw new ArtifactError('path-invalid', `Eintrag '${entry.path}': ${pErr}`)
+      if (files.has(entry.path)) throw new ArtifactError('duplicate-path', `Doppelter Eintrag '${entry.path}'`)
+      if (++count > limits.maxFiles) throw new ArtifactError('limit-files', `Mehr als ${limits.maxFiles} Dateien`)
+
+      const cap = perFileCap(entry.path, limits)
+      const chunks: Buffer[] = []
+      let n = 0
+      for await (const chunk of entry.body) {
+        n += chunk.length
+        contentTotal += chunk.length
+        if (n > cap) throw new ArtifactError('limit-file-size', `'${entry.path}' überschreitet ${cap} Bytes`)
+        if (contentTotal > limits.maxTotalUnpackedBytes) {
+          throw new ArtifactError('limit-total-size', `Gesamtinhalt überschreitet ${limits.maxTotalUnpackedBytes} Bytes`)
+        }
+        // Kopie: ein Stück von `entry.body` ist eine Sicht auf die Eingabe, kein eigener Speicher.
+        chunks.push(Buffer.from(chunk))
       }
       files.set(entry.path, Buffer.concat(chunks))
-    })
-  })
-
-  await new Promise<void>((res, rej) => {
-    parser.on('end', res)
-    parser.on('error', rej)
-    parser.end(plainTar)
-  })
-  if (pending) throw pending
+    }
+  } catch (error) {
+    if (error instanceof ArtifactError) throw error
+    // Fehler des tar-Lesers (beschädigtes oder nicht lesbares Archiv) nie als nackter Error.
+    const reason = error instanceof Error ? error.message : String(error)
+    throw new ArtifactError('fileset-mismatch', `Archiv ist nicht lesbar: ${reason}`)
+  }
   return files
 }
 
