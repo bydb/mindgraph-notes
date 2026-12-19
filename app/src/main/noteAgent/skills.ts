@@ -2039,6 +2039,11 @@ export function createNoteAgentRegistry(): ToolRegistry<NoteAgentContext> {
       const rawName = requireString(args, 'file_name')
       if (!rawName) return err('Parameter "file_name" fehlt')
       const diagram = (typeof args.diagram === 'string' ? args.diagram.trim().toLowerCase() : '') || 'mindmap'
+      const given = (name: string): boolean => args[name] !== undefined && args[name] !== null && args[name] !== ''
+      // Gesamtbild-Felder ohne diagram: nicht als Mindmap missverstehen („branches fehlt" hülfe niemandem).
+      if (diagram === 'mindmap' && !given('diagram') && (given('areas') || given('layout'))) {
+        return err('"areas" und "layout" gehören zum Schaubild: zusätzlich diagram: "schaubild" setzen.')
+      }
       if (!['mindmap', 'matrix', 'begriffsnetz', 'schaubild'].includes(diagram)) {
         return err(`Parameter "diagram" ist "${String(args.diagram)}" — erlaubt sind "mindmap", "matrix", "begriffsnetz" und "schaubild".`)
       }
@@ -2115,17 +2120,18 @@ export function createNoteAgentRegistry(): ToolRegistry<NoteAgentContext> {
         }
         if (diagram === 'schaubild') {
           // Zwei Formen. Nie still umdeuten: Was nicht zusammenpasst, wird mit dem Ausweg abgelehnt.
-          const given = (name: string): boolean => args[name] !== undefined && args[name] !== null && args[name] !== ''
+          if (given('layout') && typeof args.layout !== 'string') return err(`Parameter "layout" muss "stationen" oder "gesamtbild" sein, angekommen ist ${JSON.stringify(args.layout)}.`)
           const layout = (typeof args.layout === 'string' ? args.layout.trim().toLowerCase() : '') || 'stationen'
           if (!['stationen', 'gesamtbild'].includes(layout)) return err(`Parameter "layout" ist "${String(args.layout)}" — erlaubt sind "stationen" und "gesamtbild".`)
           if (given('areas') && given('stations')) return err('Entweder "stations" (layout "stationen") oder "areas" und "links" (layout "gesamtbild") — nicht beides in einer Zeichnung.')
+          if (layout === 'stationen' && given('stations') && (given('links') || given('closing'))) return err('"links" und "closing" gibt es nur im Gesamtbild: bei Stationen weglassen — oder layout: "gesamtbild" mit "areas" statt "stations" liefern.')
           if (layout === 'stationen' && (given('areas') || given('links')) && !given('stations')) return err('"areas" und "links" gehören zum Gesamtbild: zusätzlich layout: "gesamtbild" setzen. Für Stationen stattdessen "stations" liefern.')
           if (layout === 'gesamtbild') {
             if (given('stations')) return err('layout "gesamtbild" kennt keine "stations" — Bereiche in "areas" und Pfeile in "links" liefern, oder layout weglassen.')
             if (given('image')) return err('Im Gesamtbild gibt es keine Bilder: "image" weglassen (Bilder gehen nur mit Stationen).')
             const areas = listArg('areas', 'Bereiche mit title, role und boxes')
             if (typeof areas === 'string') return err(areas)
-            if (areas.some(a => (a as { image?: unknown })?.image)) return err('Im Gesamtbild gibt es keine Bilder: "image" an den Bereichen weglassen.')
+            if (areas.some(a => (a as { image?: unknown; attached?: { image?: unknown } })?.image || (a as { attached?: { image?: unknown } })?.attached?.image)) return err('Im Gesamtbild gibt es keine Bilder: "image" an den Bereichen weglassen.')
             const links = listArg('links', 'Pfeile mit from und to = Titel eines Bereichs')
             if (typeof links === 'string') return err(links)
             let closing: GesamtbildInput['closing'] = null
@@ -2178,7 +2184,7 @@ export function createNoteAgentRegistry(): ToolRegistry<NoteAgentContext> {
         return registerStagedResult(ctx, fileName, 'excalidraw', built.json, `Mindmap, ${built.branchCount} Äste, ${built.leafCount} Blätter${links}`)
       } catch (e) {
         if (e instanceof MindmapInputError) {
-          return err(`${label} wurde nicht erzeugt: ${e.issues.join('; ')}. Überarbeite den Inhalt und rufe write_excalidraw erneut mit der VOLLSTÄNDIGEN Zeichnung auf (diagram: "${diagram}").`)
+          return err(`${label} wurde nicht erzeugt: ${e.issues.join('; ')}. Überarbeite den Inhalt und rufe write_excalidraw erneut mit der VOLLSTÄNDIGEN Zeichnung auf (diagram: "${diagram}"${diagram === 'schaubild' && typeof args.layout === 'string' && args.layout.trim().toLowerCase() === 'gesamtbild' ? ', layout: "gesamtbild"' : ''}).`)
         }
         return err(e instanceof Error ? e.message : String(e))
       }

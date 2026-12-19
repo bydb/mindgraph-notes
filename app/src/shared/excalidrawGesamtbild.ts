@@ -56,6 +56,7 @@ const F_BOXTEXT = 24
 const F_NOTE = 26
 const F_LABEL = 26
 const F_PILL = 22
+const CUT_PAD = 56
 const BOX_W = 440
 const BOX_GAP = 26
 const PAD = 36
@@ -67,9 +68,9 @@ const ATT_GAP = 130
 const CHAN_MIN = 320
 const MARGIN_CHAN = 190
 const TRACK = 104
-const HEADER_W = 1500
+/** Titel und Sprungleiste: nach dem Verschieben an den Ursprung endet alles vor x = 1500. */
+const HEADER_W = 1500 - SCENE_MARGIN_X - CUT_PAD
 const CLOSING_BOX_MAX = 640
-const CUT_PAD = 56
 
 const ROLE_COLORS: Record<GesamtbildRole, { stroke: string; tint: string }> = {
   quelle: { stroke: '#1d4ed8', tint: '#dbeafe' },
@@ -140,7 +141,9 @@ function prepare(input: GesamtbildInput, issues: string[]) {
     const w = t ? `${where} („${t}")` : where
     let attached: Attached | null = null
     if (o.attached !== undefined && o.attached !== null && o.attached !== '') {
-      const at = obj(o.attached)
+      let rawAt: unknown = o.attached
+      if (typeof rawAt === 'string') { try { rawAt = JSON.parse(rawAt) } catch { rawAt = null } }
+      const at = obj(rawAt)
       if (Object.keys(at).length === 0) issues.push(`${w}: „attached" muss ein Objekt mit title, role und boxes sein — oder weglassen`)
       else {
         const dir = str(at.arrow).trim().toLowerCase() || 'in'
@@ -158,6 +161,9 @@ function prepare(input: GesamtbildInput, issues: string[]) {
     }
   })
   const key = (t: string): string => t.trim().toLowerCase()
+  // Titel und Pfeile der GANZEN Eingabe: Was wegen einer Obergrenze abgeschnitten wurde, soll keine
+  // falschen Folgefehler auslösen („kein Titel eines Bereichs", „hat keinen Pfeil").
+  const allTitles = new Set(areasIn.map(a => key(normalizeText(obj(a).title))))
   const byTitle = new Map<string, number>()
   areas.forEach((a, i) => {
     if (!a.title) return
@@ -176,7 +182,7 @@ function prepare(input: GesamtbildInput, issues: string[]) {
     const find = (raw: unknown, name: string): number => {
       const t = normalizeText(raw)
       const hit = byTitle.get(key(t))
-      if (hit === undefined) issues.push(`${where}: „${name}" ist „${t}" — das ist kein Titel eines Bereichs. Vorhanden: ${areas.map(a => `„${a.title}"`).join(', ')}. Ein Anhängsel („attached") bekommt keinen eigenen Pfeil`)
+      if (hit === undefined && !allTitles.has(key(t))) issues.push(`${where}: „${name}" ist „${t}" — das ist kein Titel eines Bereichs. Vorhanden: ${areas.map(a => `„${a.title}"`).join(', ')}. Ein Anhängsel („attached") bekommt keinen eigenen Pfeil`)
       return hit ?? -1
     }
     const from = find(o.from, 'from')
@@ -189,7 +195,8 @@ function prepare(input: GesamtbildInput, issues: string[]) {
     links.push({ from, to, label, dashed: flag(o.dashed) })
   })
   areas.forEach((a, i) => {
-    if (a.title && linksIn.length > 0 && !links.some(l => l.from === i || l.to === i)) issues.push(`Bereich „${a.title}" hat keinen Pfeil — verbinden, als „attached" an einen anderen Bereich hängen oder weglassen`)
+    const linked = links.some(l => l.from === i || l.to === i) || linksIn.slice(L.maxLinks).some(l => [obj(l).from, obj(l).to].some(t => key(normalizeText(t)) === key(a.title)))
+    if (a.title && linksIn.length > 0 && !linked) issues.push(`Bereich „${a.title}" hat keinen Pfeil — verbinden, als „attached" an einen anderen Bereich hängen oder weglassen`)
   })
 
   let closing: { title: string; boxes: Box[] } | null = null
@@ -232,6 +239,11 @@ export function buildExcalidrawGesamtbild(input: GesamtbildInput, options: Diagr
     }
     state[v] = 2
   }
+  // Zuerst an den echten Einstiegen (kein Pfeil führt hinein), dann erst der Rest in Eingabereihenfolge:
+  // Sonst bräche ein Kreislauf an der falschen Kante, sobald das Modell die Bereiche nicht am Anfang
+  // des Flusses beginnt, und der Ablauf liefe rückwärts (agy F16).
+  const hasIncoming = new Set(links.map(l => l.to))
+  for (let v = 0; v < n; v++) if (state[v] === 0 && !hasIncoming.has(v)) visit(v)
   for (let v = 0; v < n; v++) if (state[v] === 0) visit(v)
   const col = new Array<number>(n).fill(0)
   for (let round = 0; round < n; round++) {
@@ -270,23 +282,19 @@ export function buildExcalidrawGesamtbild(input: GesamtbildInput, options: Diagr
     const h = 28 + t.h + 22 + rowH.reduce((a, b) => a + b, 0) + BOX_GAP * (rowH.length - 1) + (note ? 22 + note.h : 0) + 30
     return { title: t, cols, boxW, boxes: bp, rowH, note, h }
   }
-  const colW = stacks.map(st => Math.max(...st.map(i => Math.max(naturalW(areas[i].boxes.length), areas[i].attached ? naturalW(areas[i].attached!.boxes.length) : 0))))
+  const btnLabels = (i: number): string[] => [ornate ? '« Zurück' : 'Zurück', 'Ganzes Bild', i < n - 1 ? (ornate ? 'Weiter »' : 'Weiter') : closing ? 'Schluss' : 'Zum Anfang']
+  const btnRowW = (labels: string[]): number => labels.reduce((sum, l) => sum + s.measure(l, F_PILL, 900).w + 40, 0) + PILL_GAP * (labels.length - 1)
+  const colW = stacks.map(st => Math.max(...st.map(i => Math.max(naturalW(areas[i].boxes.length), areas[i].attached ? naturalW(areas[i].attached!.boxes.length) : 0, btnRowW(btnLabels(i)) + 12))))
   const plans = areas.map((a, i) => plan(a, colW[col[i]], `Bereich „${a.title}"`))
   const attPlans = areas.map((a, i) => (a.attached ? plan({ title: a.attached.title, boxes: a.attached.boxes, note: '' }, colW[col[i]], `Anhängsel „${a.attached.title}"`) : null))
   if (issues.length > 0) throw new MindmapInputError(issues)
 
-  // 3) Pfeile einordnen.
-  type Kind = 'adjacent' | 'stack' | 'long' | 'back'
-  const posInStack = areas.map((_a, i) => stacks[col[i]].indexOf(i))
+  // 3) Pfeile einordnen. Zwei Bereiche derselben Spalte verbindet nie ein Pfeil: Der längste Weg setzt
+  //    das Ziel eines Vorwärtspfeils mindestens eine Spalte weiter, ein Rückpfeil zeigt nach links.
+  type Kind = 'adjacent' | 'long' | 'back'
   const kinds: Kind[] = links.map((l, li) => {
     const d = col[l.to] - col[l.from]
-    if (d === 0) {
-      const upper = posInStack[l.from] < posInStack[l.to] ? l.from : l.to
-      if (Math.abs(posInStack[l.from] - posInStack[l.to]) !== 1) issues.push(`Der Pfeil von „${areas[l.from].title}" zu „${areas[l.to].title}" müsste über einen Bereich derselben Spalte hinweg — die Reihenfolge in „areas" so ändern, dass beide direkt untereinander stehen`)
-      else if (areas[upper].attached) issues.push(`Der Pfeil von „${areas[l.from].title}" zu „${areas[l.to].title}" kreuzt das Anhängsel „${areas[upper].attached!.title}" — Anhängsel weglassen oder an den unteren Bereich hängen`)
-      return 'stack'
-    }
-    if (back.has(li) || d < 0) return 'back'
+    if (back.has(li) || d <= 0) return 'back'
     return d === 1 ? 'adjacent' : 'long'
   })
   const longs = links.map((_l, li) => li).filter(li => kinds[li] === 'long')
@@ -300,7 +308,9 @@ export function buildExcalidrawGesamtbild(input: GesamtbildInput, options: Diagr
   const labelM = links.map(l => (l.label ? s.measure(l.label, F_LABEL, 300) : null))
   const chanW = Array.from({ length: Math.max(0, colCount - 1) }, (_v, c) => {
     const widest = Math.max(0, ...links.map((l, li) => (kinds[li] === 'adjacent' && col[l.from] === c && labelM[li] ? labelM[li]!.w : 0)))
-    return Math.max(CHAN_MIN, widest + 300)
+    // Senkrechte Strecken langer Pfeile und Rückpfeile laufen an den Rändern des Kanals.
+    const runs = links.some((l, li) => kinds[li] !== 'adjacent' && (col[l.from] === c || col[l.to] === c + 1))
+    return Math.max(CHAN_MIN, widest + 300 + (widest && runs ? 200 : 0))
   })
   const needLeft = backs.some(li => col[links[li].to] === 0)
   const needRight = backs.some(li => col[links[li].from] === colCount - 1)
@@ -357,14 +367,17 @@ export function buildExcalidrawGesamtbild(input: GesamtbildInput, options: Diagr
   const laneTop = gridTop + gridH + 80
   const laneY = (track: number): number => laneTop + track * TRACK + TRACK - 24
   const lanesH = (longs.length + backs.length) * TRACK
-  const totalW = Math.max(gridRight + (needRight ? MARGIN_CHAN : 0), HEADER_W, 1200)
+  const totalW = Math.max(gridRight + (needRight ? MARGIN_CHAN : 0), HEADER_W)
   let closingPlan: PanelPlan | null = null
   let closingRect: Rect | null = null
   if (closing) {
     // Nicht breiter als nötig: wenige Kästen über die ganze Bildbreite gezogen wirken verloren.
+    // Passen die Kästen nicht in Normalbreite nebeneinander, bricht die Reihe auf zwei Zeilen um.
     const k = closing.boxes.length
-    const closingW = Math.min(totalW, 2 * PAD + k * CLOSING_BOX_MAX + (k - 1) * BOX_GAP)
-    closingPlan = plan({ title: closing.title, boxes: closing.boxes, note: '' }, closingW, 'Schlussreihe', k)
+    const fit = Math.max(1, Math.floor((totalW - 2 * PAD + BOX_GAP) / (BOX_W + BOX_GAP)))
+    const ccols = k <= fit ? k : Math.min(fit, Math.ceil(k / 2))
+    const closingW = Math.min(totalW, 2 * PAD + ccols * CLOSING_BOX_MAX + (ccols - 1) * BOX_GAP)
+    closingPlan = plan({ title: closing.title, boxes: closing.boxes, note: '' }, closingW, 'Schlussreihe', ccols)
     closingRect = { x: 0, y: laneTop + lanesH + (lanesH ? 60 : 20) + BTN_ROW, w: closingW, h: closingPlan.h }
   }
   if (issues.length > 0) throw new MindmapInputError(issues)
@@ -416,11 +429,9 @@ export function buildExcalidrawGesamtbild(input: GesamtbildInput, options: Diagr
     return frame
   }
   const arrowLabel = (arrow: El, m: Measured, cx: number, cy: number): Rect => {
-    const before = s.elements.length
     const el = s.freeText(m, cx - m.w / 2, cy - m.h / 2, TEXT_DARK)
     Object.assign(el, { textAlign: 'center', verticalAlign: 'middle', containerId: arrow.id });
     (arrow.boundElements as unknown[]).push({ type: 'text', id: el.id })
-    void before
     return { x: cx - m.w / 2, y: cy - m.h / 2, w: m.w, h: m.h }
   }
   const line = (points: Array<[number, number]>, stroke: string, dashed: boolean, from?: El, to?: El): El => {
@@ -429,96 +440,120 @@ export function buildExcalidrawGesamtbild(input: GesamtbildInput, options: Diagr
     return el
   }
 
-  const frames: El[] = []
-  areas.forEach((a, i) => {
-    // Knopfzeile über dem Bereich (nicht in der Gruppe: Knöpfe bleiben einzeln anklickbar).
-    let px = cell[i].x
-    px += pill(px, cell[i].y, ornate ? '« Zurück' : 'Zurück', i === 0 ? whole : cuts[i - 1]) + PILL_GAP
-    px += pill(px, cell[i].y, 'Ganzes Bild', whole) + PILL_GAP
-    pill(px, cell[i].y, i < n - 1 ? (ornate ? 'Weiter »' : 'Weiter') : closingCut ? 'Schluss' : 'Zum Anfang', i < n - 1 ? cuts[i + 1] : closingCut ?? whole)
-    s.group(() => {
-      const t = tone(a.role)
-      frames[i] = panel(rect[i], plans[i], a.boxes, t, a.role === 'aussen', a.role === 'kern')
-      if (a.attached && attRect[i]) {
-        const at = tone(a.attached.role)
-        const f = panel(attRect[i]!, attPlans[i]!, a.attached.boxes, at, a.attached.role === 'aussen' || a.attached.dashed, a.attached.role === 'kern')
-        if (a.attached.arrow !== 'none') {
-          const cx = rect[i].x + rect[i].w / 2
-          const top: [number, number] = [cx, rect[i].y + rect[i].h + 8], bot: [number, number] = [cx, attRect[i]!.y - 8]
-          const lm = a.attached.label ? s.measure(a.attached.label, F_LABEL, rect[i].w - 80) : null
-          const mid: [number, number] = [cx, (top[1] + bot[1]) / 2]
-          const inward = a.attached.arrow === 'in'
-          const pts = lm ? (inward ? [bot, mid, top] : [top, mid, bot]) : (inward ? [bot, top] : [top, bot])
-          const ar = line(pts, at.stroke, a.attached.dashed, inward ? f : frames[i], inward ? frames[i] : f)
-          if (lm) arrowLabel(ar, lm, mid[0], mid[1])
-        }
-      }
-    })
-  })
-
-  // Anschlusspunkte je Seite verteilen (nach der Höhe des Gegenübers sortiert → weniger Kreuzungen).
+  // 6a) Pfeile planen — erst alle Strecken, dann die Beschriftungen dorthin, wo nichts im Weg ist.
+  type P = [number, number]
+  interface Route { pts: P[]; stroke: string; dashed: boolean; from?: number; to?: number; att?: number; label: Measured | null; at: P | null; bound: boolean; what: string }
   const ports = new Map<string, number>()
   const side = (i: number, which: 'L' | 'R'): void => {
+    // Nach der Höhe des Gegenübers sortiert → weniger Kreuzungen; Gassenpfeile zuunterst.
     const ends = links.map((l, li) => ({ li, other: l.from === i ? l.to : l.from, start: l.from === i }))
-      .filter(e => (links[e.li].from === i || links[e.li].to === i) && kinds[e.li] !== 'stack')
+      .filter(e => links[e.li].from === i || links[e.li].to === i)
       .filter(e => (which === 'R' ? e.start : !e.start))
       .sort((a, b) => (kinds[a.li] === 'adjacent' ? rect[a.other].y : 1e9 + a.li) - (kinds[b.li] === 'adjacent' ? rect[b.other].y : 1e9 + b.li))
     ends.forEach((e, k) => ports.set(`${e.li}${which}`, rect[i].y + rect[i].h * (k + 1) / (ends.length + 1)))
   }
   areas.forEach((_a, i) => { side(i, 'L'); side(i, 'R') })
 
-  const labelRects: Rect[] = []
-  const placeLabel = (r: Rect, what: string): void => {
-    if (labelRects.some(o => overlaps(o, r, 6)) || rect.some(o => overlaps(o, r, 4)) || attRect.some(o => o && overlaps(o, r, 4))) {
-      issues.push(`Die Beschriftung ${what} hat keinen freien Platz — kürzen oder weglassen`)
-    }
-    labelRects.push(r)
-  }
-  const perChan = new Map<number, number>()
-  links.forEach((l, li) => {
+  const routes: Route[] = links.map((l, li) => {
     const a = l.from, b = l.to
-    const stroke = tone(areas[a].role).stroke
-    const m = labelM[li]
-    const what = `„${l.label}" (${areas[a].title} → ${areas[b].title})`
-    if (kinds[li] === 'adjacent') {
-      const p0: [number, number] = [rect[a].x + rect[a].w + 8, ports.get(`${li}R`)!]
-      const p1: [number, number] = [rect[b].x - 8, ports.get(`${li}L`)!]
-      if (!m) { line([p0, p1], stroke, l.dashed, frames[a], frames[b]); return }
-      const k = perChan.get(col[a]) ?? 0
-      perChan.set(col[a], k + 1)
-      const tries = k % 2 === 0 ? [0.5, 0.34, 0.66] : [0.66, 0.34, 0.5]
-      const at = (t: number): Rect => ({ x: p0[0] + (p1[0] - p0[0]) * t - m.w / 2, y: p0[1] + (p1[1] - p0[1]) * t - m.h / 2, w: m.w, h: m.h })
-      const t = tries.find(v => !labelRects.some(o => overlaps(o, at(v), 6))) ?? tries[0]
-      const mid: [number, number] = [p0[0] + (p1[0] - p0[0]) * t, p0[1] + (p1[1] - p0[1]) * t]
-      placeLabel(arrowLabel(line([p0, mid, p1], stroke, l.dashed, frames[a], frames[b]), m, mid[0], mid[1]), what)
-    } else if (kinds[li] === 'stack') {
-      const down = posInStack[a] < posInStack[b]
-      const ax = rect[a].x + rect[a].w - 90
-      const p0: [number, number] = [ax, down ? rect[a].y + rect[a].h + 8 : rect[a].y - 8]
-      const p1: [number, number] = [ax, down ? rect[b].y - 8 : rect[b].y + rect[b].h + 8]
-      if (!m) { line([p0, p1], stroke, l.dashed, frames[a], frames[b]); return }
-      // Beschriftung in den freien Streifen zwischen den beiden Zellen (über der Knopfzeile der unteren).
-      const upper = down ? a : b
-      const mid: [number, number] = [ax, rect[upper].y + rect[upper].h + V_GAP / 2]
-      const mm = s.measure(l.label, F_LABEL, 200)
-      placeLabel(arrowLabel(line([p0, mid, p1], stroke, l.dashed, frames[a], frames[b]), mm, mid[0], mid[1]), what)
-    } else {
-      const isBack = kinds[li] === 'back'
-      const track = isBack ? longs.length + backs.indexOf(li) : longs.indexOf(li)
-      const off = (isBack ? 110 : 50) + 30 * (isBack ? backs.indexOf(li) : longs.indexOf(li))
-      const y = laneY(track)
-      const xa = rect[a].x + rect[a].w + off
-      const xb = rect[b].x - off
-      const ya = ports.get(`${li}R`)!, yb = ports.get(`${li}L`)!
-      line([[rect[a].x + rect[a].w, ya], [xa, ya], [xa, y], [xb, y], [xb, yb], [rect[b].x - 4, yb]], stroke, l.dashed)
-      if (m) {
-        const wide = s.measure(l.label, F_LABEL, Math.max(260, Math.abs(xa - xb) - 80))
-        const r = { x: (xa + xb) / 2 - wide.w / 2, y: y - 12 - wide.h, w: wide.w, h: wide.h }
-        s.freeText(wide, r.x, r.y, TEXT_DARK)
-        placeLabel(r, what)
-      }
-    }
+    const base = { stroke: tone(areas[a].role).stroke, dashed: l.dashed, at: null, what: `„${l.label}" (${areas[a].title} → ${areas[b].title})` }
+    const ya = ports.get(`${li}R`)!, yb = ports.get(`${li}L`)!
+    if (kinds[li] === 'adjacent') return { ...base, pts: [[rect[a].x + rect[a].w + 8, ya], [rect[b].x - 8, yb]], from: a, to: b, label: labelM[li], bound: true }
+    const isBack = kinds[li] === 'back'
+    const k = isBack ? backs.indexOf(li) : longs.indexOf(li)
+    const off = (isBack ? 110 : 50) + 30 * k
+    const y = laneY(isBack ? longs.length + k : k)
+    const xa = rect[a].x + rect[a].w + off, xb = rect[b].x - off
+    const label = l.label ? s.measure(l.label, F_LABEL, Math.min(620, Math.max(260, Math.abs(xa - xb) - 120))) : null
+    return { ...base, pts: [[rect[a].x + rect[a].w, ya], [xa, ya], [xa, y], [xb, y], [xb, yb], [rect[b].x - 4, yb]], label, bound: false }
   })
+  areas.forEach((a, i) => {
+    if (!a.attached || !attRect[i] || a.attached.arrow === 'none') return
+    const cx = rect[i].x + rect[i].w / 2
+    const top: P = [cx, rect[i].y + rect[i].h + 8], bot: P = [cx, attRect[i]!.y - 8]
+    routes.push({
+      pts: a.attached.arrow === 'in' ? [bot, top] : [top, bot], stroke: tone(a.attached.role).stroke, dashed: a.attached.dashed, att: i,
+      label: a.attached.label ? s.measure(a.attached.label, F_LABEL, rect[i].w - 80) : null, at: null, bound: true,
+      what: `„${a.attached.label}" (${a.attached.title})`
+    })
+  })
+
+  // Knopfzeilen als Flächen (für die Platzprüfung).
+  const pillRects: Rect[] = areas.map((_a, i) => ({ x: cell[i].x, y: cell[i].y, w: btnRowW(btnLabels(i)), h: PILL_H }))
+  /** Trifft die Strecke p→q das Rechteck? (Liang–Barsky) */
+  const segHits = (p: P, q: P, r: Rect): boolean => {
+    let t0 = 0, t1 = 1
+    const dx = q[0] - p[0], dy = q[1] - p[1]
+    for (const [pp, qq] of [[-dx, p[0] - r.x], [dx, r.x + r.w - p[0]], [-dy, p[1] - r.y], [dy, r.y + r.h - p[1]]]) {
+      if (pp === 0) { if (qq < 0) return false; continue }
+      const t = qq / pp
+      if (pp < 0) { if (t > t1) return false; if (t > t0) t0 = t } else { if (t < t0) return false; if (t < t1) t1 = t }
+    }
+    return true
+  }
+  const grow = (r: Rect, d: number): Rect => ({ x: r.x - d, y: r.y - d, w: r.w + 2 * d, h: r.h + 2 * d })
+  const labelRects: Rect[] = []
+  const free = (r: Rect, own: Route): boolean =>
+    !labelRects.some(o => overlaps(o, r, 6)) && !rect.some(o => overlaps(o, r, 4)) && !attRect.some(o => o && overlaps(o, r, 4)) &&
+    !pillRects.some(o => overlaps(o, r, 4)) && !(closingRect && overlaps(closingRect, r, 4)) &&
+    !routes.some(o => o !== own && o.pts.slice(1).some((q, k) => segHits(o.pts[k], q, grow(r, 5))))
+  const around = (c: P, m: Measured): Rect => ({ x: c[0] - m.w / 2, y: c[1] - m.h / 2, w: m.w, h: m.h })
+  for (const r of routes) {
+    if (!r.label) continue
+    const m = r.label
+    let spots: P[]
+    if (r.bound) {
+      const [p0, p1] = [r.pts[0], r.pts[1]]
+      spots = [0.5, 0.4, 0.6, 0.32, 0.68, 0.25, 0.75].map(t => [p0[0] + (p1[0] - p0[0]) * t, p0[1] + (p1[1] - p0[1]) * t] as P)
+    } else {
+      // Über der waagerechten Strecke in der Gasse; von der Mitte nach außen suchen.
+      const [x1, x2, y] = [Math.min(r.pts[2][0], r.pts[3][0]), Math.max(r.pts[2][0], r.pts[3][0]), r.pts[2][1]]
+      const lo = x1 + m.w / 2 + 24, hi = x2 - m.w / 2 - 24
+      spots = lo > hi ? [] : [0.5, 0.4, 0.6, 0.3, 0.7, 0.2, 0.8, 0.1, 0.9, 0, 1].map(t => [lo + (hi - lo) * t, y - 14 - m.h / 2] as P)
+    }
+    const spot = spots.find(c => free(around(c, m), r))
+    if (!spot) { issues.push(`Die Beschriftung ${r.what} hat keinen freien Platz — kürzen oder weglassen`); continue }
+    r.at = spot
+    labelRects.push(around(spot, m))
+  }
+  if (issues.length > 0) throw new MindmapInputError(issues)
+
+  // 6b) Bereiche zeichnen.
+  const frames: El[] = []
+  const attFrames: Array<El | null> = []
+  areas.forEach((a, i) => {
+    // Knopfzeile über dem Bereich (nicht in der Gruppe: Knöpfe bleiben einzeln anklickbar).
+    const labels = btnLabels(i)
+    const targets = [i === 0 ? whole : cuts[i - 1], whole, i < n - 1 ? cuts[i + 1] : closingCut ?? cuts[0]]
+    let px = cell[i].x
+    labels.forEach((label, k) => { px += pill(px, cell[i].y, label, targets[k]) + PILL_GAP })
+    s.group(() => {
+      frames[i] = panel(rect[i], plans[i], a.boxes, tone(a.role), a.role === 'aussen', a.role === 'kern')
+      attFrames[i] = a.attached && attRect[i]
+        ? panel(attRect[i]!, attPlans[i]!, a.attached.boxes, tone(a.attached.role), a.attached.role === 'aussen' || a.attached.dashed, a.attached.role === 'kern')
+        : null
+    })
+  })
+
+  // 6c) Erst alle Pfeile, danach alle Beschriftungen — so liegt kein Pfeil über einem Text.
+  const drawn: Array<{ r: Route; el: El }> = []
+  for (const r of routes) {
+    let from: El | undefined, to: El | undefined
+    if (r.bound && r.att !== undefined) {
+      const inward = areas[r.att].attached!.arrow === 'in'
+      from = inward ? attFrames[r.att]! : frames[r.att]
+      to = inward ? frames[r.att] : attFrames[r.att]!
+    } else if (r.bound) { from = frames[r.from!]; to = frames[r.to!] }
+    // Gebundene Beschriftung: drei Punkte, sie sitzt auf dem mittleren (Excalidraw 0.18.1).
+    const pts = r.bound && r.at ? [r.pts[0], r.at, r.pts[1]] : r.pts
+    // Ein Anhängsel-Pfeil gehört zur Gruppe seines Bereichs? Nein: gebunden genügt, er geht beim Verschieben mit.
+    drawn.push({ r, el: line(pts, r.stroke, r.dashed, from, to) })
+  }
+  for (const { r, el } of drawn) {
+    if (!r.label || !r.at) continue
+    if (r.bound) arrowLabel(el, r.label, r.at[0], r.at[1])
+    else s.freeText(r.label, r.at[0] - r.label.w / 2, r.at[1] - r.label.h / 2, TEXT_DARK)
+  }
 
   if (closing && closingRect && closingPlan && closingCut) {
     let px = closingRect.x

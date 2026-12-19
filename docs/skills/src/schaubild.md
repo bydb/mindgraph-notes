@@ -41,7 +41,8 @@ Das Schaubild hat zwei Formen. Entscheide **vor** dem Planen:
 - **Hängen die Teile zusammen?** Etwas fließt von A nach B, Beteiligte haben
   Rollen, am Ende schließt sich ein Kreis („woher kommt es, wer macht was
   daraus, wohin geht es“). Dann das **Gesamtbild**: `layout: "gesamtbild"`,
-  weiter im Abschnitt „Gesamtbild“ unten. Schritt 2 bis 4 gelten dafür nicht.
+  weiter im Abschnitt „Gesamtbild“ unten. Die Schritte 2 bis 4 beschreiben
+  die Stationen und gelten dafür nicht.
 - **Stehen die Teile nebeneinander?** Kapitel eines Themas, eine Checkliste,
   ein Vergleich, eine Schrittfolge je Thema. Dann **Stationen** (Standard):
   weiter mit Schritt 2.
@@ -139,9 +140,17 @@ Rolle, führt die Pfeile und baut die Sprungknöpfe.
 - `attached`: Gehört etwas nur zu **einem** Bereich (ein Zulieferer, ein
   Folgeschritt), hänge es dort an statt einen eigenen Bereich zu machen:
   `title`, `role`, 1 bis 3 `boxes`, `arrow` (`in` = zum Bereich, `out` = vom
-  Bereich). Ein Anhängsel bekommt keine eigenen `links`.
+  Bereich, `none` = ohne Pfeil), optional `label` am Pfeil und `dashed: true`.
+  Ein Anhängsel bekommt keine eigenen `links`.
 - `closing`: optional eine Schlussreihe unter dem Bild, etwa Nutzen und Preis:
   `title` und 2 bis 4 `boxes`; `muted: true` für einen grauen Kasten.
+
+Rufe `write_excalidraw` auf mit `file_name` (Endung `.excalidraw`),
+`diagram: "schaubild"`, `layout: "gesamtbild"`, `title`, optional `subtitle`,
+`areas`, `links` und optional `closing` — ohne `stations` und ohne `image`.
+Übergib `areas` und `links` als Listen, nicht als Text in Anführungszeichen.
+Nur lateinische Schrift, keine Emojis, kein Markdown. `style: "skizze"` nur,
+wenn eine Handzeichnungs-Optik gewünscht ist.
 
 Höchstens drei Bereiche stehen untereinander (Anhängsel mitgezählt), höchstens
 zwei Pfeile überspringen eine Spalte. Lehnt die App ab, nennt sie den Bereich
@@ -208,9 +217,10 @@ die Ergebniskarte nach dem Übernehmen.
 
 ## Abschlussnachricht
 
-Kurz: Thema, wie viele Stationen, was du bewusst weggelassen hast. Dazu der
-Hinweis zum Vortragen: In Excalidraw den Ansichtsmodus einschalten, dann
-springen die Knöpfe und die Karten der Startfolie per Klick zur Station; im
+Kurz: Thema, wie viele Stationen oder Bereiche, was du bewusst weggelassen
+hast. Dazu der Hinweis zum Vortragen: In Excalidraw den Ansichtsmodus
+einschalten, dann springen die Knöpfe (bei Stationen auch die Karten der
+Startfolie, beim Gesamtbild die Leiste oben links) per Klick zum Ziel; im
 Bearbeiten-Modus klickt man dafür auf das kleine Link-Symbol am Knopf.
 
 ## Beispiel (nur die Form)

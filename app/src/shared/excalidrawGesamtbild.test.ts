@@ -50,12 +50,47 @@ const issuesOf = (input: GesamtbildInput): string[] => {
   try { buildExcalidrawGesamtbild(input, { now: NOW }) } catch (e) { if (e instanceof MindmapInputError) return e.issues; throw e }
   return []
 }
-/** Alle Strecken eines Pfeils als schmale Rechtecke. */
-const segments = (a: El): Rect[] => (a.points as number[][]).slice(1).map((p, i) => {
-  const q = a.points[i]
-  const x1 = a.x + q[0], y1 = a.y + q[1], x2 = a.x + p[0], y2 = a.y + p[1]
-  return { x: Math.min(x1, x2), y: Math.min(y1, y2), w: Math.abs(x2 - x1), h: Math.abs(y2 - y1) }
-})
+/** Trifft die Strecke p→q das Rechteck? (Liang–Barsky, unabhängig vom Baustein nachgebaut) */
+const segHits = (p: number[], q: number[], r: Rect): boolean => {
+  let t0 = 0, t1 = 1
+  const dx = q[0] - p[0], dy = q[1] - p[1]
+  for (const [pp, qq] of [[-dx, p[0] - r.x], [dx, r.x + r.w - p[0]], [-dy, p[1] - r.y], [dy, r.y + r.h - p[1]]]) {
+    if (pp === 0) { if (qq < 0) return false; continue }
+    const t = qq / pp
+    if (pp < 0) { if (t > t1) return false; if (t > t0) t0 = t } else { if (t < t0) return false; if (t < t1) t1 = t }
+  }
+  return true
+}
+const shrink = (r: Rect, d: number): Rect => ({ x: r.x + d, y: r.y + d, w: r.w - 2 * d, h: r.h - 2 * d })
+/**
+ * Rechnet an der fertigen Zeichnung nach: Kein Pfeil läuft durch einen Rahmen oder Knopf, keine
+ * Pfeilbeschriftung liegt auf einem Rahmen, einem Knopf, einer anderen Beschriftung oder unter einem
+ * fremden Pfeil. Gibt die Zahl der geprüften Beschriftungen zurück.
+ */
+const expectClean = (els: El[]): number => {
+  const abs = (a: El): number[][] => (a.points as number[][]).map(p => [a.x + p[0], a.y + p[1]])
+  const arrows = els.filter(e => e.type === 'arrow')
+  const solid = els.filter(e => e.type === 'rectangle' && e.strokeColor !== 'transparent')
+  const labels = els.filter(e => e.type === 'text' && e.fontSize === 26 && e.strokeColor === '#1e1e1e')
+  for (const a of arrows) {
+    const pts = abs(a)
+    for (let k = 1; k < pts.length; k++) for (const r of solid) {
+      expect(segHits(pts[k - 1], pts[k], shrink(rectOf(r), 6)), `Pfeil ${JSON.stringify(pts)} läuft durch ein Rechteck bei ${r.x},${r.y}`).toBe(false)
+    }
+  }
+  labels.forEach((l, i) => {
+    const lr = rectOf(l)
+    for (const r of solid) expect(hit(lr, rectOf(r)), `Beschriftung „${l.originalText}" liegt auf einem Rechteck`).toBe(false)
+    labels.slice(i + 1).forEach(o => expect(hit(lr, rectOf(o)), `Beschriftungen „${l.originalText}" und „${o.originalText}" überdecken sich`).toBe(false))
+    for (const a of arrows) {
+      if (a.id === l.containerId) continue
+      const pts = abs(a)
+      for (let k = 1; k < pts.length; k++) expect(segHits(pts[k - 1], pts[k], lr), `Ein Pfeil läuft durch die Beschriftung „${l.originalText}"`).toBe(false)
+    }
+  })
+  return labels.length
+}
+const area = (title: string, role = 'mensch', extra: Record<string, unknown> = {}): GesamtbildInput['areas'][number] => ({ title, role, boxes: [{ title: 'Kasten' }], ...extra })
 
 describe('Gesamtbild: das Vorbild', () => {
   it('baut sechs Bereiche in fünf Spalten, Chat über Agent', () => {
@@ -94,7 +129,7 @@ describe('Gesamtbild: das Vorbild', () => {
     expect(bar).toHaveLength(8)
     for (const p of bar) {
       expect(p.x).toBeGreaterThanOrEqual(0)
-      expect(p.x + p.width).toBeLessThanOrEqual(1500 + 40)
+      expect(p.x + p.width).toBeLessThanOrEqual(1500)
       expect(p.y + p.height).toBeLessThanOrEqual(800)
     }
     // Jeder Knopf zeigt auf ein vorhandenes Sprungrechteck.
@@ -114,23 +149,11 @@ describe('Gesamtbild: das Vorbild', () => {
     for (const p of pills) expect(inside(rectOf(p), agentCut)).toBe(true)
   })
 
-  it('kein Pfeil läuft durch einen fremden Bereich, keine Beschriftung liegt auf einem Bereich oder einer anderen', () => {
-    const { els, texts, frameOf } = build(vorbild())
-    const names = ['Mein Bestand', 'Durchsuchbarer Index', 'Chat', 'Agent', 'Web und Cloud', 'Entwurf: neue Produkte', 'Ich prüfe', 'Ich übernehme']
-    const frames = names.map(n => rectOf(frameOf(n)))
-    const shrink = (r: Rect): Rect => ({ x: r.x + 6, y: r.y + 6, w: r.w - 12, h: r.h - 12 })
-    for (const a of els.filter(e => e.type === 'arrow')) {
-      for (const seg of segments(a)) for (const f of frames) {
-        // Schräge Nachbarpfeile liegen als Hüllrechteck im Zwischenraum; Start und Ziel berühren nur den Rand.
-        expect(hit(seg, shrink(f)), `Pfeil ${JSON.stringify(a.points)} trifft einen Bereich`).toBe(false)
-      }
-    }
-    const labels = texts.filter(t => t.fontSize === 26 && ['Fundstellen', 'Baupläne aus den Skills, Dateien direkt', 'Übernommene Notizen stehen im Index'].includes(t.originalText))
-    expect(labels).toHaveLength(3)
-    labels.forEach((l, i) => {
-      for (const f of frames) expect(hit(rectOf(l), f)).toBe(false)
-      labels.slice(i + 1).forEach(o => expect(hit(rectOf(l), rectOf(o))).toBe(false))
-    })
+  it('kein Pfeil läuft durch einen Bereich oder Knopf, keine Beschriftung liegt unter einem Pfeil', () => {
+    expect(expectClean(build(vorbild()).els)).toBe(3)
+    const withLabel = vorbild()
+    ;(withLabel.areas[3].attached as any).label = 'nur mit Zustimmung'
+    expect(expectClean(build(withLabel).els)).toBe(4)
   })
 
   it('Nachbarpfeile sind gebunden, die Beschriftung sitzt auf dem mittleren Punkt; lange Pfeile sind frei', () => {
@@ -160,11 +183,8 @@ describe('Gesamtbild: das Vorbild', () => {
     expect(frameOf('Mein Bestand').strokeColor).toBe('#1d4ed8') // die übrigen Rollen bleiben
   })
 
-  it('baut auch im Stil „skizze"', () => {
-    const input = vorbild()
-    input.areas[4].title = 'Entwurf neuer Produkte' // Excalifont: ohne Zeichen, die fehlen könnten
-    input.links[4].to = input.links[5].from = 'Entwurf neuer Produkte'
-    expect(build({ ...input, style: 'skizze' }).res.summary).toContain('6 Bereiche')
+  it('ist auch im Stil „skizze" sauber', () => {
+    expect(expectClean(build({ ...vorbild(), style: 'skizze' }).els)).toBe(3)
   })
 })
 
@@ -191,15 +211,89 @@ describe('Gesamtbild: Anordnung', () => {
     expect(els.filter(e => e.type === 'arrow' && !e.startBinding)).toHaveLength(1)
   })
 
-  it('zwei Bereiche derselben Spalte direkt untereinander: senkrechter Pfeil', () => {
-    const { els, frameOf } = build({
-      title: 'T', areas: [
-        { title: 'A', role: 'quelle', boxes: [{ title: 'eins' }] }, { title: 'B', role: 'kern', boxes: [{ title: 'zwei' }] },
-        { title: 'C', role: 'mensch', boxes: [{ title: 'drei' }] }, { title: 'D', role: 'ergebnis', boxes: [{ title: 'vier' }] }
-      ], links: [{ from: 'A', to: 'B' }, { from: 'A', to: 'C' }, { from: 'B', to: 'D' }, { from: 'C', to: 'D' }]
+  it('zwei Bereiche ohne Pfeil dazwischen teilen sich eine Spalte; ein Pfeil dazwischen trennt sie', () => {
+    const four = (links: GesamtbildInput['links']): GesamtbildInput => ({ title: 'T', areas: [area('A', 'quelle'), area('B', 'kern'), area('C'), area('D', 'ergebnis')], links })
+    const same = build(four([{ from: 'A', to: 'B' }, { from: 'A', to: 'C' }, { from: 'B', to: 'D' }, { from: 'C', to: 'D' }]))
+    expect(same.frameOf('B').x).toBe(same.frameOf('C').x)
+    const split = build(four([{ from: 'A', to: 'B' }, { from: 'A', to: 'C' }, { from: 'B', to: 'C' }, { from: 'C', to: 'D' }]))
+    expect(split.frameOf('B').x).toBeLessThan(split.frameOf('C').x)
+    expectClean(split.els)
+  })
+
+  it('ein Kreislauf ordnet sich in jeder Reihenfolge der Bereiche gleich (agy F16)', () => {
+    const names = ['Schule', 'Medienzentrum', 'Lehrkraft', 'Rückgabe']
+    const links = [{ from: 'Schule', to: 'Medienzentrum' }, { from: 'Medienzentrum', to: 'Lehrkraft' }, { from: 'Lehrkraft', to: 'Rückgabe' }, { from: 'Rückgabe', to: 'Medienzentrum', label: 'wieder verfügbar' }]
+    const perms = (xs: string[]): string[][] => (xs.length <= 1 ? [xs] : xs.flatMap((v, i) => perms([...xs.slice(0, i), ...xs.slice(i + 1)]).map(r => [v, ...r])))
+    for (const order of perms(names)) {
+      const { frameOf, els } = build({ title: 'T', areas: order.map(t => area(t)), links })
+      const xs = names.map(t => frameOf(t).x)
+      expect(xs, order.join(' ')).toEqual([...xs].sort((a, b) => a - b))
+      expect(new Set(xs).size).toBe(4)
+      expect(els.filter(e => e.type === 'arrow' && !e.startBinding)).toHaveLength(1)
+    }
+  })
+
+  it('zwei lange Pfeile und zwei Rückpfeile mit Beschriftung bleiben sauber', () => {
+    const chain = ['A', 'B', 'C', 'D', 'E']
+    const { els } = build({
+      title: 'T', areas: chain.map(t => area(t)),
+      links: [
+        { from: 'A', to: 'B', label: 'Beschriftung im Kanal eins' }, { from: 'B', to: 'C', label: 'Beschriftung im Kanal zwei' }, { from: 'C', to: 'D', label: 'drei' }, { from: 'D', to: 'E' },
+        { from: 'A', to: 'D', label: 'langer Weg von A nach D' }, { from: 'B', to: 'E', label: 'langer Weg von B nach E' },
+        { from: 'E', to: 'A', label: 'zurück an den Anfang' }, { from: 'D', to: 'B', label: 'zurück zu B' }
+      ]
     })
-    expect(frameOf('B').x).toBe(frameOf('C').x)
-    expect(els.filter(e => e.type === 'arrow')).toHaveLength(4)
+    expect(els.filter(e => e.type === 'arrow' && !e.startBinding)).toHaveLength(4)
+    expect(expectClean(els)).toBe(7)
+  })
+
+  it('drei Bereiche in einer Spalte mit Pfeilen von und zu jedem, kreuzende Nachbarpfeile', () => {
+    const { els } = build({
+      title: 'T', areas: [area('Oben links', 'quelle'), area('Unten links', 'quelle'), area('M1'), area('M2', 'kern'), area('M3'), area('Ziel', 'ergebnis')],
+      links: [
+        { from: 'Oben links', to: 'M3', label: 'quer nach unten' }, { from: 'Unten links', to: 'M1', label: 'quer nach oben' }, { from: 'Oben links', to: 'M2' },
+        { from: 'M1', to: 'Ziel', label: 'eins' }, { from: 'M2', to: 'Ziel', label: 'zwei' }, { from: 'M3', to: 'Ziel', label: 'drei' }
+      ]
+    })
+    expect(expectClean(els)).toBe(5)
+  })
+
+  it('acht Bereiche in einer Kette: Titel und Sprungleiste enden vor 1500, in beiden Stilen', () => {
+    for (const style of ['klar', 'skizze']) {
+      const names = Array.from({ length: 8 }, (_v, i) => `Bereich Nummer ${i + 1}`)
+      const { els, jumps } = build({
+        title: 'Ein langer Titel für ein Bild mit acht Bereichen', style,
+        areas: names.map((t, i) => area(t, 'mensch', { short: `Kurzname ${i + 1}xxxx`.slice(0, 14) })),
+        links: names.slice(1).map((t, i) => ({ from: names[i], to: t }))
+      })
+      const ids = new Set(jumps.map(j => j.id))
+      const top = els.filter(e => e.type === 'rectangle' && e.link && ids.has(String(e.link).slice(9))).sort((a, b) => a.y - b.y)
+      const bar = top.filter(e => e.y < top[0].y + 130)
+      expect(bar.length).toBeGreaterThanOrEqual(9)
+      for (const p of bar) expect(p.x + p.width, style).toBeLessThanOrEqual(1500)
+      const head = els.find(e => e.type === 'text' && e.fontSize === 72)!
+      expect(head.x + head.width).toBeLessThanOrEqual(1500)
+      expectClean(els)
+    }
+  })
+
+  it('schmales Bild mit vier Schlusskästen: die Schlussreihe bricht um statt abzulehnen', () => {
+    const { frameOf, texts } = build({
+      title: 'T', style: 'skizze', areas: [area('A', 'quelle'), area('B', 'kern')], links: [{ from: 'A', to: 'B' }],
+      closing: { title: 'Fazit', boxes: [1, 2, 3, 4].map(k => ({ title: `Punkt ${k}`, text: 'Ein Erläuterungstext, der in einem normalen Kasten in drei Zeilen passt, nicht mehr.' })) }
+    })
+    const ys = new Set(texts.filter(t => /^Punkt \d$/.test(t.text)).map(t => t.y))
+    expect(ys.size).toBe(2)
+    expect(frameOf('Fazit').width).toBeLessThanOrEqual(1500)
+  })
+
+  it('der letzte Knopf führt an den Anfang — mit und ohne Schlussreihe zum ersten Bereich', () => {
+    const base: GesamtbildInput = { title: 'T', areas: [area('A', 'quelle'), area('B', 'kern')], links: [{ from: 'A', to: 'B' }] }
+    for (const input of [base, { ...base, closing: { title: 'Fazit', boxes: [{ title: 'eins' }, { title: 'zwei' }] } }]) {
+      const { els, jumps } = build(input)
+      const label = els.find(e => e.type === 'text' && e.text === 'Zum Anfang')!
+      expect(els.find(e => e.id === label.containerId)!.link).toBe(`#element=${jumps[1].id}`)
+    }
   })
 })
 
@@ -257,6 +351,36 @@ describe('Gesamtbild: Ablehnungen', () => {
   it('zu viele Kästen, zu langer Kastentext', () => {
     const a = base(); a.areas[0].boxes = Array.from({ length: 7 }, (_v, k) => ({ title: `K${k}` })); expectIssue(a, 'höchstens 6')
     const b = base(); (b.areas[0].boxes as any[])[0].text = 'Ein viel zu langer Erläuterungstext, der sich über sehr viele Zeilen ziehen würde und nicht mehr in den Kasten passt, egal wie.'; expectIssue(b, 'höchstens 90')
+  })
+  it('drei Zeilen im Kasten werden gezeichnet und gemeldet, vier abgelehnt', () => {
+    const three = base(); (three.areas[0].boxes as any[])[0].text = 'Ein Erläuterungstext, der in einem normalen Kasten gerade noch in drei Zeilen passt.'
+    const res = buildExcalidrawGesamtbild(three, { now: NOW })
+    expect(res.summary).toMatch(/Eng: „Ein Erläuterungstext, der in e" läuft über 3 Zeilen/)
+    // Mit breiten Buchstaben reichen 89 Zeichen für vier Zeilen — dann greift die Zeilengrenze vor der Zeichengrenze.
+    const four = base(); (four.areas[0].boxes as any[])[0].text = Array.from({ length: 10 }, () => 'MMMMMMMM').join(' ')
+    expectIssue(four, 'Zeilen im Kasten — höchstens 3')
+  })
+  it('mehr als zwei lange Pfeile, mehr als zwei Rückpfeile', () => {
+    const chain = ['A', 'B', 'C', 'D', 'E']
+    const mk = (extra: GesamtbildInput['links']): GesamtbildInput => ({ title: 'T', areas: chain.map(t => area(t)), links: [...chain.slice(1).map((t, i) => ({ from: chain[i], to: t })), ...extra] })
+    expectIssue(mk([{ from: 'A', to: 'C' }, { from: 'A', to: 'D' }, { from: 'B', to: 'E' }]), '3 Pfeile überspringen eine Spalte')
+    expectIssue(mk([{ from: 'E', to: 'A' }, { from: 'D', to: 'A' }, { from: 'C', to: 'A' }]), '3 Pfeile führen zurück')
+  })
+  it('Anhängsel und Schlussreihe: falsche Angaben werden benannt', () => {
+    const a = base(); a.areas[0].attached = { title: 'Neben', role: 'quelle', boxes: [{ title: 'x' }], arrow: 'hoch' }; expectIssue(a, 'erlaubt sind in (zum Bereich), out (vom Bereich) und none')
+    const b = base(); b.areas[0].attached = { title: 'Neben', role: 'quelle', boxes: [] }; expectIssue(b, 'Anhängsel: 0 Kästen in „boxes" — mindestens 1')
+    const c = base(); c.closing = { title: 'Fazit', boxes: [{ title: 'nur einer' }] }; expectIssue(c, 'Schlussreihe: 1 Kästen in „boxes" — mindestens 2')
+    const d = base(); d.areas[0].attached = JSON.stringify({ title: 'Neben', role: 'werkzeug', boxes: [{ title: 'x' }] }); expect(issuesOf(d)).toEqual([])
+  })
+  it('zu viele Bereiche oder Pfeile lösen keine falschen Folgefehler aus', () => {
+    const names = Array.from({ length: 9 }, (_v, i) => `B${i + 1}`)
+    const nine = issuesOf({ title: 'T', areas: names.map(t => area(t)), links: names.slice(1).map((t, i) => ({ from: names[i], to: t })) })
+    expect(nine).toHaveLength(1)
+    expect(nine[0]).toContain('9 Bereiche in „areas" — höchstens 8')
+    const many = base()
+    many.areas.push(area('C'))
+    many.links = [...Array.from({ length: 12 }, () => ({ from: 'A', to: 'B' })), { from: 'B', to: 'C' }]
+    expect(issuesOf(many).join(' | ')).not.toContain('hat keinen Pfeil')
   })
   it('Zeichen, die die Schrift nicht hat', () => {
     const i = base(); (i.areas[0].boxes as any[])[0].title = 'Idee 💡'
