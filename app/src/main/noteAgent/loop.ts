@@ -33,6 +33,7 @@ import { mcpPromptBlock } from '../mcp/agentTools'
 import { interjectionsClosed, MAX_REPLACEMENTS, nextSeq, recordToolUse, forgetFolderFileRead, type AgentRun } from './runRegistry'
 import { chatContextBlock } from './chatContext'
 import { costLimitMessage, costLimitReached, knownRunCostUsd } from '../../shared/agentCostLimit'
+import { RepeatedFailedCalls, stuckMessage } from './repeatedFailedCalls'
 import { cutAfterResultNote, CUT_FRAGMENT_PLACEHOLDER, cutTextMessage, MAX_OUTPUT_CUTS, cutToolCallMessage, splitAdviceApplies, repeatedCutMessage } from './outputCut'
 
 // 12 statt 8: recherche-lastige Läufe (viele note_read/note_search vor dem Schreiben)
@@ -680,6 +681,8 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
   // Abgelehnte Leseversuche in Folge (Kontext voll). Ab zwei gibt es nur noch Schreibwerkzeuge:
   // Vorher las das Modell trotz Ablehnung weiter, bis das Schrittlimit kam (real, 11.11.2026).
   let rejectedReads = 0
+  // Derselbe abgelehnte Aufruf, wortgleich wiederholt (repeatedFailedCalls.ts).
+  const failedCalls = new RepeatedFailedCalls()
   let coverageDeferredTurn = 0
   let nudgedAfterCoverage = false
   // Verdichtungen je Lauf begrenzen: jede kostet einen Modellaufruf und etwas Genauigkeit.
@@ -1108,6 +1111,7 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
           tool_name: call.name,
           content: `Fehler: unbekanntes Tool "${call.name}". Verfügbare Tools: ${Array.from(allowed).join(', ')}.`
         })
+        failedCalls.record(call.name, call.arguments, `unbekanntes oder in diesem Lauf gesperrtes Werkzeug „${call.name}“`, iteration)
         continue
       }
       onStep(nextSeq(run), call.name, summarizeArgs(call.name, call.arguments))
@@ -1128,7 +1132,12 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
           : 'Fehler: Kontext fast voll — es ist nur noch Platz für das Ergebnis. Lies nichts mehr nach, sondern schreibe JETZT das Ergebnis aus dem, was du schon gelesen hast, und nenne im Ergebnis, was du nicht mehr lesen konntest.'
         onStep(nextSeq(run), call.name, shortToolError(msg))
         pushMessage({ role: 'tool', tool_call_id: call.id, tool_name: call.name, content: msg })
-        if (!compactionSkippedForCost) rejectedReads++
+        if (!compactionSkippedForCost) {
+          rejectedReads++
+          // Die Lesesperre schaltet nur OHNE Ergebnis auf „nur noch schreiben" um; mit Ergebnis liefe
+          // derselbe gesperrte Leseaufruf sonst bis zum Schrittlimit weiter (agy F27).
+          failedCalls.record(call.name, call.arguments, 'Lesen gesperrt: Kontext fast voll', iteration)
+        }
         continue
       }
       // Lese-Abdeckung (shared/folderCoverage.ts): bei angehobenem Fenster den ERSTEN Schreibversuch
@@ -1174,6 +1183,7 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
         if (run.rules && toolResult.ok && call.name === 'note_read' && toolResult.display?.startsWith('note_read: ')
           && findRuleByPath(run.rules, toolResult.display.slice('note_read: '.length))) run.rules.protectedCallIds.add(call.id)
         let content = toolResult.content
+        let failure = toolResult.ok ? '' : shortToolError(toolResult.content)
         // Zu großes Leseergebnis: nie still kürzen, sondern durch einen Hinweis ersetzen,
         // der den Weg zum Blättern nennt. Nur für Werkzeuge ohne Nebenwirkung (F37).
         if (BUDGETED_READ_TOOLS.has(call.name)) {
@@ -1182,6 +1192,8 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
           if (size > limit) {
             content = `Fehler: Das Ergebnis wäre zu groß für den verbleibenden Kontext (etwa ${size.toLocaleString('de-DE')} Token, Platz für ${limit.toLocaleString('de-DE')}). ${smallerPiecesHint(call.name)} — oder schreibe das Ergebnis aus dem, was du schon hast.`
             onStep(nextSeq(run), call.name, shortToolError(content))
+            // Fester Text: die Zahlen im Hinweis ändern sich jede Runde, der Aufruf gälte sonst nie als wortgleich (agy F27).
+            failure = 'Ergebnis zu groß für den verbleibenden Kontext'
             rejectedReads++
             // Die Regel kam beim Modell nicht an: Lesestand und Verdichtungsschutz zurücknehmen (F18).
             undoRuleRead?.()
@@ -1220,6 +1232,8 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
           tool_name: call.name,
           content
         })
+        // Nach der Größenprüfung: Ein verworfenes Leseergebnis ist für das Modell ein Fehlschlag (agy F20).
+        failedCalls.record(call.name, call.arguments, failure, iteration)
       } catch (e) {
         // Abbruch nie als Werkzeugfehler weiterreichen (Prüfung F07): In der letzten Runde oder bei
         // vollem Kontext endete ein abgebrochener Lauf sonst regulär und galt als fertig.
@@ -1232,8 +1246,12 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
           tool_name: call.name,
           content: `Tool-Fehler: ${msg}`
         })
+        failedCalls.record(call.name, call.arguments, shortToolError(msg), iteration)
       }
     }
+    // Erst nach ALLEN Aufrufen der Runde: Jeder Aufruf hat seine Antwort, und das Modell hat jede
+    // Ablehnung gesehen, bevor die nächste zählt (agy F20).
+    if (failedCalls.stuck) throw failWithHint(stuckMessage(failedCalls.error, run.results.size > 0))
   }
 
   // Iterations-Limit erreicht: bei Web-Läufen ohne geschriebenes Ergebnis ist das ein Fehler,
@@ -1360,6 +1378,10 @@ function summarizeArgs(skill: string, args: Record<string, unknown>): string {
     case 'write_excalidraw': {
       if (args.diagram === 'matrix') return `${pick('file_name')} (Vier-Felder-Matrix)`
       if (args.diagram === 'schaubild') {
+        if (args.layout === 'gesamtbild' || Array.isArray(args.areas)) {
+          const k = Array.isArray(args.areas) ? args.areas.length : 0
+          return `${pick('file_name')} (Gesamtbild${k ? `, ${k} Bereiche` : ''})`
+        }
         const n = Array.isArray(args.stations) ? args.stations.length : 0
         return `${pick('file_name')} (Schaubild${n ? `, ${n} Stationen` : ''})`
       }
