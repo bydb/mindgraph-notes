@@ -280,6 +280,61 @@ describe('Gesamtbild: Anordnung', () => {
     expect(els.find(e => e.type === 'text' && e.text === 'weiter')!.groupIds).toEqual([])
   })
 
+  it('Rücken nur mit Gewinn: volle Zielspalte und mehr lange Pfeile bleiben aus (agy F25)', () => {
+    const L = (from: string, to: string): { from: string; to: string } => ({ from, to })
+    const full = build({ title: 'T', areas: ['A1', 'A2', 'B1', 'B2', 'B3', 'C'].map(t => area(t)), links: [L('A1', 'B1'), L('A1', 'B2'), L('A1', 'B3'), L('B1', 'C'), L('B2', 'C'), L('B3', 'C'), L('A2', 'C')] })
+    expect(full.frameOf('A2').x).toBe(full.frameOf('A1').x)
+    const fan = build({ title: 'T', areas: ['A1', 'A2', 'A3', 'B1', 'B2', 'X', 'E'].map(t => area(t)), links: [L('A1', 'B1'), L('A2', 'B1'), L('A3', 'B1'), L('B1', 'B2'), L('B2', 'E'), L('A1', 'X'), L('A2', 'X'), L('A3', 'X'), L('X', 'E')] })
+    expect(fan.frameOf('X').x).toBe(fan.frameOf('B1').x)
+    expect(fan.els.filter(e => e.type === 'arrow' && !e.startBinding)).toHaveLength(1)
+  })
+
+  it('wenige Rückpfeile schlagen viele; die Struktur schlägt die Reihenfolge; gestrichelt allein dreht nichts um (agy F26)', () => {
+    const L = (from: string, to: string, dashed = false): { from: string; to: string; dashed: boolean } => ({ from, to, dashed })
+    // Raute mit einem Rückpfeil, Bereiche in umgekehrter Reihenfolge angegeben.
+    const raute = build({ title: 'T', areas: ['D', 'B3', 'B2', 'B1', 'A'].map(t => area(t)), links: [L('A', 'B1'), L('A', 'B2'), L('A', 'B3'), L('B1', 'D'), L('B2', 'D'), L('B3', 'D'), L('D', 'A')] })
+    expect(raute.frameOf('A').x).toBeLessThan(raute.frameOf('B1').x)
+    expect(raute.frameOf('B1').x).toBeLessThan(raute.frameOf('D').x)
+    expect(raute.els.filter(e => e.type === 'arrow' && !e.startBinding)).toHaveLength(1)
+    // Kreislauf mit zweitem Rückweg, umgekehrte Reihenfolge: Der Einstieg von außen entscheidet.
+    const zwei = build({ title: 'T', areas: ['Rückgabe', 'Lehrkraft', 'Medienzentrum', 'Schule'].map(t => area(t)), links: [L('Schule', 'Medienzentrum'), L('Medienzentrum', 'Lehrkraft'), L('Lehrkraft', 'Rückgabe'), L('Rückgabe', 'Medienzentrum'), L('Lehrkraft', 'Medienzentrum')] })
+    const xs = ['Schule', 'Medienzentrum', 'Lehrkraft', 'Rückgabe'].map(t => zwei.frameOf(t).x)
+    expect(xs).toEqual([...xs].sort((a, b) => a - b))
+    // Optionaler, gestrichelter Vorwärtspfeil im Kreis.
+    const opt = build({ title: 'T', areas: ['A', 'B', 'C'].map(t => area(t)), links: [L('A', 'B', true), L('B', 'C'), L('C', 'A')] })
+    expect(opt.frameOf('A').x).toBeLessThan(opt.frameOf('B').x)
+    expect(opt.frameOf('B').x).toBeLessThan(opt.frameOf('C').x)
+  })
+
+  it('400 Zufallsbilder: gezeichnet wird nur sauber, und jeder gebundene Pfeil läuft nach rechts', () => {
+    let seed = 20261219
+    const rnd = (k: number): number => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed % k }
+    let drawn = 0
+    for (let run = 0; run < 400; run++) {
+      const n = 2 + rnd(6)
+      const names = Array.from({ length: n }, (_v, i) => `B${i}`)
+      const links: Array<{ from: string; to: string; label?: string; dashed?: boolean }> = []
+      // Jeder Bereich bekommt mindestens einen Pfeil, dazu ein paar zufällige (auch zurück).
+      for (let i = 1; i < n; i++) links.push({ from: names[rnd(i)], to: names[i] })
+      for (let k = rnd(4); k > 0 && links.length < 12; k--) {
+        const a = rnd(n), b = rnd(n)
+        if (a !== b) links.push({ from: names[a], to: names[b], ...(rnd(2) ? { label: 'Beschriftung' } : {}), ...(rnd(4) === 0 ? { dashed: true } : {}) })
+      }
+      let res: ReturnType<typeof build>
+      try { res = build({ title: 'T', areas: names.map(t => area(t)), links }) } catch (e) {
+        expect((e as Error).name, JSON.stringify(links)).toBe('MindmapInputError')
+        continue
+      }
+      drawn++
+      expectClean(res.els)
+      for (const a of res.els.filter(e => e.type === 'arrow' && e.startBinding)) {
+        const pts = a.points as number[][]
+        if (Math.abs(pts[pts.length - 1][0]) > 100) expect(pts[pts.length - 1][0], JSON.stringify(links)).toBeGreaterThan(0)
+      }
+    }
+    expect(drawn).toBeGreaterThan(200)
+  })
+
   it('zwei lange Pfeile und zwei Rückpfeile mit Beschriftung bleiben sauber', () => {
     const chain = ['A', 'B', 'C', 'D', 'E']
     const { els } = build({
@@ -419,7 +474,12 @@ describe('Gesamtbild: Ablehnungen', () => {
     const chain = ['A', 'B', 'C', 'D', 'E']
     const mk = (extra: GesamtbildInput['links']): GesamtbildInput => ({ title: 'T', areas: chain.map(t => area(t)), links: [...chain.slice(1).map((t, i) => ({ from: chain[i], to: t })), ...extra] })
     expectIssue(mk([{ from: 'A', to: 'C' }, { from: 'A', to: 'D' }, { from: 'B', to: 'E' }]), '3 Pfeile überspringen eine Spalte')
-    expectIssue(mk([{ from: 'E', to: 'A' }, { from: 'D', to: 'A' }, { from: 'C', to: 'A' }]), '3 Pfeile führen zurück')
+    // Drei getrennte Hin-und-zurück-Paare: Hier gibt es keine Lösung mit weniger als drei Rückpfeilen.
+    const pairs: GesamtbildInput = { title: 'T', areas: ['A', 'B', 'C', 'D', 'E', 'F'].map(t => area(t)), links: [
+      { from: 'A', to: 'B' }, { from: 'B', to: 'A' }, { from: 'B', to: 'C' }, { from: 'C', to: 'D' }, { from: 'D', to: 'C' },
+      { from: 'D', to: 'E' }, { from: 'E', to: 'F' }, { from: 'F', to: 'E' }
+    ] }
+    expectIssue(pairs, '3 Pfeile führen zurück')
   })
   it('Anhängsel und Schlussreihe: falsche Angaben werden benannt', () => {
     const a = base(); a.areas[0].attached = { title: 'Neben', role: 'quelle', boxes: [{ title: 'x' }], arrow: 'hoch' }; expectIssue(a, 'erlaubt sind in (zum Bereich), out (vom Bereich) und none')

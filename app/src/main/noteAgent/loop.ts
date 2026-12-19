@@ -1132,7 +1132,12 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
           : 'Fehler: Kontext fast voll — es ist nur noch Platz für das Ergebnis. Lies nichts mehr nach, sondern schreibe JETZT das Ergebnis aus dem, was du schon gelesen hast, und nenne im Ergebnis, was du nicht mehr lesen konntest.'
         onStep(nextSeq(run), call.name, shortToolError(msg))
         pushMessage({ role: 'tool', tool_call_id: call.id, tool_name: call.name, content: msg })
-        if (!compactionSkippedForCost) rejectedReads++
+        if (!compactionSkippedForCost) {
+          rejectedReads++
+          // Die Lesesperre schaltet nur OHNE Ergebnis auf „nur noch schreiben" um; mit Ergebnis liefe
+          // derselbe gesperrte Leseaufruf sonst bis zum Schrittlimit weiter (agy F27).
+          failedCalls.record(call.name, call.arguments, 'Lesen gesperrt: Kontext fast voll', iteration)
+        }
         continue
       }
       // Lese-Abdeckung (shared/folderCoverage.ts): bei angehobenem Fenster den ERSTEN Schreibversuch
@@ -1187,7 +1192,8 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
           if (size > limit) {
             content = `Fehler: Das Ergebnis wäre zu groß für den verbleibenden Kontext (etwa ${size.toLocaleString('de-DE')} Token, Platz für ${limit.toLocaleString('de-DE')}). ${smallerPiecesHint(call.name)} — oder schreibe das Ergebnis aus dem, was du schon hast.`
             onStep(nextSeq(run), call.name, shortToolError(content))
-            failure = shortToolError(content)
+            // Fester Text: die Zahlen im Hinweis ändern sich jede Runde, der Aufruf gälte sonst nie als wortgleich (agy F27).
+            failure = 'Ergebnis zu groß für den verbleibenden Kontext'
             rejectedReads++
             // Die Regel kam beim Modell nicht an: Lesestand und Verdichtungsschutz zurücknehmen (F18).
             undoRuleRead?.()

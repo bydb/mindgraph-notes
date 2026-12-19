@@ -8,7 +8,8 @@
  *
  * Gezählt werden nur gescheiterte Aufrufe in UNMITTELBAR aufeinanderfolgenden Runden mit demselben Werkzeug,
  * denselben Argumenten und demselben Fehlertext — auch unbekannte Werkzeuge, abgestürzte Werkzeuge
- * und verworfene Leseergebnisse. Die Lesesperre bei vollem Kontext hat ihre eigene Bremse (loop.ts).
+ * und verworfene Leseergebnisse. Auch die Lesesperre bei vollem Kontext zählt: Ihre eigene
+ * Umschaltung auf „nur noch schreiben“ greift nur, solange noch kein Ergebnis da ist.
  * Eine Runde ohne diesen Aufruf setzt ihn zurück — ein Modell, das nach einer Ablehnung etwas
  * ändert, wird nie gebremst.
  */

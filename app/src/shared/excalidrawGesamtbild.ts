@@ -256,18 +256,23 @@ export function buildExcalidrawGesamtbild(input: GesamtbildInput, options: Diagr
   }
   const entersFromOutside = (li: number): boolean => links.some(o => o.to === links[li].to && !sameCycle(o.from, links[li].to))
   const pointsBack = (li: number): boolean => links[li].from > links[li].to
-  // „Glaubhaft" als Rückpfeil ist, wer eines der drei Merkmale trägt. Einen Pfeil ohne jedes Merkmal
-  // umzudrehen zählt am schwersten — sonst gewönne bei drei Rückwegen zum Anfang der eine Vorwärtspfeil
-  // dahinter, und der Anfang stünde am Ende.
+  // Rangfolge (agy F21, F26):
+  //  1. Eine Lösung, die gezeichnet werden kann, schlägt jede, die an der Obergrenze scheitert.
+  //  2. Möglichst kein Pfeil ohne Rückweg-Merkmal (weder Einstieg von außen noch Rückwärts-Reihenfolge) —
+  //     sonst gewönne bei zwei Rückwegen zum Anfang der eine Vorwärtspfeil dahinter.
+  //  3. Der Einstieg von außen wiegt mehr als die Reihenfolge der Bereiche: Die Struktur irrt nicht,
+  //     die Reihenfolge der Eingabe schon.
+  //  4. Möglichst wenige. Dann Reihenfolge, dann gestrichelt (gestrichelt heißt auch „optional"), dann der spätere.
   const score = (mask: number): number[] => {
     const picked = inCycle.filter((_li, k) => mask & (1 << k))
     const count = (test: (li: number) => boolean): number => picked.filter(test).length
     return [
-      count(li => !entersFromOutside(li) && !links[li].dashed && !pointsBack(li)),
+      picked.length > L.maxBackArrows ? 1 : 0,
+      count(li => !entersFromOutside(li) && !pointsBack(li)),
+      count(li => !entersFromOutside(li)),
       picked.length,
-      -count(entersFromOutside),
-      -count(li => links[li].dashed),
       -count(pointsBack),
+      -count(li => links[li].dashed),
       -picked.reduce((sum, li) => sum + li, 0)
     ]
   }
@@ -286,15 +291,36 @@ export function buildExcalidrawGesamtbild(input: GesamtbildInput, options: Diagr
     links.forEach((l, li) => { if (!back.has(li) && col[l.to] < col[l.from] + 1) { col[l.to] = col[l.from] + 1; changed = true } })
     if (!changed) break
   }
-  // Danach jeden Bereich so weit nach rechts, wie seine Nachfolger es zulassen: Ein Einstieg, der erst
-  // spät in den Fluss mündet, steht sonst ganz links und braucht lange Pfeile über fremde Spalten (agy F21).
+  // Danach einen Bereich nach rechts rücken, wenn es lange Pfeile spart: Ein Einstieg, der erst spät in
+  // den Fluss mündet, stünde sonst ganz links (agy F21). Nur mit echtem Gewinn und nur, wenn die
+  // Zielspalte Platz hat — bedingungslos gerückt wurden gültige Bilder abgelehnt (agy F25).
+  const unitsOf = (i: number): number => 1 + (areas[i].attached ? 1 : 0)
+  const longCount = (c: number[]): number => links.filter((l, li) => !back.has(li) && c[l.to] - c[l.from] > 1).length
+  // (a) Alle zugleich so weit rechts wie möglich — nötig, wenn erst mehrere Bereiche gemeinsam gewinnen.
+  const late = col.slice()
   for (let round = 0; round < n; round++) {
     let changed = false
     for (let v = 0; v < n; v++) {
-      const next = links.filter((l, li) => !back.has(li) && l.from === v).map(l => col[l.to] - 1)
-      if (next.length && Math.min(...next) > col[v]) { col[v] = Math.min(...next); changed = true }
+      const next = links.filter((l, li) => !back.has(li) && l.from === v).map(l => late[l.to] - 1)
+      if (next.length && Math.min(...next) > late[v]) { late[v] = Math.min(...next); changed = true }
     }
     if (!changed) break
+  }
+  const columnsOk = (c: number[]): boolean => [...new Set(c)].every(ci => areas.reduce((sum, _a, k) => sum + (c[k] === ci ? unitsOf(k) : 0), 0) <= L.maxPerColumn)
+  if (columnsOk(late) && longCount(late) < longCount(col)) late.forEach((c, i) => { col[i] = c })
+  // (b) Danach einzelne Bereiche, solange jeder Schritt einen langen Pfeil spart.
+  for (let round = 0; round < n * n; round++) {
+    let moved = false
+    for (let v = 0; v < n && !moved; v++) {
+      const next = links.filter((l, li) => !back.has(li) && l.from === v).map(l => col[l.to] - 1)
+      if (!next.length) continue
+      for (let target = Math.min(...next); target > col[v] && !moved; target--) {
+        const trial = col.slice(); trial[v] = target
+        const units = areas.reduce((sum, _a, i) => sum + (trial[i] === target ? unitsOf(i) : 0), 0)
+        if (units <= L.maxPerColumn && longCount(trial) < longCount(col)) { col[v] = target; moved = true }
+      }
+    }
+    if (!moved) break
   }
   const colCount = Math.max(...col) + 1
   const stacks: number[][] = Array.from({ length: colCount }, () => [])
@@ -514,7 +540,7 @@ export function buildExcalidrawGesamtbild(input: GesamtbildInput, options: Diagr
 
   // Knopfzeilen als Flächen (für die Platzprüfung).
   const pillRects: Rect[] = areas.map((_a, i) => ({ x: cell[i].x, y: cell[i].y, w: btnRowW(btnLabels(i)), h: PILL_H }))
-  if (closingRect) pillRects.push({ x: closingRect.x, y: closingRect.y - BTN_ROW, w: btnRowW(btnLabels(0)), h: PILL_H })
+  if (closingRect) pillRects.push({ x: closingRect.x, y: closingRect.y - BTN_ROW, w: btnRowW([ornate ? '« Zurück' : 'Zurück', 'Ganzes Bild', 'Zum Anfang']), h: PILL_H })
   pillRects.push({ x: 0, y: 0, w: HEADER_W, h: headerH })
   /** Trifft die Strecke p→q das Rechteck? (Liang–Barsky) */
   const segHits = (p: P, q: P, r: Rect): boolean => {

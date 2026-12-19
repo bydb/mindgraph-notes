@@ -92,6 +92,13 @@ describe('wortgleich wiederholter Fehlaufruf in der Schleife', () => {
     expect(mockChat).toHaveBeenCalledTimes(3)
   })
 
+  it('mit schon geschriebenem Ergebnis sagt die Meldung, dass es erhalten bleibt', async () => {
+    mockChat.mockResolvedValue(answer(stub))
+    const r = makeRun()
+    r.results.set('Ziel/notiz.md', { kind: 'note' } as never)
+    await expect(run(r)).rejects.toThrow(/3-mal wortgleich wiederholt.*bleibt erhalten/s)
+  })
+
   it('der Abschlusshinweis zum fehlenden Format bleibt dran', async () => {
     mockChat.mockResolvedValue(answer(stub))
     const r = makeRun()
