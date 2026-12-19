@@ -48,6 +48,7 @@ import { IGNORED_DIRECTORY_NAMES } from '../../shared/ignoredDirectories'
 import { buildExcalidrawMindmap, MindmapInputError, MINDMAP_LIMITS, resolveWikilinkInPaths, type MindmapBranchInput } from '../../shared/excalidrawMindmap'
 import { buildExcalidrawConceptMap, buildExcalidrawMatrix, CONCEPT_LIMITS, MATRIX_LIMITS, type ConceptMapInput, type MatrixInput } from '../../shared/excalidrawDiagrams'
 import { buildExcalidrawSchaubild, SCHAUBILD_BLOCK_TYPES, SCHAUBILD_LIMITS, type SchaubildInput } from '../../shared/excalidrawSchaubild'
+import { loadSchaubildImages, schaubildImageNames } from './schaubildImages'
 import { buildPptxFromTemplate, inspectPptxTemplate, describePptxTemplate, PptxInputError, PPTX_LIMITS, LAYOUT_KINDS, type PptxSlideInput, type PptxSource } from '../../shared/pptxTemplate'
 import { resolveInVaultSafe } from '../telegram/agent/tools/vaultPaths'
 import { webSearch } from '../webResearch/providers'
@@ -1908,7 +1909,7 @@ export function createNoteAgentRegistry(): ToolRegistry<NoteAgentContext> {
       `MINDMAP: title (Text der Mitte, kurz), branches (Äste, ${MINDMAP_LIMITS.minBranches}–${MINDMAP_LIMITS.maxBranches}; jeder Ast: text, optional kind, optional link, optional children = Blätter mit text, optional kind, optional link; höchstens ${MINDMAP_LIMITS.maxLeavesPerBranch} Blätter je Ast, ${MINDMAP_LIMITS.maxNodes} Knoten insgesamt; Mitte höchstens ${MINDMAP_LIMITS.maxCenterChars} Zeichen, Knoten ${MINDMAP_LIMITS.maxNodeChars}). ` +
       `MATRIX (Vier-Felder, z. B. SWOT, Eisenhower, Aufwand/Nutzen): optional title (Überschrift), quadrants = genau 4 Felder in der Reihenfolge oben links, oben rechts, unten links, unten rechts; jedes Feld: title, items (Liste kurzer Texte, höchstens ${MATRIX_LIMITS.maxItemsPerQuadrant}, leer erlaubt), optional kind; optional x_axis und y_axis mit label, low, high (x: low links, high rechts; y: low unten, high oben) — nur, wenn die Felder wirklich an zwei Achsen hängen. ` +
       `BEGRIFFSNETZ (Concept Map): optional title (Leitfrage), concepts = ${CONCEPT_LIMITS.minConcepts}–${CONCEPT_LIMITS.maxConcepts} Begriffe (text, optional kind, optional link; der ERSTE ist der Hauptbegriff), relations = ${CONCEPT_LIMITS.minRelations}–${CONCEPT_LIMITS.maxRelations} Pfeile mit from, to (genau der Text eines Begriffs) und label (Verb oder kurze Wendung, höchstens ${CONCEPT_LIMITS.maxLabelChars} Zeichen, z. B. "verursacht", "ist Teil von"); jeder Begriff braucht mindestens einen Pfeil. ` +
-      `SCHAUBILD (ein Thema in Stationen auf einer großen Fläche, auch als Präsentation: jede Station ist ein Rahmen 16:9 mit Knöpfen zur nächsten; die Startfolie mit Sprungkarten baut die App): title, optional subtitle, stations = ${SCHAUBILD_LIMITS.minStations}–${SCHAUBILD_LIMITS.maxStations} Stationen in Vortragsreihenfolge; jede Station: title (eine Zeile, höchstens ${SCHAUBILD_LIMITS.maxStationTitleChars} Zeichen), optional short (Kurztitel für die Startfolie, höchstens ${SCHAUBILD_LIMITS.maxShortChars}), blocks = 1–${SCHAUBILD_LIMITS.maxBlocksPerStation} Bausteine untereinander. Bausteine (type): "ablauf" (steps: ${SCHAUBILD_LIMITS.minSteps}–${SCHAUBILD_LIMITS.maxSteps} Schritte mit title, optional text, optional highlight: true für das Ergebnis; Pfeile setzt die App), "karten" (cards: ${SCHAUBILD_LIMITS.minCards}–${SCHAUBILD_LIMITS.maxCards} gleichrangige Punkte mit title, optional text, optional link), "vergleich" (columns: ${SCHAUBILD_LIMITS.minColumns}–${SCHAUBILD_LIMITS.maxColumns} Spalten mit title, optional sub, optional kind; rows: höchstens ${SCHAUBILD_LIMITS.maxRows} Zeilen mit label und cells = genau eine Zelle je Spalte), "hinweis" (text, oder items = bis ${SCHAUBILD_LIMITS.maxNotes} Hinweise nebeneinander), "kernaussage" (text, EIN Satz als Banner), "text" (text, Fließtext). Im Schaubild sind kurze ganze Sätze erlaubt: Überschriften höchstens ${SCHAUBILD_LIMITS.maxHeadChars} Zeichen, Erläuterungen und Zellen ${SCHAUBILD_LIMITS.maxBodyChars}. Eine Station hat feste Größe — ist sie zu voll, lehnt die App ab und nennt die Station: dann kürzen oder teilen. ` +
+      `SCHAUBILD (ein Thema in Stationen auf einer großen Fläche, auch als Präsentation: jede Station ist ein Rahmen 16:9 mit Knöpfen zur nächsten; die Startfolie mit Sprungkarten baut die App): title, optional subtitle, stations = ${SCHAUBILD_LIMITS.minStations}–${SCHAUBILD_LIMITS.maxStations} Stationen in Vortragsreihenfolge; jede Station: title (eine Zeile, höchstens ${SCHAUBILD_LIMITS.maxStationTitleChars} Zeichen), optional short (Kurztitel für die Startfolie, höchstens ${SCHAUBILD_LIMITS.maxShortChars}), blocks = 1–${SCHAUBILD_LIMITS.maxBlocksPerStation} Bausteine untereinander. Bausteine (type): "ablauf" (steps: ${SCHAUBILD_LIMITS.minSteps}–${SCHAUBILD_LIMITS.maxSteps} Schritte mit title, optional text, optional highlight: true für das Ergebnis; Pfeile setzt die App), "karten" (cards: ${SCHAUBILD_LIMITS.minCards}–${SCHAUBILD_LIMITS.maxCards} gleichrangige Punkte mit title, optional text, optional link), "vergleich" (columns: ${SCHAUBILD_LIMITS.minColumns}–${SCHAUBILD_LIMITS.maxColumns} Spalten mit title, optional sub, optional kind; rows: höchstens ${SCHAUBILD_LIMITS.maxRows} Zeilen mit label und cells = genau eine Zelle je Spalte), "hinweis" (text, oder items = bis ${SCHAUBILD_LIMITS.maxNotes} Hinweise nebeneinander), "kernaussage" (text, EIN Satz als Banner), "text" (text, Fließtext). Im Schaubild sind kurze ganze Sätze erlaubt: Überschriften höchstens ${SCHAUBILD_LIMITS.maxHeadChars} Zeichen, Erläuterungen und Zellen ${SCHAUBILD_LIMITS.maxBodyChars}. Eine Station hat feste Größe — ist sie zu voll, lehnt die App ab und nennt die Station: dann kürzen oder teilen. Optional ein Bild je Station und eines auf der Startfolie: image = Dateiname eines Bildes, das du in DIESEM Lauf vorher mit generate_image erzeugt hast (steht rechts neben dem Inhalt, der dadurch schmaler wird). ` +
       `Für Mindmap, Matrix und Begriffsnetz: Stichworte statt Sätze, höchstens ${MINDMAP_LIMITS.maxLines} Zeilen je Kasten. Für alle: Nur lateinische Schrift — keine Emojis, kein Markdown. kind färbt: "problem", "solution" oder "info" — nur setzen, wenn der Inhalt es trägt. link: nur "[[Ordner/Notiz]]" auf eine Notiz, die es im Vault gibt (ohne .md); keine URLs. Die Zeichnung lässt sich in eine Notiz einbetten — schreibe dafür KEINE eigene Notiz. Die genaue Einbettungszeile zeigt die Ergebniskarte nach dem Übernehmen; erwähne in der Abschlussnachricht nur, dass es sie gibt.`,
     parameters: {
       type: 'object',
@@ -1917,6 +1918,7 @@ export function createNoteAgentRegistry(): ToolRegistry<NoteAgentContext> {
         diagram: { type: 'string', enum: ['mindmap', 'matrix', 'begriffsnetz', 'schaubild'], description: 'Art der Zeichnung, Standard mindmap' },
         title: { type: 'string', description: 'Mindmap: Text der Mitte. Matrix/Begriffsnetz: Überschrift (optional). Schaubild: Titel der Startfolie' },
         subtitle: { type: 'string', description: 'Nur Schaubild, optional: Untertitel der Startfolie' },
+        image: { type: 'string', description: 'Nur Schaubild, optional: Titelbild der Startfolie — Dateiname eines in diesem Lauf mit generate_image erzeugten Bildes' },
         stations: {
           type: 'array',
           description: 'Nur Schaubild: Stationen in Vortragsreihenfolge',
@@ -1925,6 +1927,7 @@ export function createNoteAgentRegistry(): ToolRegistry<NoteAgentContext> {
             properties: {
               title: { type: 'string' },
               short: { type: 'string', description: 'Kurztitel für Startfolie und Rahmenname' },
+              image: { type: 'string', description: 'Optional: Dateiname eines in diesem Lauf mit generate_image erzeugten Bildes' },
               blocks: {
                 type: 'array',
                 description: 'Bausteine untereinander',
@@ -2081,11 +2084,16 @@ export function createNoteAgentRegistry(): ToolRegistry<NoteAgentContext> {
           })
           const resolveLink = await linkResolver(hasLink)
           if (typeof resolveLink === 'string') return err(resolveLink)
+          // Bilder: nur solche, die in DIESEM Lauf mit generate_image entstanden sind. Sie werden
+          // verkleinert in die Zeichnung gelegt; ihre eigene Ergebniskarte bleibt stehen.
+          const images = await loadSchaubildImages(ctx.run, schaubildImageNames(args.image, stations))
+          if (typeof images === 'string') return err(images)
           const built = buildExcalidrawSchaubild({
             title: typeof args.title === 'string' ? args.title : '',
             subtitle: typeof args.subtitle === 'string' ? args.subtitle : undefined,
+            image: args.image,
             stations: stations as SchaubildInput['stations'], style: styleArg
-          }, { now: Date.now(), resolveLink, ...brand })
+          }, { now: Date.now(), resolveLink, images, ...brand })
           return registerStagedResult(ctx, fileName, 'excalidraw', built.json, built.summary)
         }
         const title = requireString(args, 'title')
