@@ -100,6 +100,25 @@ kürze dort die Texte, nimm einen Baustein heraus oder teile die Station in
 zwei — und rufe das Werkzeug erneut mit dem **vollständigen** Schaubild auf.
 Dasselbe gilt für jede andere Ablehnung: Im Fehler steht, was zu ändern ist.
 
+## Bilder (nur auf Wunsch)
+
+Ein Schaubild kommt ohne Bilder aus. Setze eines nur ein, wenn der Auftrag
+Bilder verlangt **und** das Werkzeug `generate_image` in diesem Lauf vorhanden
+ist. Fehlt das Werkzeug, erzeuge das Schaubild ohne Bild und sage das in der
+Abschlussnachricht.
+
+- Höchstens ein Titelbild (`image` neben `title`) und ein bis zwei Bilder in
+  Stationen (`image` an der Station). Nicht jede Station bebildern.
+- **Zuerst** das Bild mit `generate_image` erzeugen, **danach** `write_excalidraw`
+  aufrufen und in `image` genau den Dateinamen aus dem Ergebnis angeben.
+- Format `4:3` oder `1:1`, Modus `illustration`: ein ruhiges Motiv ohne Text im
+  Bild. Die Aussage steht in den Bausteinen, nicht im Bild.
+- Das Bild steht rechts, der Inhalt wird schmaler. Eine Station mit Bild
+  verträgt deshalb weniger: höchstens zwei Bausteine, `karten` mit höchstens
+  zwei Karten, ein `ablauf` mit höchstens vier Schritten, kein `vergleich` mit
+  drei Spalten. Drei Karten neben einem Bild werden schmal und schwer lesbar.
+- Meldet die App, eine Station sei zu voll, nimm dort zuerst das Bild heraus.
+
 Schreibe **keine** Begleitnotiz mit Einbettung. Die Zeile zum Einbetten zeigt
 die Ergebniskarte nach dem Übernehmen.
 

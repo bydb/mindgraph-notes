@@ -52,8 +52,19 @@ export interface SchaubildBlockInput {
   /** hinweis (einer), kernaussage, text */
   text?: unknown
 }
-export interface SchaubildStationInput { title: string; short?: string; blocks: SchaubildBlockInput[] }
-export interface SchaubildInput { title: string; subtitle?: string; stations: SchaubildStationInput[]; style?: string }
+export interface SchaubildStationInput { title: string; short?: string; image?: unknown; blocks: SchaubildBlockInput[] }
+export interface SchaubildInput { title: string; subtitle?: string; image?: unknown; stations: SchaubildStationInput[]; style?: string }
+
+/**
+ * Ein Bild, das der Aufrufer schon gelesen, verkleinert und vermessen hat. Die Bytes liegen als
+ * dataURL IN der Zeichnung (so speichert auch Excalidraw selbst eingefügte Bilder) — die Datei
+ * bleibt damit ohne Begleitdatei vollständig.
+ */
+export interface SchaubildImage { id: string; mimeType: string; dataURL: string; width: number; height: number }
+export interface SchaubildBuildOptions extends DiagramBuildOptions {
+  /** Schlüssel: der Bildname genau so, wie er in `image` steht. */
+  images?: Record<string, SchaubildImage>
+}
 
 // ── Maße (px auf der Zeichenfläche) ─────────────────────────────────────────────────────────
 
@@ -66,6 +77,12 @@ const CONTENT_TOP = 150
 const CONTENT_BOTTOM = FRAME_H - 96
 const BLOCK_GAP = 34
 const FRAME_STROKE = '#bbbbbb'
+/** Bild rechts neben dem Inhalt einer Station bzw. neben dem Titel der Startfolie. */
+const IMAGE_W = 500
+const COVER_IMAGE_W = 540
+const IMAGE_GAP = 56
+/** Kleiner wird ein Bild nicht gezeichnet — dann ist die Fläche zu voll dafür. */
+const IMAGE_MIN_H = 160
 const GREY = '#6b6b6b'
 
 type El = Record<string, unknown> & { id: string; x: number; y: number; width: number; height: number }
@@ -81,7 +98,7 @@ type Block =
   | { type: 'kernaussage'; text: string }
   | { type: 'text'; text: string }
 
-interface Station { title: string; short: string; blocks: Block[] }
+interface Station { title: string; short: string; image: SchaubildImage | null; blocks: Block[] }
 
 // ── Eingabe prüfen ───────────────────────────────────────────────────────────────────────────
 
@@ -92,7 +109,7 @@ function parseStyle(raw: unknown, issues: string[]): MindmapStyle {
   return 'klar'
 }
 
-function prepare(input: SchaubildInput, options: DiagramBuildOptions, issues: string[]): { style: MindmapStyle; title: string; subtitle: string; stations: Station[]; linkCount: number } {
+function prepare(input: SchaubildInput, options: SchaubildBuildOptions, issues: string[]): { style: MindmapStyle; title: string; subtitle: string; image: SchaubildImage | null; stations: Station[]; linkCount: number; imageCount: number } {
   const L = SCHAUBILD_LIMITS
   const style = parseStyle(input.style, issues)
   let linkCount = 0
@@ -183,7 +200,20 @@ function prepare(input: SchaubildInput, options: DiagramBuildOptions, issues: st
     }
   }
 
+  let imageCount = 0
+  const image = (raw: unknown, where: string): SchaubildImage | null => {
+    if (raw === undefined || raw === null || raw === '') return null
+    const name = typeof raw === 'string' ? raw.trim() : ''
+    if (!name) { issues.push(`${where}: „image" muss der Dateiname eines Bildes sein (z. B. "waage.jpg") — oder weglassen`); return null }
+    const img = options.images?.[name]
+    if (!img) { issues.push(`${where}: Bild „${name}" gibt es in diesem Lauf nicht — zuerst mit generate_image erzeugen, dann denselben Dateinamen angeben, oder „image" weglassen`); return null }
+    if (!(img.width > 0) || !(img.height > 0)) { issues.push(`${where}: Bild „${name}" hat keine lesbare Größe`); return null }
+    imageCount++
+    return img
+  }
+
   const title = text(input.title, 'Titel', L.maxTitleChars)
+  const coverImage = image(input.image, 'Startfolie')
   const subtitle = text(input.subtitle, 'Untertitel', L.maxSubtitleChars, false)
   const stationsIn = Array.isArray(input.stations) ? input.stations : []
   if (stationsIn.length < L.minStations) issues.push(`${stationsIn.length} Stationen — mindestens ${L.minStations}`)
@@ -196,9 +226,9 @@ function prepare(input: SchaubildInput, options: DiagramBuildOptions, issues: st
     if (blocksIn.length === 0) issues.push(`${where} („${t}"): keine Bausteine — mindestens einer`)
     if (blocksIn.length > L.maxBlocksPerStation) issues.push(`${where} („${t}"): ${blocksIn.length} Bausteine — höchstens ${L.maxBlocksPerStation}. Auf zwei Stationen teilen`)
     const blocks = blocksIn.slice(0, L.maxBlocksPerStation).map((b, j) => block(b, `${where}, Baustein ${j + 1}`)).filter((b): b is Block => b !== null)
-    return { title: t, short, blocks }
+    return { title: t, short, image: image(s?.image, where), blocks }
   })
-  return { style, title, subtitle, stations, linkCount }
+  return { style, title, subtitle, image: coverImage, stations, linkCount, imageCount }
 }
 
 // ── Szene ────────────────────────────────────────────────────────────────────────────────────
@@ -207,6 +237,8 @@ class Scene {
   private readonly rand: () => number
   private readonly used = new Set<string>()
   readonly elements: El[] = []
+  /** Bilddaten der Zeichnung, nach Datei-ID. */
+  readonly files: Record<string, unknown> = {}
   frameId: string | null = null
   private groupId: string | null = null
 
@@ -294,6 +326,15 @@ class Scene {
     if (o.from) (o.from.boundElements as unknown[]).push({ type: 'arrow', id: el.id })
     if (o.to) (o.to.boundElements as unknown[]).push({ type: 'arrow', id: el.id })
     return el
+  }
+
+  /** Bildelement; die Bytes wandern einmal je Bild in `files`. */
+  image(img: SchaubildImage, x: number, y: number, width: number, height: number): El {
+    this.files[img.id] = { mimeType: img.mimeType, id: img.id, dataURL: img.dataURL, created: this.now, lastRetrieved: this.now }
+    return this.push('image', this.id(), {
+      x: r2(x), y: r2(y), width: r2(width), height: r2(height), strokeColor: 'transparent', backgroundColor: 'transparent', fillStyle: 'solid',
+      strokeWidth: 1, roundness: null, boundElements: [], link: null, fileId: img.id, status: 'saved', scale: [1, 1], crop: null
+    })
   }
 
   frame(id: string, x: number, y: number, name: string): El {
@@ -431,15 +472,15 @@ function planCards(s: Scene, cards: Array<{ title: string; text: string; link: s
 
 // ── Aufbau ───────────────────────────────────────────────────────────────────────────────────
 
-export function buildExcalidrawSchaubild(input: SchaubildInput, options: DiagramBuildOptions): DiagramBuildResult {
+export function buildExcalidrawSchaubild(input: SchaubildInput, options: SchaubildBuildOptions): DiagramBuildResult {
   const issues: string[] = []
-  const { style, title, subtitle, stations, linkCount } = prepare(input, options, issues)
+  const { style, title, subtitle, image: coverImage, stations, linkCount, imageCount } = prepare(input, options, issues)
   if (issues.length > 0) throw new MindmapInputError(issues)
 
   const def = STYLES[style]
   const brandOk = options.brand && /^#[0-9a-fA-F]{6}$/.test(options.brand.fill) && /^#[0-9a-fA-F]{6}$/.test(options.brand.tint)
   const c: Colors = brandOk ? { accent: options.brand!.fill, tint: options.brand!.tint } : { accent: PETROL, tint: PETROL_TINT }
-  const s = new Scene(JSON.stringify({ d: 'schaubild', style, title, subtitle, stations }), options.now, def, style)
+  const s = new Scene(JSON.stringify({ d: 'schaubild', style, title, subtitle, image: coverImage?.id ?? null, stations: stations.map(st => ({ ...st, image: st.image?.id ?? null })) }), options.now, def, style)
   // Zierzeichen der Knöpfe nur, wenn die Schrift sie hat (Excalifont kennt « » nicht sicher).
   const ornate = [...'«»·'].every(ch => isAllowedChar(ch, style))
 
@@ -465,35 +506,54 @@ export function buildExcalidrawSchaubild(input: SchaubildInput, options: Diagram
     const px = align === 'right' ? x - w : align === 'center' ? x - w / 2 : x
     s.boundText(s.shape('rectangle', px, y, w, 44, { stroke: c.accent, fill: WHITE, strokeWidth: 1, link: `#element=${target}` }), m, c.accent)
   }
-  const fill = (blocks: Block[], fx: number, fy: number, top: number, where: string, centered: boolean): void => {
-    const planned = blocks.map(b => planBlock(s, b, CONTENT_W, c))
-    const total = planned.reduce((sum, p) => sum + p.h, 0) + BLOCK_GAP * Math.max(0, planned.length - 1)
+  /** Größe eines Bildes in einem Feld: Seitenverhältnis bleibt, es passt in Breite UND Höhe. */
+  const fit = (img: SchaubildImage, maxW: number, maxH: number): { w: number; h: number } => {
+    const k = Math.min(maxW / img.width, maxH / img.height)
+    return { w: img.width * k, h: img.height * k }
+  }
+  const fill = (blocks: Block[], fx: number, fy: number, top: number, where: string, centered: boolean, image: SchaubildImage | null): void => {
     const room = CONTENT_BOTTOM - top
+    // Mit Bild: der Inhalt wird schmaler, das Bild steht rechts daneben, in der Höhe mittig.
+    const size = image ? fit(image, IMAGE_W, room) : null
+    const width = size ? CONTENT_W - size.w - IMAGE_GAP : CONTENT_W
+    const planned = blocks.map(b => planBlock(s, b, width, c))
+    const total = planned.reduce((sum, p) => sum + p.h, 0) + BLOCK_GAP * Math.max(0, planned.length - 1)
     if (total > room) {
-      issues.push(`${where} ist zu voll: der Inhalt braucht ${Math.round(total)} px Höhe, Platz ist für ${Math.round(room)}. Texte kürzen, einen Baustein weglassen oder die Station teilen`)
+      issues.push(`${where} ist zu voll: der Inhalt braucht ${Math.round(total)} px Höhe, Platz ist für ${Math.round(room)}. Texte kürzen, einen Baustein weglassen${image ? ', das Bild weglassen (neben einem Bild ist der Inhalt schmaler)' : ''} oder die Station teilen`)
       return
     }
     let y = fy + top + (centered ? (room - total) / 2 : 0)
     for (const p of planned) { p.draw(fx + MARGIN, y); y += p.h + BLOCK_GAP }
+    if (image && size) s.image(image, fx + FRAME_W - MARGIN - size.w, fy + top + (room - size.h) / 2, size.w, size.h)
   }
 
   // Startfolie
   {
     const { x: fx, y: fy } = pos[0]
     s.frameId = frameIds[0]
-    const t = s.measure(title, 64, CONTENT_W)
-    if (t.lines.length > 2) issues.push(`Titel („${title.slice(0, 40)}…") ergibt ${t.lines.length} Zeilen — höchstens 2. Kürzer fassen`)
-    const sub = subtitle ? s.measure(subtitle, 28, CONTENT_W - 200) : null
     const agenda = planCards(s, stations.map((st, i) => ({ title: String(i + 1), text: st.short, link: `#element=${frameIds[i + 1]}` })), CONTENT_W, c)
-    const total = t.h + (sub ? 18 + sub.h : 0) + 44 + agenda.h
     const room = CONTENT_BOTTOM - 90
+    // Mit Bild: Titel und Untertitel links, das Bild rechts daneben; die Sprungkarten bleiben
+    // in voller Breite darunter. Das Bild bekommt die Höhe, die über den Karten frei ist.
+    const imageRoom = room - 44 - agenda.h
+    const size = coverImage && imageRoom >= IMAGE_MIN_H ? fit(coverImage, COVER_IMAGE_W, imageRoom) : null
+    if (coverImage && !size) issues.push('Die Startfolie ist zu voll für ein Bild: „image" am Schaubild weglassen oder Kurztitel der Stationen kürzen')
+    const textW = size ? CONTENT_W - size.w - IMAGE_GAP : CONTENT_W
+    const t = s.measure(title, 64, textW)
+    if (t.lines.length > (size ? 3 : 2)) issues.push(`Titel („${title.slice(0, 40)}…") ergibt ${t.lines.length} Zeilen — höchstens ${size ? 3 : 2}. Kürzer fassen`)
+    const sub = subtitle ? s.measure(subtitle, 28, size ? textW : CONTENT_W - 200) : null
+    const textH = t.h + (sub ? 18 + sub.h : 0)
+    const headH = Math.max(textH, size ? size.h : 0)
+    const total = headH + 44 + agenda.h
     if (total > room) issues.push('Die Startfolie ist zu voll: Titel, Untertitel oder Kurztitel der Stationen kürzen')
     else {
-      let y = fy + 90 + (room - total) / 2
+      const top = fy + 90 + (room - total) / 2
+      let y = top + (headH - textH) / 2
       s.freeText(t, fx + MARGIN, y, c.accent)
       y += t.h
-      if (sub) { s.freeText(sub, fx + MARGIN, y + 18, GREY); y += 18 + sub.h }
-      agenda.draw(fx + MARGIN, y + 44)
+      if (sub) s.freeText(sub, fx + MARGIN, y + 18, GREY)
+      if (coverImage && size) s.image(coverImage, fx + FRAME_W - MARGIN - size.w, top + (headH - size.h) / 2, size.w, size.h)
+      agenda.draw(fx + MARGIN, top + headH + 44)
     }
     pill(fx + FRAME_W / 2, fy + FRAME_H - 70, 'Übersicht', overview.id, 'center')
     pill(fx + FRAME_W - MARGIN, fy + FRAME_H - 70, ornate ? 'Start »' : 'Start', frameIds[1], 'right')
@@ -510,7 +570,7 @@ export function buildExcalidrawSchaubild(input: SchaubildInput, options: Diagram
     const t = s.measure(st.title, 40, CONTENT_W - 84)
     if (t.lines.length > 1) issues.push(`${where}: der Titel passt nicht in eine Zeile. Kürzer fassen`)
     s.freeText(t, fx + MARGIN + 80, fy + 48 + (60 - t.h) / 2, c.accent)
-    fill(st.blocks, fx, fy, CONTENT_TOP, where, true)
+    fill(st.blocks, fx, fy, CONTENT_TOP, where, true, st.image)
 
     const ny = fy + FRAME_H - 70
     pill(fx + MARGIN, ny, ornate ? '« Zurück' : 'Zurück', frameIds[i - 1], 'left')
@@ -543,9 +603,9 @@ export function buildExcalidrawSchaubild(input: SchaubildInput, options: Diagram
     json: JSON.stringify({
       type: 'excalidraw', version: 2, source: 'https://mindgraph-notes.de', elements: s.elements,
       appState: { viewBackgroundColor: WHITE, gridSize: 20, currentItemFontFamily: def.fontFamily, currentItemStrokeColor: c.accent, currentItemRoughness: def.roughness },
-      files: {}
+      files: s.files
     }, null, 2),
-    summary: `Schaubild, ${stations.length} Stationen, ${blockCount} Bausteine${linkCount > 0 ? `, ${linkCount} Links` : ''}`,
+    summary: `Schaubild, ${stations.length} Stationen, ${blockCount} Bausteine${imageCount > 0 ? `, ${imageCount} ${imageCount === 1 ? 'Bild' : 'Bilder'}` : ''}${linkCount > 0 ? `, ${linkCount} Links` : ''}`,
     linkCount
   }
 }

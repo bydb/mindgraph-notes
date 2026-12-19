@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildExcalidrawSchaubild, SCHAUBILD_LIMITS, type SchaubildInput } from './excalidrawSchaubild'
+import { buildExcalidrawSchaubild, SCHAUBILD_LIMITS, type SchaubildImage, type SchaubildInput } from './excalidrawSchaubild'
 import { MindmapInputError } from './excalidrawMindmap'
 import { NOTE_KINDS } from './noteKind'
 
@@ -254,5 +254,82 @@ describe('Schaubild: Skill-Beispiel', () => {
     expect(example.diagram).toBe('schaubild')
     const res = buildExcalidrawSchaubild(example, { now: NOW })
     expect(res.summary).toBe('Schaubild, 2 Stationen, 4 Bausteine')
+  })
+})
+
+describe('Schaubild mit Bildern', () => {
+  const img = (id: string, width: number, height: number): SchaubildImage => ({ id, mimeType: 'image/jpeg', dataURL: `data:image/jpeg;base64,${id}`, width, height })
+  const base: SchaubildInput = {
+    title: 'Mülltrennung',
+    stations: [
+      { title: 'Was gehört wohin', image: 'tonnen.jpg', blocks: [{ type: 'karten', cards: [{ title: 'Papier', text: 'blaue Tonne' }, { title: 'Glas', text: 'Container' }] }] },
+      { title: 'Warum trennen', blocks: [{ type: 'kernaussage', text: 'Sortenrein lässt sich verwerten.' }] }
+    ]
+  }
+  const build = (input: SchaubildInput, images: Record<string, SchaubildImage>) => JSON.parse(buildExcalidrawSchaubild(input, { now: NOW, images }).json)
+  const frameOf = (scene: El, name: string): El => scene.elements.find((e: El) => e.type === 'frame' && String(e.name).startsWith(name))
+
+  it('setzt das Bild rechts in die Station, im Seitenverhältnis, und legt die Bytes einmal ab', () => {
+    const scene = build(base, { 'tonnen.jpg': img('aaa', 1200, 900) })
+    const images = scene.elements.filter((e: El) => e.type === 'image')
+    expect(images).toHaveLength(1)
+    const im = images[0]
+    const frame = frameOf(scene, '1')
+    expect(im.frameId).toBe(frame.id)
+    expect(im.width / im.height).toBeCloseTo(1200 / 900, 2)
+    expect(im.width).toBeLessThanOrEqual(500)
+    expect(im.x + im.width).toBeCloseTo(frame.x + 1600 - 70, 1)
+    expect(im.y).toBeGreaterThan(frame.y + 150 - 1)
+    expect(im.y + im.height).toBeLessThanOrEqual(frame.y + 900 - 96 + 0.01)
+    expect(im).toMatchObject({ fileId: 'aaa', status: 'saved', scale: [1, 1], crop: null })
+    expect(scene.files.aaa).toMatchObject({ id: 'aaa', mimeType: 'image/jpeg', dataURL: 'data:image/jpeg;base64,aaa' })
+    // Der Inhalt weicht dem Bild aus.
+    const cards = scene.elements.filter((e: El) => e.type === 'rectangle' && e.frameId === frame.id && e.width > 200)
+    for (const c of cards) expect(c.x + c.width).toBeLessThanOrEqual(im.x - 56 + 0.01)
+    // Kinder stehen vor ihrem Rahmen.
+    expect(scene.elements.indexOf(im)).toBeLessThan(scene.elements.indexOf(frame))
+  })
+
+  it('verkleinert ein Hochformat, bis es in die Höhe passt', () => {
+    const scene = build(base, { 'tonnen.jpg': img('hoch', 900, 1600) })
+    const im = scene.elements.find((e: El) => e.type === 'image')
+    expect(im.height).toBeLessThanOrEqual(900 - 96 - 150 + 0.01)
+    expect(im.width / im.height).toBeCloseTo(900 / 1600, 2)
+  })
+
+  it('setzt ein Titelbild neben den Titel der Startfolie, über den Sprungkarten', () => {
+    const scene = build({ ...base, image: 'titel.jpg' }, { 'tonnen.jpg': img('aaa', 1200, 900), 'titel.jpg': img('bbb', 1600, 900) })
+    const start = frameOf(scene, 'Start')
+    const im = scene.elements.find((e: El) => e.type === 'image' && e.frameId === start.id)
+    expect(im.fileId).toBe('bbb')
+    expect(im.width).toBeLessThanOrEqual(540)
+    const jump = scene.elements.filter((e: El) => e.frameId === start.id && typeof e.link === 'string' && e.link.startsWith('#element=') && e.height > 60)
+    expect(jump.length).toBe(2)
+    for (const j of jump) expect(j.y).toBeGreaterThanOrEqual(im.y + im.height)
+    expect(Object.keys(scene.files).sort()).toEqual(['aaa', 'bbb'])
+  })
+
+  it('dasselbe Bild in zwei Stationen steht nur einmal in der Datei', () => {
+    const two = { ...base, stations: base.stations.map(st => ({ ...st, image: 'tonnen.jpg' })) }
+    const scene = build(two, { 'tonnen.jpg': img('aaa', 1200, 900) })
+    expect(scene.elements.filter((e: El) => e.type === 'image')).toHaveLength(2)
+    expect(Object.keys(scene.files)).toEqual(['aaa'])
+  })
+
+  it('lehnt ein unbekanntes Bild ab und nennt den Ausweg', () => {
+    const issues = issuesOf(() => buildExcalidrawSchaubild(base, { now: NOW, images: {} }))
+    expect(issues.join(' ')).toMatch(/Station 1: Bild „tonnen\.jpg" gibt es in diesem Lauf nicht — zuerst mit generate_image/)
+    expect(issuesOf(() => buildExcalidrawSchaubild({ ...base, image: 7 }, { now: NOW, images: { 'tonnen.jpg': img('aaa', 4, 3) } })).join(' ')).toMatch(/Startfolie: „image" muss der Dateiname/)
+  })
+
+  it('ohne Bilder bleibt die Datei wie bisher (keine Bildelemente, leere files)', () => {
+    const plain = { ...base, stations: base.stations.map(({ image: _i, ...st }) => st) }
+    const scene = build(plain, {})
+    expect(scene.elements.some((e: El) => e.type === 'image')).toBe(false)
+    expect(scene.files).toEqual({})
+  })
+
+  it('nennt die Zahl der Bilder in der Zusammenfassung', () => {
+    expect(buildExcalidrawSchaubild(base, { now: NOW, images: { 'tonnen.jpg': img('aaa', 1200, 900) } }).summary).toBe('Schaubild, 2 Stationen, 2 Bausteine, 1 Bild')
   })
 })

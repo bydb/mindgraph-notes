@@ -115,4 +115,18 @@ describe('write_excalidraw: Diagrammart-Weiche (Mindmap, Matrix, Begriffsnetz, S
     expect(res.content).toMatch(/Das Begriffsnetz wurde nicht erzeugt: Begriff „C" hat keine Beziehung/)
     expect((await tool.run({ file_name: 'b.excalidraw', diagram: 'begriffsnetz', concepts: [{ text: 'A' }] }, ctx())).content).toMatch(/"relations" fehlt/)
   })
+
+  it('Schaubild: ein Bild, das es im Lauf nicht gibt, wird abgelehnt und der Weg genannt', async () => {
+    const c = ctx()
+    ;(c.run as unknown as { results: Map<string, unknown> }).results = new Map()
+    const res = await tool.run({
+      file_name: 's.excalidraw', diagram: 'schaubild', title: 'Thema',
+      stations: [
+        { title: 'Eins', image: 'waage.jpg', blocks: [{ type: 'text', text: 'Ein Satz.' }] },
+        { title: 'Zwei', blocks: [{ type: 'text', text: 'Noch ein Satz.' }] }
+      ]
+    }, c)
+    expect(res.ok).toBe(false)
+    expect(res.content).toMatch(/Bild "waage\.jpg" gibt es in diesem Lauf nicht.*generate_image/)
+  })
 })
