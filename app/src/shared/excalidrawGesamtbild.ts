@@ -155,8 +155,11 @@ function prepare(input: GesamtbildInput, issues: string[]) {
         }
       }
     }
+    const short = text(o.short, `${w}, Kurzname`, L.maxShortChars, false)
+    // Die App kürzt nicht selbst: an der Wortgrenze abgeschnitten entstand „Anfrage der", „Schule im" (Qwen-4-Lauf 19.12.2026).
+    if (t && !short && [...t].length > L.maxShortChars) issues.push(`${w}: der Titel hat mehr als ${L.maxShortChars} Zeichen — zusätzlich „short" angeben, einen Kurznamen für die Sprungleiste (höchstens ${L.maxShortChars} Zeichen, ein vollständiger Begriff)`)
     return {
-      title: t, short: text(o.short, `${w}, Kurzname`, L.maxShortChars, false), role: role(o.role, w),
+      title: t, short, role: role(o.role, w),
       boxes: boxes(o.boxes, w, 1, L.maxBoxes), note: text(o.note, `${w}, Merksatz`, L.maxNoteChars, false), attached
     }
   })
@@ -319,18 +322,7 @@ export function buildExcalidrawGesamtbild(input: GesamtbildInput, options: Diagr
   const tM = s.measure(title, F_TITLE, HEADER_W)
   if (tM.lines.length > 2) issues.push(`Titel („${title.slice(0, 40)}…") ergibt ${tM.lines.length} Zeilen — höchstens 2. Kürzer fassen`)
   const subM = subtitle ? s.measure(subtitle, F_SUB, HEADER_W) : null
-  // Ohne Kurznamen: der Titel, an einer Wortgrenze gekürzt; nur ein einzelnes zu langes Wort wird abgeschnitten.
-  const shorten = (t: string): string => {
-    if ([...t].length <= L.maxShortChars) return t
-    let out = ''
-    for (const w of t.split(' ')) {
-      if ([...(out ? `${out} ${w}` : w)].length > L.maxShortChars) break
-      out = out ? `${out} ${w}` : w
-    }
-    out = out.replace(/[:,;–-]+$/, '').trim()
-    return out || [...t].slice(0, L.maxShortChars - 1).join('') + '.'
-  }
-  const navLabels = areas.map((a, i) => `${i + 1} ${a.short || shorten(a.title)}`)
+  const navLabels = areas.map((a, i) => `${i + 1} ${a.short || a.title}`)
   const pillW = (label: string): number => s.measure(label, F_PILL, 900).w + 40
   const navAll = ['Ganzes Bild', ...navLabels, ...(closing ? ['Schluss'] : [])]
   const navPos: Array<{ x: number; y: number }> = []
@@ -356,7 +348,8 @@ export function buildExcalidrawGesamtbild(input: GesamtbildInput, options: Diagr
   const cell: Rect[] = []     // Knopfzeile + Bereich + Anhängsel
   const attRect: Array<Rect | null> = []
   stacks.forEach((st, c) => {
-    let y = gridTop + (gridH - stackH[c]) / 2
+    // Steht in jeder Spalte nur ein Bereich, beginnen alle auf gleicher Höhe — eine Kette wirkt sonst verwackelt.
+    let y = stacks.every(x => x.length === 1) ? gridTop : gridTop + (gridH - stackH[c]) / 2
     for (const i of st) {
       cell[i] = { x: colX[c], y, w: colW[c], h: cellH[i] }
       rect[i] = { x: colX[c], y: y + BTN_ROW, w: colW[c], h: plans[i].h }

@@ -24,6 +24,20 @@ function makeCtx(allowedTools?: string[]): NoteAgentContext {
   return { senderId: 1, run, allowedTools: allowedTools ? new Set(allowedTools) : undefined }
 }
 
+describe('write_note und Zeichnungen im Recherche-Lauf', () => {
+  it('sagt, dass keine Zeichnung entsteht, und lässt „.excalidraw.md" nicht durch', async () => {
+    const ctx = makeCtx(['write_note'])
+    ;(ctx.run as unknown as { web: unknown }).web = {}
+    for (const file_name of ['bild.excalidraw', 'bild.excalidraw.md']) {
+      const res = await writeNote.run({ file_name, markdown: 'x' }, ctx)
+      expect(res.ok).toBe(false)
+      expect(res.content).toMatch(/mit Webrecherche entstehen keine Zeichnungen/)
+      expect(res.content).toMatch(/Dateiname OHNE „\.excalidraw"/)
+      expect(res.content).toMatch(/Abschlussnachricht/)
+    }
+  })
+})
+
 describe('write_note lehnt .html modus-bewusst ab', () => {
   it('mit verfügbarem write_html verweist die Meldung auf write_html', async () => {
     const res = await writeNote.run(

@@ -124,7 +124,8 @@ Rolle, führt die Pfeile und baut die Sprungknöpfe.
 - `areas`: **4 bis 6 Bereiche** sind gut (erlaubt: 2 bis 8), in der
   Reihenfolge, in der du sie vorträgst. Jeder Bereich hat
   - `title`: eindeutig, höchstens 40 Zeichen. Ist er länger als 14 Zeichen,
-    gib zusätzlich `short` an (Kurzname für die Sprungleiste).
+    ist zusätzlich `short` Pflicht: der Kurzname für die Sprungleiste, ein
+    vollständiger Begriff, kein abgeschnittener Titel.
   - `role`: genau eines von `quelle` (Ausgangsmaterial), `werkzeug`
     (Hilfsmittel), `mensch` (wer handelt oder entscheidet), `kern` (der
     Hauptakteur, höchstens einmal), `aussen` (kommt von außen), `ergebnis`
@@ -136,7 +137,8 @@ Rolle, führt die Pfeile und baut die Sprungknöpfe.
 - `links`: die Pfeile. `from` und `to` sind **genau der `title`** eines
   Bereichs. `label` nur, wenn der Pfeil sonst unklar ist, höchstens 40
   Zeichen. Jeder Bereich braucht mindestens einen Pfeil. Ein Pfeil zurück zum
-  Anfang (Kreislauf) ist erlaubt, höchstens zwei.
+  Anfang (Kreislauf) ist erlaubt, höchstens zwei. `dashed: true` nur für
+  Rückwege und für Optionales — der Hauptweg bleibt durchgezogen.
 - `attached`: Gehört etwas nur zu **einem** Bereich (ein Zulieferer, ein
   Folgeschritt), hänge es dort an statt einen eigenen Bereich zu machen:
   `title`, `role`, 1 bis 3 `boxes`, `arrow` (`in` = zum Bereich, `out` = vom

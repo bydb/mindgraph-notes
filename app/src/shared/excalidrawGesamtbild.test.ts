@@ -302,11 +302,19 @@ describe('Gesamtbild: Kleinigkeiten', () => {
     title: 'T', areas: [{ title, role: 'quelle', boxes: [{ title: 'eins' }] }, { title: 'B', role: 'kern', boxes: [{ title: 'zwei' }] }],
     links: [{ from: title, to: 'B' }], closing: { title: 'Der Preis', boxes: [{ title: 'pflegen' }, { title: 'prüfen' }] }
   })
-  it('ohne Kurznamen kürzt die Sprungleiste an der Wortgrenze', () => {
-    const nav = (title: string): string[] => build(two(title)).texts.filter(t => t.fontSize === 22).map(t => t.text)
-    expect(nav('Fertiges Dokument')).toContain('1 Fertiges')
-    expect(nav('Entwurf: neue Produkte')).toContain('1 Entwurf: neue')
-    expect(nav('Durchsuchbarkeitsindex')).toContain('1 Durchsuchbark.')
+  it('ein langer Titel ohne Kurznamen wird abgelehnt — die App kürzt nicht selbst', () => {
+    const long = two('Anfrage der Schule')
+    expect(() => buildExcalidrawGesamtbild(long, { now: NOW })).toThrow(/mehr als 14 Zeichen — zusätzlich „short" angeben/)
+    ;(long.areas[0] as any).short = 'Anfrage'
+    expect(build(long).texts.filter(t => t.fontSize === 22).map(t => t.text)).toContain('1 Anfrage')
+    expect(build(two('Medienzentrum1')).texts.map(t => t.text)).toContain('1 Medienzentrum1')
+  })
+  it('steht in jeder Spalte nur ein Bereich, beginnen alle auf gleicher Höhe — auch mit Anhängsel', () => {
+    const { frameOf } = build({
+      title: 'T', areas: [area('A', 'quelle', { attached: { title: 'Neben', role: 'werkzeug', boxes: [{ title: 'x' }] } }), area('B', 'kern', { boxes: [{ title: '1' }, { title: '2' }, { title: '3' }] }), area('C', 'ergebnis')],
+      links: [{ from: 'A', to: 'B' }, { from: 'B', to: 'C' }]
+    })
+    expect(new Set(['A', 'B', 'C'].map(t => frameOf(t).y)).size).toBe(1)
   })
   it('eine Schlussreihe mit zwei Kästen wird nicht über die ganze Breite gezogen', () => {
     const { frameOf } = build(two('A'))

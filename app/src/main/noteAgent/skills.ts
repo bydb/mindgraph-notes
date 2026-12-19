@@ -1929,7 +1929,7 @@ export function createNoteAgentRegistry(): ToolRegistry<NoteAgentContext> {
             type: 'object',
             properties: {
               title: { type: 'string', description: `Eindeutig, höchstens ${GESAMTBILD_LIMITS.maxAreaTitleChars} Zeichen — links.from/to beziehen sich darauf` },
-              short: { type: 'string', description: `Optional: Kurzname für die Sprungleiste, höchstens ${GESAMTBILD_LIMITS.maxShortChars} Zeichen` },
+              short: { type: 'string', description: `Kurzname für die Sprungleiste, höchstens ${GESAMTBILD_LIMITS.maxShortChars} Zeichen; Pflicht, wenn der Titel länger ist` },
               role: { type: 'string', enum: [...GESAMTBILD_ROLES], description: 'Bestimmt die Farbe: quelle (Ausgangsmaterial), werkzeug (Hilfsmittel), mensch (wer handelt oder entscheidet), kern (der Hauptakteur, höchstens einmal), aussen (von außen, gestrichelt), ergebnis (was entsteht)' },
               boxes: { type: 'array', description: `1–${GESAMTBILD_LIMITS.maxBoxes} Kästen: je ein Begriff als title, höchstens eine kurze Zeile als text`, items: { type: 'object', properties: { title: { type: 'string' }, text: { type: 'string' }, highlight: { type: 'boolean' } }, required: ['title'] } },
               note: { type: 'string', description: `Optional: ein Merksatz unter den Kästen, höchstens ${GESAMTBILD_LIMITS.maxNoteChars} Zeichen` },
@@ -2552,11 +2552,11 @@ export function createNoteAgentRegistry(): ToolRegistry<NoteAgentContext> {
             : 'write_note schreibt ausschließlich Markdown, und HTML-Seiten sind in diesem Lauf nicht verfügbar. Gib der Datei die Endung .md und schreibe das Ergebnis als Markdown-Notiz.'
         )
       }
-      if (/\.excalidraw$/i.test(rawName)) {
+      if (/\.excalidraw(\.md)?$/i.test(rawName)) {
         return err(
           isToolAvailable(ctx, 'write_excalidraw')
             ? 'write_note schreibt ausschließlich Markdown. Für eine Mindmap, Vier-Felder-Matrix, ein Begriffsnetz oder ein Schaubild das Werkzeug write_excalidraw benutzen (diagram: mindmap, matrix, begriffsnetz oder schaubild) — die App baut daraus die Excalidraw-Zeichnung.'
-            : 'write_note schreibt ausschließlich Markdown, und Excalidraw-Zeichnungen sind in diesem Lauf nicht verfügbar. Gib der Datei die Endung .md.'
+            : `write_note schreibt ausschließlich Markdown, und Excalidraw-Zeichnungen sind in diesem Lauf nicht verfügbar${ctx.run.web ? ' (mit Webrecherche entstehen keine Zeichnungen)' : ''}. Schreibe den Inhalt als Notiz: Dateiname OHNE „.excalidraw", Endung .md. Sage in deiner Abschlussnachricht ausdrücklich, dass in diesem Lauf keine Zeichnung entstehen konnte${ctx.run.web ? ' und dass es ohne Webrecherche geht' : ''}.`
         )
       }
       if (/\.json$/i.test(rawName) && isToolAvailable(ctx, 'write_edumap')) {
