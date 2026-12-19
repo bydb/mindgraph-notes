@@ -75,7 +75,7 @@ const expectClean = (els: El[]): number => {
   for (const a of arrows) {
     const pts = abs(a)
     for (let k = 1; k < pts.length; k++) for (const r of solid) {
-      expect(segHits(pts[k - 1], pts[k], shrink(rectOf(r), 6)), `Pfeil ${JSON.stringify(pts)} läuft durch ein Rechteck bei ${r.x},${r.y}`).toBe(false)
+      expect(segHits(pts[k - 1], pts[k], shrink(rectOf(r), r.link ? 0 : 2)), `Pfeil ${JSON.stringify(pts)} läuft durch ein Rechteck bei ${r.x},${r.y}`).toBe(false)
     }
   }
   labels.forEach((l, i) => {
@@ -233,6 +233,53 @@ describe('Gesamtbild: Anordnung', () => {
     }
   })
 
+  it('eine Abkürzung, die in der Liste vor dem Hauptweg steht, dreht den Kreis nicht um (agy F21)', () => {
+    const links = [{ from: 'S', to: 'C' }, { from: 'S', to: 'A' }, { from: 'A', to: 'B' }, { from: 'B', to: 'C' }, { from: 'C', to: 'A' }]
+    const { frameOf, els } = build({ title: 'T', areas: ['S', 'A', 'B', 'C'].map(t => area(t)), links })
+    const xs = ['S', 'A', 'B', 'C'].map(t => frameOf(t).x)
+    expect(xs).toEqual([...xs].sort((a, b) => a - b))
+    expect(new Set(xs).size).toBe(4)
+    expectClean(els)
+  })
+
+  it('zwei Stränge, einer mündet in den anderen: nur der echte Rückweg zählt, kein unnötig langer Pfeil (agy F21)', () => {
+    const L = (from: string, to: string): { from: string; to: string } => ({ from, to })
+    const { frameOf, els } = build({
+      title: 'T', areas: ['L1', 'M1', 'M2', 'R1', 'L2', 'M3', 'R2'].map(t => area(t)),
+      links: [L('L1', 'M1'), L('M1', 'R1'), L('L1', 'M2'), L('M2', 'R1'), L('L1', 'R1'), L('R1', 'L1'), L('L2', 'M3'), L('M3', 'R2'), L('R2', 'M1')]
+    })
+    const x = (t: string): number => frameOf(t).x
+    expect(x('L1')).toBeLessThan(x('M1'))
+    expect(x('M1')).toBeLessThan(x('R1'))
+    expect(x('L2')).toBeLessThan(x('M3'))
+    expect(x('R2')).toBeLessThan(x('M1'))
+    // frei: der Rückweg R1 → L1 und der eine lange Pfeil L1 → R1
+    expect(els.filter(e => e.type === 'arrow' && !e.startBinding)).toHaveLength(2)
+    expectClean(els)
+  })
+
+  it('drei Rückwege zum Anfang bleiben drei Rückwege — der Anfang rutscht nicht ans Ende', () => {
+    const chain = ['A', 'B', 'C', 'D', 'E']
+    const input: GesamtbildInput = { title: 'T', areas: chain.map(t => area(t)), links: [...chain.slice(1).map((t, i) => ({ from: chain[i], to: t })), { from: 'E', to: 'A' }, { from: 'D', to: 'A' }] }
+    const { frameOf } = build(input)
+    expect(frameOf('A').x).toBeLessThan(frameOf('B').x)
+  })
+
+  it('der Pfeil zum Anhängsel und seine Beschriftung gehören zur Gruppe des Bereichs (agy F22)', () => {
+    const { els, frameOf } = build({
+      title: 'T', areas: [area('A', 'quelle', { attached: { title: 'Neben', role: 'werkzeug', boxes: [{ title: 'x' }], label: 'liegt bei' } }), area('B', 'kern')],
+      links: [{ from: 'A', to: 'B', label: 'weiter' }]
+    })
+    const group = (frameOf('A').groupIds as string[])[0]
+    expect(group).toBeTruthy()
+    expect(frameOf('Neben').groupIds).toEqual([group])
+    const toAtt = els.find(e => e.type === 'arrow' && (e.points as number[][]).length === 3 && (e.endBinding as { elementId: string }).elementId === frameOf('A').id)!
+    expect(toAtt.groupIds).toEqual([group])
+    expect(els.find(e => e.type === 'text' && e.text === 'liegt bei')!.groupIds).toEqual([group])
+    // Pfeile ZWISCHEN Bereichen bleiben außerhalb jeder Gruppe.
+    expect(els.find(e => e.type === 'text' && e.text === 'weiter')!.groupIds).toEqual([])
+  })
+
   it('zwei lange Pfeile und zwei Rückpfeile mit Beschriftung bleiben sauber', () => {
     const chain = ['A', 'B', 'C', 'D', 'E']
     const { els } = build({
@@ -379,6 +426,7 @@ describe('Gesamtbild: Ablehnungen', () => {
     const b = base(); b.areas[0].attached = { title: 'Neben', role: 'quelle', boxes: [] }; expectIssue(b, 'Anhängsel: 0 Kästen in „boxes" — mindestens 1')
     const c = base(); c.closing = { title: 'Fazit', boxes: [{ title: 'nur einer' }] }; expectIssue(c, 'Schlussreihe: 1 Kästen in „boxes" — mindestens 2')
     const d = base(); d.areas[0].attached = JSON.stringify({ title: 'Neben', role: 'werkzeug', boxes: [{ title: 'x' }] }); expect(issuesOf(d)).toEqual([])
+    const e = base(); e.areas[0].attached = JSON.stringify({ title: 'Neben', role: 'werkzeug', boxes: [{ title: 'x' }], image: 'b.jpg' }); expectIssue(e, 'Im Gesamtbild gibt es keine Bilder')
   })
   it('zu viele Bereiche oder Pfeile lösen keine falschen Folgefehler aus', () => {
     const names = Array.from({ length: 9 }, (_v, i) => `B${i + 1}`)

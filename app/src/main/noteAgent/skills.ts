@@ -2038,11 +2038,12 @@ export function createNoteAgentRegistry(): ToolRegistry<NoteAgentContext> {
     run: async (args, ctx) => {
       const rawName = requireString(args, 'file_name')
       if (!rawName) return err('Parameter "file_name" fehlt')
-      const diagram = (typeof args.diagram === 'string' ? args.diagram.trim().toLowerCase() : '') || 'mindmap'
       const given = (name: string): boolean => args[name] !== undefined && args[name] !== null && args[name] !== ''
+      if (given('diagram') && typeof args.diagram !== 'string') return err(`Parameter "diagram" muss "mindmap", "matrix", "begriffsnetz" oder "schaubild" sein, angekommen ist ${JSON.stringify(args.diagram)}.`)
+      const diagram = (typeof args.diagram === 'string' ? args.diagram.trim().toLowerCase() : '') || 'mindmap'
       // Gesamtbild-Felder ohne diagram: nicht als Mindmap missverstehen („branches fehlt" hülfe niemandem).
-      if (diagram === 'mindmap' && !given('diagram') && (given('areas') || given('layout'))) {
-        return err('"areas" und "layout" gehören zum Schaubild: zusätzlich diagram: "schaubild" setzen.')
+      if (diagram === 'mindmap' && !given('diagram') && ['areas', 'layout', 'links', 'closing', 'stations'].some(given)) {
+        return err('"areas", "layout", "links", "closing" und "stations" gehören zum Schaubild: zusätzlich diagram: "schaubild" setzen.')
       }
       if (!['mindmap', 'matrix', 'begriffsnetz', 'schaubild'].includes(diagram)) {
         return err(`Parameter "diagram" ist "${String(args.diagram)}" — erlaubt sind "mindmap", "matrix", "begriffsnetz" und "schaubild".`)
@@ -2053,6 +2054,13 @@ export function createNoteAgentRegistry(): ToolRegistry<NoteAgentContext> {
         if (typeof v !== 'string') return { ok: true, value: v }
         try { return { ok: true, value: JSON.parse(v) } } catch { return { ok: false, error: `Parameter "${name}" ist kein gültiges JSON.` } }
       }
+      const neededFields = (): string => {
+        const gesamt = (typeof args.layout === 'string' && args.layout.trim().toLowerCase() === 'gesamtbild') || args.areas !== undefined
+        if (diagram === 'schaubild') return gesamt ? 'file_name, diagram, layout, title, areas, links' : 'file_name, diagram, title, stations'
+        if (diagram === 'begriffsnetz') return 'file_name, diagram, concepts, relations'
+        if (diagram === 'matrix') return 'file_name, diagram, quadrants'
+        return 'file_name, title, branches'
+      }
       const listArg = (name: string, hint: string): unknown[] | string => {
         const p = parsed(name)
         // Tief verschachtelte Listen (Schaubild: Stationen → Bausteine → Schritte) kommen von lokalen
@@ -2060,7 +2068,7 @@ export function createNoteAgentRegistry(): ToolRegistry<NoteAgentContext> {
         if (!p.ok) return `${p.error} Übergib "${name}" direkt als Liste, nicht als Text in Anführungszeichen, und schließe jede geöffnete Klammer genau einmal.`
         if (!Array.isArray(p.value)) {
           console.warn(`[note-agent] write_excalidraw (${diagram}) abgelehnt (${name} fehlt) — angekommen:`, describeArgs(args))
-          return `Parameter "${name}" fehlt oder ist keine Liste (${hint}). Angekommen ist: ${describeArgs(args)}. Jeder Aufruf muss die GANZE Zeichnung enthalten — die App merkt sich nichts aus früheren Aufrufen oder aus deinem Entwurf im Gespräch. Nötig sind in EINEM Aufruf: ${diagram === 'schaubild' ? (args.layout === 'gesamtbild' || args.areas !== undefined ? 'file_name, diagram, layout, title, areas, links' : 'file_name, diagram, title, stations') : 'file_name, diagram, title und die Liste des Diagramms'}.`
+          return `Parameter "${name}" fehlt oder ist keine Liste (${hint}). Angekommen ist: ${describeArgs(args)}. Jeder Aufruf muss die GANZE Zeichnung enthalten — die App merkt sich nichts aus früheren Aufrufen oder aus deinem Entwurf im Gespräch. Nötig sind in EINEM Aufruf: ${neededFields()}.`
         }
         return p.value
       }

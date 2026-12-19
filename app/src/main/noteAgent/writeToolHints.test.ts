@@ -36,6 +36,14 @@ describe('write_note und Zeichnungen im Recherche-Lauf', () => {
       expect(res.content).toMatch(/Abschlussnachricht/)
     }
   })
+  it('ohne Recherche-Lauf nennt der Hinweis die Webrecherche nicht; mit Zeichenwerkzeug verweist er darauf', async () => {
+    const none = await writeNote.run({ file_name: 'bild.excalidraw.md', markdown: 'x' }, makeCtx(['write_note']))
+    expect(none.ok).toBe(false)
+    expect(none.content).not.toMatch(/Webrecherche/)
+    const withTool = await writeNote.run({ file_name: 'bild.excalidraw.md', markdown: 'x' }, makeCtx(['write_note', 'write_excalidraw']))
+    expect(withTool.ok).toBe(false)
+    expect(withTool.content).toMatch(/das Werkzeug write_excalidraw benutzen/)
+  })
 })
 
 describe('write_note lehnt .html modus-bewusst ab', () => {
@@ -168,6 +176,11 @@ describe('write_excalidraw: Diagrammart-Weiche (Mindmap, Matrix, Begriffsnetz, S
     expect(await run({ layout: 7, areas, links })).toMatch(/"layout" muss "stationen" oder "gesamtbild" sein/)
     expect(await run({ stations: [{ title: 'x', blocks: [{ type: 'text', text: 'y' }] }, { title: 'z', blocks: [{ type: 'text', text: 'y' }] }], links })).toMatch(/"links" und "closing" gibt es nur im Gesamtbild/)
     expect(await run({ layout: 'gesamtbild', areas: [{ ...areas[0], attached: { title: 'N', role: 'werkzeug', boxes: [{ title: 'x' }], image: 'b.jpg' } }, areas[1]], links })).toMatch(/Im Gesamtbild gibt es keine Bilder/)
+    expect(await run({ layout: 'Gesamtbild' })).toMatch(/Nötig sind in EINEM Aufruf: file_name, diagram, layout, title, areas, links/)
+    const wrongType = await tool.run({ file_name: 'g.excalidraw', diagram: 7, title: 'T' }, ctx())
+    expect(wrongType.content).toMatch(/"diagram" muss "mindmap", "matrix", "begriffsnetz" oder "schaubild" sein/)
+    const onlyLinks = await tool.run({ file_name: 'g.excalidraw', title: 'T', links }, ctx())
+    expect(onlyLinks.content).toMatch(/zusätzlich diagram: "schaubild" setzen/)
     const noDiagram = await tool.run({ file_name: 'g.excalidraw', title: 'T', layout: 'gesamtbild', areas, links }, ctx())
     expect(noDiagram.ok).toBe(false)
     expect(noDiagram.content).toMatch(/zusätzlich diagram: "schaubild" setzen/)

@@ -9,7 +9,7 @@
 // zwischen Bereichen), Koordinaten, Schrift, Farben und Pfeilführung setzt diese Datei.
 //
 // Pfeile:
-//  - Nachbarspalten und im selben Stapel: an die Bereiche GEBUNDEN, zwei Punkte (mit Beschriftung
+//  - Nachbarspalten: an die Bereiche GEBUNDEN, zwei Punkte (mit Beschriftung
 //    drei, die Beschriftung sitzt auf dem mittleren — Excalidraw 0.18.1 legt sie dorthin). Gebunden
 //    wird mit `focus: 0`: versetzte Anschlusspunkte schnappen beim ersten Verschieben auf die Mitte.
 //  - Über Spalten hinweg und Rückpfeile: rechtwinklig durch Gassen unter den Bereichen, UNGEBUNDEN,
@@ -144,6 +144,7 @@ function prepare(input: GesamtbildInput, issues: string[]) {
       let rawAt: unknown = o.attached
       if (typeof rawAt === 'string') { try { rawAt = JSON.parse(rawAt) } catch { rawAt = null } }
       const at = obj(rawAt)
+      if (at.image) issues.push(`${w}, Anhängsel: Im Gesamtbild gibt es keine Bilder — „image" weglassen`)
       if (Object.keys(at).length === 0) issues.push(`${w}: „attached" muss ein Objekt mit title, role und boxes sein — oder weglassen`)
       else {
         const dir = str(at.arrow).trim().toLowerCase() || 'in'
@@ -227,31 +228,72 @@ export function buildExcalidrawGesamtbild(input: GesamtbildInput, options: Diagr
   const s = new Scene(JSON.stringify({ d: 'gesamtbild', style, title, subtitle, areas, links, closing }), options.now, def, style)
   const ornate = [...'«»'].every(ch => isAllowedChar(ch, style))
 
-  // 1) Spalten: Kreise per Tiefensuche brechen (wie im Begriffsnetz), dann längster Weg.
+  // 1) Spalten: Kreise brechen, dann längster Weg.
+  //    Gesucht ist die KLEINSTE Menge an Pfeilen, ohne die kein Kreis bleibt — bei höchstens zwölf
+  //    Pfeilen vollständig durchprobiert. Eine Tiefensuche brach je nach Reihenfolge von Bereichen und
+  //    Pfeilen die falsche Kante: Der Ablauf lief rückwärts, oder eine gültige Eingabe galt als „drei
+  //    Rückpfeile" (agy F16, F21). Bei Gleichstand gilt als Rückpfeil am ehesten, wer an einem Bereich
+  //    endet, in den auch von außerhalb des Kreises ein Pfeil führt (dort steigt man ein), dann der
+  //    gestrichelte, dann der, der in der Reihenfolge der Bereiche zurückzeigt, zuletzt der spätere.
+  //    „Kleinste Menge" gilt unter den glaubhaften Rückpfeilen (siehe score).
   const n = areas.length
-  const out: number[][] = Array.from({ length: n }, () => [])
-  links.forEach((l, li) => out[l.from].push(li))
-  const back = new Set<number>()
-  const state = new Array<number>(n).fill(0)
-  const visit = (v: number): void => {
-    state[v] = 1
-    for (const li of out[v]) {
-      const t = links[li].to
-      if (state[t] === 1) back.add(li)
-      else if (state[t] === 0) visit(t)
+  const reach: boolean[][] = Array.from({ length: n }, (_v, i) => Array.from({ length: n }, (_w, j) => links.some(l => l.from === i && l.to === j)))
+  for (let k = 0; k < n; k++) for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) if (reach[i][k] && reach[k][j]) reach[i][j] = true
+  const sameCycle = (a: number, b: number): boolean => a === b || (reach[a][b] && reach[b][a])
+  const inCycle = links.map((_l, li) => li).filter(li => reach[links[li].to][links[li].from])
+  const acyclicWithout = (mask: number): boolean => {
+    const indeg = new Array<number>(n).fill(0)
+    const kept = links.filter((_l, li) => { const k = inCycle.indexOf(li); return k < 0 || !(mask & (1 << k)) })
+    kept.forEach(l => indeg[l.to]++)
+    const queue = indeg.map((d, i) => (d === 0 ? i : -1)).filter(i => i >= 0)
+    let seen = 0
+    while (queue.length) {
+      const v = queue.pop()!
+      seen++
+      for (const l of kept) if (l.from === v && --indeg[l.to] === 0) queue.push(l.to)
     }
-    state[v] = 2
+    return seen === n
   }
-  // Zuerst an den echten Einstiegen (kein Pfeil führt hinein), dann erst der Rest in Eingabereihenfolge:
-  // Sonst bräche ein Kreislauf an der falschen Kante, sobald das Modell die Bereiche nicht am Anfang
-  // des Flusses beginnt, und der Ablauf liefe rückwärts (agy F16).
-  const hasIncoming = new Set(links.map(l => l.to))
-  for (let v = 0; v < n; v++) if (state[v] === 0 && !hasIncoming.has(v)) visit(v)
-  for (let v = 0; v < n; v++) if (state[v] === 0) visit(v)
+  const entersFromOutside = (li: number): boolean => links.some(o => o.to === links[li].to && !sameCycle(o.from, links[li].to))
+  const pointsBack = (li: number): boolean => links[li].from > links[li].to
+  // „Glaubhaft" als Rückpfeil ist, wer eines der drei Merkmale trägt. Einen Pfeil ohne jedes Merkmal
+  // umzudrehen zählt am schwersten — sonst gewönne bei drei Rückwegen zum Anfang der eine Vorwärtspfeil
+  // dahinter, und der Anfang stünde am Ende.
+  const score = (mask: number): number[] => {
+    const picked = inCycle.filter((_li, k) => mask & (1 << k))
+    const count = (test: (li: number) => boolean): number => picked.filter(test).length
+    return [
+      count(li => !entersFromOutside(li) && !links[li].dashed && !pointsBack(li)),
+      picked.length,
+      -count(entersFromOutside),
+      -count(li => links[li].dashed),
+      -count(pointsBack),
+      -picked.reduce((sum, li) => sum + li, 0)
+    ]
+  }
+  const less = (x: number[], y: number[]): boolean => { for (let k = 0; k < x.length; k++) if (x[k] !== y[k]) return x[k] < y[k]; return false }
+  let bestMask = 0, best: number[] | null = null
+  for (let mask = 0; mask < 1 << inCycle.length; mask++) {
+    const sc = score(mask)
+    if (best && !less(sc, best)) continue
+    if (!acyclicWithout(mask)) continue
+    best = sc; bestMask = mask
+  }
+  const back = new Set<number>(inCycle.filter((_li, k) => bestMask & (1 << k)))
   const col = new Array<number>(n).fill(0)
   for (let round = 0; round < n; round++) {
     let changed = false
     links.forEach((l, li) => { if (!back.has(li) && col[l.to] < col[l.from] + 1) { col[l.to] = col[l.from] + 1; changed = true } })
+    if (!changed) break
+  }
+  // Danach jeden Bereich so weit nach rechts, wie seine Nachfolger es zulassen: Ein Einstieg, der erst
+  // spät in den Fluss mündet, steht sonst ganz links und braucht lange Pfeile über fremde Spalten (agy F21).
+  for (let round = 0; round < n; round++) {
+    let changed = false
+    for (let v = 0; v < n; v++) {
+      const next = links.filter((l, li) => !back.has(li) && l.from === v).map(l => col[l.to] - 1)
+      if (next.length && Math.min(...next) > col[v]) { col[v] = Math.min(...next); changed = true }
+    }
     if (!changed) break
   }
   const colCount = Math.max(...col) + 1
@@ -421,11 +463,10 @@ export function buildExcalidrawGesamtbild(input: GesamtbildInput, options: Diagr
     if (p.note) s.freeText(p.note, r.x + PAD, r.y + r.h - 30 - p.note.h, GREY)
     return frame
   }
-  const arrowLabel = (arrow: El, m: Measured, cx: number, cy: number): Rect => {
+  const arrowLabel = (arrow: El, m: Measured, cx: number, cy: number): void => {
     const el = s.freeText(m, cx - m.w / 2, cy - m.h / 2, TEXT_DARK)
-    Object.assign(el, { textAlign: 'center', verticalAlign: 'middle', containerId: arrow.id });
+    Object.assign(el, { textAlign: 'center', verticalAlign: 'middle', containerId: arrow.id, groupIds: [...(arrow.groupIds as string[])] });
     (arrow.boundElements as unknown[]).push({ type: 'text', id: el.id })
-    return { x: cx - m.w / 2, y: cy - m.h / 2, w: m.w, h: m.h }
   }
   const line = (points: Array<[number, number]>, stroke: string, dashed: boolean, from?: El, to?: El): El => {
     const el = s.arrow(points, { stroke, strokeWidth: 3, from, to })
@@ -473,6 +514,8 @@ export function buildExcalidrawGesamtbild(input: GesamtbildInput, options: Diagr
 
   // Knopfzeilen als Flächen (für die Platzprüfung).
   const pillRects: Rect[] = areas.map((_a, i) => ({ x: cell[i].x, y: cell[i].y, w: btnRowW(btnLabels(i)), h: PILL_H }))
+  if (closingRect) pillRects.push({ x: closingRect.x, y: closingRect.y - BTN_ROW, w: btnRowW(btnLabels(0)), h: PILL_H })
+  pillRects.push({ x: 0, y: 0, w: HEADER_W, h: headerH })
   /** Trifft die Strecke p→q das Rechteck? (Liang–Barsky) */
   const segHits = (p: P, q: P, r: Rect): boolean => {
     let t0 = 0, t1 = 1
@@ -539,8 +582,11 @@ export function buildExcalidrawGesamtbild(input: GesamtbildInput, options: Diagr
     } else if (r.bound) { from = frames[r.from!]; to = frames[r.to!] }
     // Gebundene Beschriftung: drei Punkte, sie sitzt auf dem mittleren (Excalidraw 0.18.1).
     const pts = r.bound && r.at ? [r.pts[0], r.at, r.pts[1]] : r.pts
-    // Ein Anhängsel-Pfeil gehört zur Gruppe seines Bereichs? Nein: gebunden genügt, er geht beim Verschieben mit.
-    drawn.push({ r, el: line(pts, r.stroke, r.dashed, from, to) })
+    const el = line(pts, r.stroke, r.dashed, from, to)
+    // Der Pfeil zum Anhängsel gehört in die Gruppe seines Bereichs: Mit Beschriftung hat er drei Punkte,
+    // und Excalidraw 0.18.1 zieht beim Verschieben eines nur gebundenen Pfeils den mittleren nicht mit (agy F22).
+    if (r.att !== undefined) el.groupIds = [...(frames[r.att].groupIds as string[])]
+    drawn.push({ r, el })
   }
   for (const { r, el } of drawn) {
     if (!r.label || !r.at) continue

@@ -177,7 +177,7 @@ Beispiel:
       { "title": "Stellt bereit", "highlight": true } ],
       "attached": { "title": "Katalog", "role": "werkzeug", "arrow": "in",
         "boxes": [ { "title": "Bestand und Leihfristen" } ] } },
-    { "title": "Lehrkraft", "role": "mensch", "boxes": [
+    { "title": "Lehrkraft im Unterricht", "short": "Unterricht", "role": "mensch", "boxes": [
       { "title": "Holt ab" },
       { "title": "Setzt im Unterricht ein" } ] },
     { "title": "Rückgabe", "role": "ergebnis", "boxes": [
@@ -185,8 +185,8 @@ Beispiel:
   ],
   "links": [
     { "from": "Schule", "to": "Medienzentrum", "label": "Anfrage" },
-    { "from": "Medienzentrum", "to": "Lehrkraft", "label": "Leihschein" },
-    { "from": "Lehrkraft", "to": "Rückgabe" },
+    { "from": "Medienzentrum", "to": "Lehrkraft im Unterricht", "label": "Leihschein" },
+    { "from": "Lehrkraft im Unterricht", "to": "Rückgabe" },
     { "from": "Rückgabe", "to": "Medienzentrum", "label": "wieder verfügbar" }
   ],
   "closing": { "title": "Worauf es ankommt", "boxes": [
