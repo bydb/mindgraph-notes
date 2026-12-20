@@ -1,9 +1,11 @@
 import { dialog, ipcMain, type BrowserWindow } from 'electron'
 import { constants as fsConstants } from 'fs'
 import fs from 'fs/promises'
+import { moveWithoutReplace } from './move'
 import path from 'path'
 
 interface Dependencies {
+  trashFromVault: (p: string) => Promise<unknown>
   assertSafePath: (p: string, op: string) => Promise<string>
   getWindow: () => BrowserWindow | null
   t: (key: string, params?: Record<string, string | number>) => string
@@ -15,7 +17,6 @@ interface Dependencies {
 export function registerFileOpsIpc(deps: Dependencies): void {
   const { assertSafePath, getWindow, t, noteMovedForDayLog, noteWriteForDayLog, withNoteWriteLock } = deps
 
-  // Datei-Statistiken abrufen
   ipcMain.handle('get-file-stats', async (_event, filePath: string) => {
     try {
       const safe = await assertSafePath(filePath, 'get-file-stats')
@@ -30,84 +31,42 @@ export function registerFileOpsIpc(deps: Dependencies): void {
     }
   })
 
-  // Datei/Ordner umbenennen
-  ipcMain.handle('rename-file', async (_event, oldPath: string, newPath: string) => {
+  async function move(source: string, target: string, rename: boolean) {
     try {
-      const safeOld = await assertSafePath(oldPath, 'rename-file (source)')
-      const safeNew = await assertSafePath(newPath, 'rename-file (target)')
-
-      // Prüfen ob Ziel bereits existiert
-      try {
-        await fs.access(safeNew)
-        // Datei existiert bereits
-        const mainWindow = getWindow()
-        if (!mainWindow) return { success: false, error: 'exists' }
-
-        const { response } = await dialog.showMessageBox(mainWindow, {
-          type: 'warning',
-          title: t('dialog.fileExists.title'),
-          message: t('dialog.fileExists.messageRename', { name: path.basename(safeNew) }),
-          detail: t('dialog.fileExists.detail'),
-          buttons: [t('btn.cancel'), t('btn.overwrite')],
-          defaultId: 0,
-          cancelId: 0
-        })
-
-        if (response === 0) return { success: false, error: 'cancelled' }
-      } catch {
-        // Datei existiert nicht - gut
-      }
-
-      await fs.rename(safeOld, safeNew)
-      const renamedDir = await fs.stat(safeNew).then(st => st.isDirectory()).catch(() => false)
-      noteMovedForDayLog(safeOld, safeNew, renamedDir)
-      return { success: true, newPath: safeNew }
+      const op = rename ? 'rename-file' : 'move-file'
+      const src = await assertSafePath(source, op + ' (source)')
+      const dir = await assertSafePath(rename ? path.dirname(path.resolve(target)) : target, op + ' (target dir)')
+      // realpath kann bei reiner Änderung der Schreibweise den alten Namen liefern.
+      const dst = path.join(dir, path.basename(rename ? path.resolve(target) : src))
+      await assertSafePath(dst, op + ' (target)')
+      const mainWindow = getWindow()
+      const result = await moveWithoutReplace(src, dst, mainWindow ? {
+        trash: deps.trashFromVault,
+        confirm: async () => {
+          const { response } = await dialog.showMessageBox(mainWindow, {
+            type: 'warning',
+            title: t('dialog.fileExists.title'),
+            message: t(rename ? 'dialog.fileExists.messageRename' : 'dialog.fileExists.messageMove', { name: path.basename(dst) }),
+            detail: t('dialog.fileExists.detail'),
+            buttons: [t('btn.cancel'), t('btn.overwrite')],
+            defaultId: 0,
+            cancelId: 0
+          })
+          return response === 1
+        }
+      } : undefined)
+      if (!result.success) return result
+      noteMovedForDayLog(src, dst, result.isDir)
+      return { success: true, newPath: dst }
     } catch (error) {
-      console.error('Fehler beim Umbenennen:', error)
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') return { success: false, error: 'exists' }
+      console.error('Fehler beim Verschieben oder Umbenennen:', error)
       return { success: false, error: 'failed' }
     }
-  })
+  }
 
-  // Datei/Ordner verschieben
-  ipcMain.handle('move-file', async (_event, sourcePath: string, targetDir: string) => {
-    try {
-      const safeSource = await assertSafePath(sourcePath, 'move-file (source)')
-      const safeTargetDir = await assertSafePath(targetDir, 'move-file (target dir)')
-      const fileName = path.basename(safeSource)
-      const targetPath = path.join(safeTargetDir, fileName)
-      // Auch der Ziel-Pfad inkl. Dateiname muss in einem erlaubten Vault liegen
-      await assertSafePath(targetPath, 'move-file (target)')
-
-      // Prüfen ob Ziel bereits existiert
-      try {
-        await fs.access(targetPath)
-        const mainWindow = getWindow()
-        if (!mainWindow) return { success: false, error: 'exists' }
-
-        const { response } = await dialog.showMessageBox(mainWindow, {
-          type: 'warning',
-          title: t('dialog.fileExists.title'),
-          message: t('dialog.fileExists.messageMove', { name: fileName }),
-          detail: t('dialog.fileExists.detail'),
-          buttons: [t('btn.cancel'), t('btn.overwrite')],
-          defaultId: 0,
-          cancelId: 0
-        })
-
-        if (response === 0) return { success: false, error: 'cancelled' }
-      } catch {
-        // Datei existiert nicht - gut
-      }
-
-      await fs.rename(safeSource, targetPath)
-      const movedDir = await fs.stat(targetPath).then(st => st.isDirectory()).catch(() => false)
-      noteMovedForDayLog(safeSource, targetPath, movedDir)
-      return { success: true, newPath: targetPath }
-    } catch (error) {
-      console.error('Fehler beim Verschieben:', error)
-      return { success: false, error: 'failed' }
-    }
-  })
+  ipcMain.handle('rename-file', (_, source: string, target: string) => move(source, target, true))
+  ipcMain.handle('move-file', (_, source: string, dir: string) => move(source, dir, false))
 
   // Datei duplizieren
   ipcMain.handle('duplicate-file', async (_event, filePath: string) => {

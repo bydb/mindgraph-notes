@@ -2915,7 +2915,7 @@ ipcMain.handle('delete-files', async (_event, filePaths: string[]) => {
 })
 
 registerFileOpsIpc({
-  assertSafePath, getWindow: () => mainWindow, t, noteMovedForDayLog, noteWriteForDayLog, withNoteWriteLock
+  trashFromVault, assertSafePath, getWindow: () => mainWindow, t, noteMovedForDayLog, noteWriteForDayLog, withNoteWriteLock
 })
 
 // Im Finder/Explorer zeigen

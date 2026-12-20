@@ -822,8 +822,8 @@ export interface ElectronAPI {
   deleteFile: (filePath: string) => Promise<boolean>;
   deleteFiles: (filePaths: string[]) => Promise<{ deleted: number; total: number }>;
   deleteDirectory: (dirPath: string) => Promise<boolean>;
-  renameFile: (oldPath: string, newPath: string) => Promise<{ success: boolean; newPath?: string; error?: string }>;
-  moveFile: (sourcePath: string, targetDir: string) => Promise<{ success: boolean; newPath?: string; error?: string }>;
+  renameFile: (oldPath: string, newPath: string) => Promise<{ success: boolean; newPath?: string; error?: string; targetTrashed?: boolean }>;
+  moveFile: (sourcePath: string, targetDir: string) => Promise<{ success: boolean; newPath?: string; error?: string; targetTrashed?: boolean }>;
   duplicateFile: (filePath: string) => Promise<{ success: boolean; newPath?: string; error?: string }>;
   showInFolder: (filePath: string) => Promise<boolean>;
   promptNewNote: () => Promise<string | null>;
