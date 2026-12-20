@@ -7455,7 +7455,7 @@ ipcMain.on('watch-directory', async (_event, dirPath: string) => {
     // nachladen), entscheidet der Renderer anhand der Endung.
     mainWindow?.webContents.send('file-changed', eventName, filePath)
 
-    // Notify sync engine of file changes (debounced in pushFile)
+    // Die Engine bündelt add/change im Zeitfenster. Löschungen prüft nur der Voll-Sync.
     if (syncEngine && syncEngine.isInitialized()) {
       const relativePath = path.relative(dirPath, filePath).replace(/\\/g, '/')
       if (
