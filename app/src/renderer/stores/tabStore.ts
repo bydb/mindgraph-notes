@@ -468,7 +468,7 @@ export const useTabStore = create<TabState>()((set, get) => ({
         return { ...tab, title: newTitle }
       }
       if (tab.type === 'canvas' && tab.noteId === noteId) {
-        return { ...tab, title: `Canvas: ${newTitle}` }
+        return { ...tab, title: `MindGraph: ${newTitle}` }
       }
       return tab
     })

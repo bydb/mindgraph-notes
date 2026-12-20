@@ -1118,13 +1118,7 @@ const DraftsCleanupModal: React.FC<DraftsCleanupModalProps> = ({ vaultPath, proj
         const abs = `${vaultPath}/${rel}`
         try {
           const stat = await window.electronAPI.getFileStats(abs)
-          // electronAPI.getFileStats Rückgabe: { size, mtime, ... } — Form je nach Impl.
-          // Wir greifen defensiv auf mtime in mehreren Varianten zu.
-          const anyStat = stat as unknown as Record<string, unknown>
-          const mtime = (anyStat.mtimeMs ?? anyStat.mtime ?? null) as number | string | null
-          const mtimeMs = typeof mtime === 'number'
-            ? mtime
-            : (typeof mtime === 'string' ? new Date(mtime).getTime() : null)
+          const mtimeMs = stat.exists ? stat.modifiedAt.getTime() : null
           result.push({ rel, basename: rel.split('/').pop() || rel, mtimeMs })
         } catch {
           result.push({ rel, basename: rel.split('/').pop() || rel, mtimeMs: null })

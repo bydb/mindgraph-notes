@@ -56,3 +56,22 @@ it('unterscheidet Kollision, Abbruch und Fehler', async () => {
   safe.mockRejectedValueOnce(new Error('gesperrt'))
   expect(await call('move-file', src, folder)).toEqual({ success: false, error: 'failed' })
 })
+
+it('liefert Zeitstempel und meldet ENOENT als reguläres IPC-Ergebnis', async () => {
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+  const stats = await fs.stat(src)
+  await expect(call('get-file-stats', src)).resolves.toEqual({
+    exists: true, createdAt: stats.birthtime, modifiedAt: stats.mtime
+  })
+  await fs.unlink(src)
+  await expect(call('get-file-stats', src)).resolves.toEqual({ exists: false })
+  expect(safe).toHaveBeenCalledWith(src, 'get-file-stats')
+  expect(log).not.toHaveBeenCalled()
+})
+
+it('behandelt Pfadsperren und Lesefehler nicht als fehlende Datei', async () => {
+  safe.mockRejectedValueOnce(new Error('gesperrt'))
+  await expect(call('get-file-stats', src)).rejects.toThrow('gesperrt')
+  vi.spyOn(fs, 'stat').mockRejectedValueOnce({ code: 'EACCES' })
+  await expect(call('get-file-stats', src)).rejects.toMatchObject({ code: 'EACCES' })
+})

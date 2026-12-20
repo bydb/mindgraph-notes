@@ -1,3 +1,4 @@
+import { inlineEditHandlers } from '../../utils/inlineEdit'
 import React, { memo, useState, useRef, useEffect } from 'react'
 import { type NodeProps, NodeResizer } from 'reactflow'
 
@@ -57,16 +58,9 @@ export const LabelNode: React.FC<NodeProps<LabelNodeData>> = memo(({ id, data, s
     }
   }
 
-  const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Enter') {
-      e.preventDefault()
-      handleSave()
-    } else if (e.key === 'Escape') {
-      setEditValue(text)
-      if (onEditingDone) {
-        onEditingDone(id)
-      }
-    }
+  const cancelEditing = () => {
+    setEditValue(text)
+    onEditingDone?.(id)
   }
 
   // Farb-Styling bestimmen
@@ -109,8 +103,7 @@ export const LabelNode: React.FC<NodeProps<LabelNodeData>> = memo(({ id, data, s
             className="label-node-input"
             value={editValue}
             onChange={(e) => setEditValue(e.target.value)}
-            onBlur={handleSave}
-            onKeyDown={handleKeyDown}
+            {...inlineEditHandlers(handleSave, cancelEditing)}
             onClick={(e) => e.stopPropagation()}
             style={{ fontSize: fontSizes[fontSize] }}
           />

@@ -1,3 +1,4 @@
+import type { FileStatsResult } from '../../shared/types'
 import { dialog, ipcMain, type BrowserWindow } from 'electron'
 import { constants as fsConstants } from 'fs'
 import fs from 'fs/promises'
@@ -17,16 +18,14 @@ interface Dependencies {
 export function registerFileOpsIpc(deps: Dependencies): void {
   const { assertSafePath, getWindow, t, noteMovedForDayLog, noteWriteForDayLog, withNoteWriteLock } = deps
 
-  ipcMain.handle('get-file-stats', async (_event, filePath: string) => {
+  ipcMain.handle('get-file-stats', async (_event, filePath: string): Promise<FileStatsResult> => {
+    const safe = await assertSafePath(filePath, 'get-file-stats')
     try {
-      const safe = await assertSafePath(filePath, 'get-file-stats')
       const stats = await fs.stat(safe)
-      return {
-        createdAt: stats.birthtime,
-        modifiedAt: stats.mtime
-      }
+      return { exists: true, createdAt: stats.birthtime, modifiedAt: stats.mtime }
     } catch (error) {
-      console.error('Fehler beim Abrufen der Datei-Statistiken:', error)
+      // Nach unlink ist das ein normales Ergebnis. Electron protokolliert jeden IPC-Fehler.
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { exists: false }
       throw error
     }
   })

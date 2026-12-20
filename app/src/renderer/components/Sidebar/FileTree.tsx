@@ -1,3 +1,7 @@
+import { finishOnce, inlineEditHandlers } from '../../utils/inlineEdit'
+import { renameFileTreeEntry } from './renameFileTreeEntry'
+import { reportMoveException, withMoveFeedback } from '../../utils/moveFeedback'
+import type { VaultMove } from '../../utils/vaultMoves'
 import React, { useState, useCallback, useRef, useEffect, useLayoutEffect, useMemo } from 'react'
 import { createPortal } from 'react-dom'
 import type { FileEntry } from '../../../shared/types'
@@ -393,7 +397,7 @@ const FileItem: React.FC<FileItemProps> = ({
     setMenuReady(true)
   }, [contextMenu])
 
-  const { selectedNoteId, secondarySelectedNoteId, selectedPdfPath, selectedImagePath, selectedOfficePath, selectNote, selectSecondaryNote, selectPdf, selectImage, selectOffice, removeNote, setFileTree, vaultPath, notes, addNote, updateNotePath, fileTree, selectedPaths, togglePathSelection, clearSelection } = useNotesStore()
+  const { selectedNoteId, secondarySelectedNoteId, selectedPdfPath, selectedImagePath, selectedOfficePath, selectNote, selectSecondaryNote, selectPdf, selectImage, selectOffice, removeNote, setFileTree, vaultPath, notes, addNote, applyVaultMoves, fileTree, selectedPaths, togglePathSelection, clearSelection } = useNotesStore()
   const { iconSet, setTextSplitEnabled, flashcardsEnabled, viewMode, setViewMode, setCanvasFilterPath, taskExcludedFolders, taskIncludedFolders, toggleTaskExcludedFolder, brain } = useUIStore()
   const updateNote = useNotesStore(state => state.updateNote)
   const { fileCustomizations, setFileCustomization, removeFileCustomization, toggleFolderHidden, toggleFolderPinned, showHiddenFolders } = useGraphStore()
@@ -558,44 +562,14 @@ const FileItem: React.FC<FileItemProps> = ({
     setEditName('')
   }
 
-  const handleRename = useCallback(async () => {
-    if (!vaultPath || !editName.trim()) {
-      cancelEditing()
-      return
-    }
-
-    const newName = entry.isDirectory ? editName.trim() : `${editName.trim()}${fileExtension}`
-    if (newName === entry.name) {
-      cancelEditing()
-      return
-    }
-
-    const oldPath = `${vaultPath}/${entry.path}`
-    const parentPath = entry.path.includes('/')
-      ? entry.path.substring(0, entry.path.lastIndexOf('/'))
-      : ''
-    const newRelativePath = parentPath ? `${parentPath}/${newName}` : newName
-    const newFullPath = `${vaultPath}/${newRelativePath}`
-
-    try {
-      const result = await window.electronAPI.renameFile(oldPath, newFullPath)
-      if (result.success) {
-        // Update note path in store if it's a file
-        if (!entry.isDirectory) {
-          const oldNoteId = generateNoteId(entry.path)
-          const newNoteId = generateNoteId(newRelativePath)
-          updateNotePath(oldNoteId, newRelativePath, newNoteId)
-        }
-
-        const tree = await window.electronAPI.readDirectory(vaultPath)
-        setFileTree(tree)
-      }
-    } catch (error) {
-      console.error('Fehler beim Umbenennen:', error)
-    }
-
+  const handleRename = () => {
     cancelEditing()
-  }, [vaultPath, editName, entry, setFileTree, updateNotePath])
+    if (!vaultPath || !editName.trim()) return
+    const newName = entry.isDirectory ? editName.trim() : `${editName.trim()}${fileExtension}`
+    if (newName === entry.name) return
+    const newPath = entry.path.slice(0, entry.path.lastIndexOf('/') + 1) + newName
+    void renameFileTreeEntry(vaultPath, { oldPath: entry.path, newPath, isDir: entry.isDirectory }, t)
+  }
 
   const handleContextMenu = (e: React.MouseEvent) => {
     e.preventDefault()
@@ -906,15 +880,12 @@ const FileItem: React.FC<FileItemProps> = ({
   const handleClearNoteKind = useCallback(async () => {
     if (!contextMenu || contextMenu.entry.isDirectory || !vaultPath) return
 
+    if (!finishOnce(contextMenu)) return
+    setContextMenu(null)
     const targetNoteId = generateNoteId(contextMenu.entry.path)
-    const existingNote = notes.find(n => n.id === targetNoteId)
     const fullPath = `${vaultPath}/${contextMenu.entry.path}`
 
     try {
-      const content = existingNote?.content || await window.electronAPI.readFile(fullPath)
-      const nextContent = clearNoteKindInContent(content)
-      let nextRelativePath = contextMenu.entry.path
-
       const parentPath = contextMenu.entry.path.includes('/')
         ? contextMenu.entry.path.substring(0, contextMenu.entry.path.lastIndexOf('/'))
         : ''
@@ -927,32 +898,37 @@ const FileItem: React.FC<FileItemProps> = ({
         ? `${cleanedBaseName}${extension}`
         : contextMenu.entry.name
 
-      await window.electronAPI.writeFile(fullPath, nextContent)
-
-      if (nextName !== contextMenu.entry.name) {
-        nextRelativePath = parentPath ? `${parentPath}/${nextName}` : nextName
-        const result = await window.electronAPI.renameFile(fullPath, `${vaultPath}/${nextRelativePath}`)
-        if (result.success) {
-          updateNotePath(targetNoteId, nextRelativePath, generateNoteId(nextRelativePath))
-        } else {
-          nextRelativePath = contextMenu.entry.path
+      const oldPath = contextMenu.entry.path
+      const newPath = parentPath ? `${parentPath}/${nextName}` : nextName
+      const move = { oldPath, newPath, isDir: false }
+      await withMoveFeedback([move], t, async record => {
+        if (useNotesStore.getState().vaultPath !== vaultPath) return
+        const existing = useNotesStore.getState().getNoteById(targetNoteId)
+        const content = existing?.content ?? await window.electronAPI.readFile(fullPath)
+        const nextContent = clearNoteKindInContent(content)
+        await window.electronAPI.writeFile(fullPath, nextContent)
+        if (useNotesStore.getState().vaultPath !== vaultPath) return
+        updateNote(targetNoteId, {
+          content: nextContent,
+          title: stripNoteKindMarker(existing?.title || contextMenu.entry.name.replace(/\.md$/, '')),
+          modifiedAt: new Date()
+        })
+        if (newPath !== oldPath) {
+          const result = await window.electronAPI.renameFile(fullPath, `${vaultPath}/${newPath}`)
+          if (useNotesStore.getState().vaultPath !== vaultPath) return
+          record(result, newPath)
+          if (result.success) applyVaultMoves([move])
         }
-      }
-
-      updateNote(generateNoteId(nextRelativePath), {
-        content: nextContent,
-        title: stripNoteKindMarker(existingNote?.title || contextMenu.entry.name.replace(/\.md$/, '')),
-        modifiedAt: new Date()
       })
 
       const tree = await window.electronAPI.readDirectory(vaultPath)
+      if (useNotesStore.getState().vaultPath !== vaultPath) return
       setFileTree(tree)
     } catch (error) {
+      reportMoveException(error, contextMenu.entry.path, t)
       console.error('Fehler beim Entfernen der Notizfarbe:', error)
     }
-
-    setContextMenu(null)
-  }, [contextMenu, vaultPath, notes, updateNote, updateNotePath, setFileTree, fileExtension])
+  }, [contextMenu, vaultPath, updateNote, applyVaultMoves, setFileTree, fileExtension, t])
 
   // Folder Customization Handlers
   const handleSetFolderColor = useCallback((colorId: string, path: string) => {
@@ -1109,14 +1085,7 @@ const FileItem: React.FC<FileItemProps> = ({
     if (!contextMenu) return
     // Multi-Select: Mehrere Dateien verschieben
     if (selectedPaths.size > 1 && selectedPaths.has(contextMenu.entry.path)) {
-      const allEntries: FileEntry[] = []
-      const collectEntries = (entries: FileEntry[]) => {
-        for (const e of entries) {
-          if (selectedPaths.has(e.path)) allEntries.push(e)
-          if (e.children) collectEntries(e.children)
-        }
-      }
-      if (fileTree) collectEntries(fileTree)
+      const allEntries = selectedEntries(fileTree, selectedPaths)
       setMoveDialog({ entry: contextMenu.entry, entries: allEntries, selectedTargetPath: null })
     } else {
       setMoveDialog({ entry: contextMenu.entry, selectedTargetPath: null })
@@ -1135,46 +1104,21 @@ const FileItem: React.FC<FileItemProps> = ({
   const handleExecuteMove = useCallback(async (targetPathOverride?: string) => {
     if (!moveDialog || !vaultPath) return
     const targetFolderPath = targetPathOverride ?? moveDialog.selectedTargetPath
-    if (targetFolderPath === null) return
+    if (targetFolderPath === null || !finishOnce(moveDialog)) return
+    setMoveDialog(null)
 
-    const targetDir = targetFolderPath === '' ? vaultPath : `${vaultPath}/${targetFolderPath}`
     const entriesToMove = moveDialog.entries || [moveDialog.entry]
-
     try {
-      for (const entry of entriesToMove) {
-        const sourceFullPath = `${vaultPath}/${entry.path}`
-
-        // Don't move to same location
-        const currentDir = entry.path.includes('/')
-          ? entry.path.substring(0, entry.path.lastIndexOf('/'))
-          : ''
-        if (currentDir === targetFolderPath) continue
-
-        // Prevent moving folder into itself or its children
-        if (entry.isDirectory && targetFolderPath.startsWith(entry.path + '/')) continue
-
-        const result = await window.electronAPI.moveFile(sourceFullPath, targetDir)
-        if (result.success) {
-          const fileName = entry.name
-          const newPath = targetFolderPath === '' ? fileName : `${targetFolderPath}/${fileName}`
-
-          if (!entry.isDirectory && entry.path.endsWith('.md')) {
-            const oldNoteId = generateNoteId(entry.path)
-            const newNoteId = generateNoteId(newPath)
-            updateNotePath(oldNoteId, newPath, newNoteId)
-          }
-        }
-      }
-
+      await moveEntries(vaultPath, entriesToMove, targetFolderPath, applyVaultMoves, t)
       const tree = await window.electronAPI.readDirectory(vaultPath)
+      if (useNotesStore.getState().vaultPath !== vaultPath) return
       setFileTree(tree)
       clearSelection()
     } catch (error) {
+      reportMoveException(error, targetFolderPath, t)
       console.error('Fehler beim Verschieben:', error)
     }
-
-    setMoveDialog(null)
-  }, [moveDialog, vaultPath, setFileTree, updateNotePath, clearSelection])
+  }, [moveDialog, vaultPath, setFileTree, applyVaultMoves, clearSelection, t])
 
   // --- Move-Dialog: Ordner-Suche ---
 
@@ -1257,6 +1201,7 @@ const FileItem: React.FC<FileItemProps> = ({
     }
     if (e.key === 'Enter') {
       e.preventDefault()
+      if (e.repeat || e.nativeEvent.isComposing) return
       const option = moveOptions[moveHighlight]
       if (!option) return
       // Erstes Enter wählt aus, zweites Enter auf derselben Auswahl verschiebt
@@ -1288,7 +1233,7 @@ const FileItem: React.FC<FileItemProps> = ({
 
   // Drag & Drop handlers
   const handleDragStart = (e: React.DragEvent) => {
-    // text/plain bleibt GENAU der gezogene Pfad: darüber verschiebt der Ordner-Drop (unverändert).
+    // text/plain bezeichnet den gezogenen Eintrag. Die Auswahl stammt aus dem Dateibaum.
     e.dataTransfer.setData('text/plain', entry.path)
     if (!entry.isDirectory) {
       // Für den Editor: Link/Einbettung. Ist die gezogene Datei Teil einer Mehrfachauswahl,
@@ -1341,6 +1286,7 @@ const FileItem: React.FC<FileItemProps> = ({
       }
       if (copied > 0) {
         const tree = await window.electronAPI.readDirectory(vaultPath)
+        if (useNotesStore.getState().vaultPath !== vaultPath) return
         setFileTree(tree)
         setIsOpen(true)
       }
@@ -1354,32 +1300,27 @@ const FileItem: React.FC<FileItemProps> = ({
     // Prevent dropping parent into child
     if (entry.path.startsWith(sourcePath + '/')) return
 
-    const sourceFullPath = `${vaultPath}/${sourcePath}`
-    const targetDir = `${vaultPath}/${entry.path}`
-
+    const source = findEntryByPath(fileTree, sourcePath)
+    if (!source) return
+    const sources = selectedPaths.size > 1 && selectedPaths.has(sourcePath)
+      ? selectedEntries(fileTree, selectedPaths)
+      : [source]
+    if (sources.some(item => item.isDirectory &&
+      (entry.path === item.path || entry.path.startsWith(item.path + '/')))) return
     try {
-      const result = await window.electronAPI.moveFile(sourceFullPath, targetDir)
-      if (result.success) {
-        // Update note paths if needed
-        const sourceIsFile = sourcePath.endsWith('.md')
-        if (sourceIsFile) {
-          const fileName = sourcePath.split('/').pop() || ''
-          const newPath = `${entry.path}/${fileName}`
-          const oldNoteId = generateNoteId(sourcePath)
-          const newNoteId = generateNoteId(newPath)
-          updateNotePath(oldNoteId, newPath, newNoteId)
-        }
-
+      if (await moveEntries(vaultPath, sources, entry.path, applyVaultMoves, t)) {
         const tree = await window.electronAPI.readDirectory(vaultPath)
+        if (useNotesStore.getState().vaultPath !== vaultPath) return
         setFileTree(tree)
 
         // Expand folder after drop
         setIsOpen(true)
       }
     } catch (error) {
+      reportMoveException(error, sourcePath, t)
       console.error('Fehler beim Verschieben:', error)
     }
-  }, [entry, vaultPath, setFileTree, updateNotePath])
+  }, [entry, fileTree, selectedPaths, vaultPath, setFileTree, applyVaultMoves, t])
 
   const paddingLeft = level * 12 + 8
 
@@ -1417,17 +1358,7 @@ const FileItem: React.FC<FileItemProps> = ({
                 className="file-name-input"
                 value={editName}
                 onChange={(e) => setEditName(e.target.value)}
-                onBlur={handleRename}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault()
-                    handleRename()
-                  }
-                  if (e.key === 'Escape') {
-                    e.preventDefault()
-                    cancelEditing()
-                  }
-                }}
+                {...inlineEditHandlers(handleRename, cancelEditing)}
                 onClick={(e) => e.stopPropagation()}
               />
             ) : (
@@ -1451,17 +1382,7 @@ const FileItem: React.FC<FileItemProps> = ({
                 className="file-name-input"
                 value={editName}
                 onChange={(e) => setEditName(e.target.value)}
-                onBlur={handleRename}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault()
-                    handleRename()
-                  }
-                  if (e.key === 'Escape') {
-                    e.preventDefault()
-                    cancelEditing()
-                  }
-                }}
+                {...inlineEditHandlers(handleRename, cancelEditing)}
                 onClick={(e) => e.stopPropagation()}
               />
             ) : (
@@ -1917,7 +1838,48 @@ const FileItem: React.FC<FileItemProps> = ({
   )
 }
 
-// Helper: find a FileEntry by path in the tree (recursive)
+function selectedEntries(tree: FileEntry[], paths: Set<string>): FileEntry[] {
+  const result: FileEntry[] = []
+  for (const item of tree) {
+    if (paths.has(item.path)) result.push(item)
+    else if (item.children) result.push(...selectedEntries(item.children, paths))
+  }
+  return result
+}
+
+async function moveEntries(vault: string, entries: FileEntry[], folder: string, apply: (moves: VaultMove[]) => void, t: ReturnType<typeof useTranslation>['t']) {
+  const target = folder ? `${vault}/${folder}` : vault
+  const moves = entries.map(entry => ({
+    oldPath: entry.path,
+    newPath: folder ? `${folder}/${entry.name}` : entry.name,
+    isDir: entry.isDirectory
+  })).filter(m => m.oldPath !== m.newPath && folder !== m.oldPath && !folder.startsWith(m.oldPath + '/'))
+
+  return withMoveFeedback(moves, t, async record => {
+    const done: VaultMove[] = []
+    let trashed = false
+    try {
+      for (const move of moves) {
+        if (useNotesStore.getState().vaultPath !== vault) break
+        let result
+        try {
+          result = await window.electronAPI.moveFile(`${vault}/${move.oldPath}`, target)
+        } catch (error) {
+          console.error('Fehler beim Verschieben:', error)
+          record({ success: false }, move.newPath)
+          break
+        }
+        record(result, move.newPath)
+        if (result.targetTrashed) trashed = true
+        if (result.success) done.push(move)
+      }
+    } finally {
+      if (useNotesStore.getState().vaultPath === vault) apply(done)
+    }
+    return trashed || done.length > 0
+  })
+}
+
 function findEntryByPath(entries: FileEntry[], targetPath: string): FileEntry | null {
   for (const entry of entries) {
     if (entry.path === targetPath) return entry

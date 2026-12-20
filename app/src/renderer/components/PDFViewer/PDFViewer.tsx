@@ -1,3 +1,4 @@
+import { requireFileStats } from '../../utils/fileStats'
 import React, { useState, useCallback, useEffect } from 'react'
 import { Document, Page, pdfjs } from 'react-pdf'
 import 'react-pdf/dist/Page/AnnotationLayer.css'
@@ -107,7 +108,7 @@ export const PDFViewer: React.FC<PDFViewerProps> = ({ filePath, fileName, relati
 
       // Notiz in den Store bringen (addNote upsertet) — bei frischer Companion nötig,
       // damit selectNote sofort etwas zum Anzeigen hat.
-      const stats = await window.electronAPI.getFileStats(`${vaultPath}/${companion.path}`)
+      const stats = await requireFileStats(`${vaultPath}/${companion.path}`)
       const { extractLinks, extractTags, extractTitle, extractHeadings, extractBlocks } = await import('../../utils/linkExtractor')
       addNote({
         id: noteId,
@@ -196,7 +197,7 @@ export const PDFViewer: React.FC<PDFViewerProps> = ({ filePath, fileName, relati
 
       // Reload the file to update the note store
       const updatedContent = await window.electronAPI.readFile(companionFullPath)
-      const stats = await window.electronAPI.getFileStats(companionFullPath)
+      const stats = await requireFileStats(companionFullPath)
 
       // Import link extractor functions
       const { extractLinks, extractTags, extractTitle, extractHeadings, extractBlocks } = await import('../../utils/linkExtractor')
@@ -327,7 +328,7 @@ export const PDFViewer: React.FC<PDFViewerProps> = ({ filePath, fileName, relati
       // 4. Update note store
       const noteId = generateNoteId(companionResult.path)
       const updatedContent = await window.electronAPI.readFile(companionFullPath)
-      const stats = await window.electronAPI.getFileStats(companionFullPath)
+      const stats = await requireFileStats(companionFullPath)
       const { extractLinks, extractTags, extractTitle, extractHeadings, extractBlocks } = await import('../../utils/linkExtractor')
 
       addNote({

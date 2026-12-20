@@ -768,6 +768,10 @@ export interface ReMarkableUsbDebugInfoResult {
   error?: string;
 }
 
+export type FileStatsResult =
+  | { exists: true; createdAt: Date; modifiedAt: Date }
+  | { exists: false }
+
 // API Typen für IPC
 export interface ElectronAPI {
   // Settings / Vault Persistenz
@@ -832,7 +836,7 @@ export interface ElectronAPI {
   promptNewFolder: (basePath: string) => Promise<string | null>;
   watchDirectory: (dirPath: string, callback: (event: string, filePath: string) => void) => void;
   unwatchDirectory: () => void;
-  getFileStats: (filePath: string) => Promise<{ createdAt: Date; modifiedAt: Date }>;
+  getFileStats: (filePath: string) => Promise<FileStatsResult>;
 
   // Directory operations
   ensureDir: (dirPath: string) => Promise<boolean>;
