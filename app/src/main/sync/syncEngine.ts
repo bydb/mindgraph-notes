@@ -14,7 +14,8 @@ import {
   addConfirmedDeletions,
   type FileManifest
 } from './fileTracker'
-import { moveToSyncTrash } from './trash'
+import { moveToSyncTrash, removeEmptiedFolders } from './trash'
+import { buildGuardMessage, type GuardMessageInput, type SyncLanguage } from './guardMessage'
 import { SyncLogBuffer } from './logBuffer'
 import { socketLooksAlive, transferTimeoutMs, receiveWatchVerdict, TRANSFER_IDLE_TIMEOUT_MS } from './transferTiming'
 import { mergeIncomingEmailStore, EMAIL_STORE_REL_PATH } from '../email/store'
@@ -132,6 +133,8 @@ export class SyncEngine {
   /** Nach einem erfolgreichen Abgleich (Main-seitig, auch Auto-Sync) — der Vault-Index plant
    *  darauf seinen Abgleich (Codex F12). Nur Anlass, keine Daten. */
   onSyncComplete: ((vaultPath: string, downloaded: number) => void) | null = null
+  /** Sprache der Meldungen, die der Nutzer direkt liest (Löschbremse). */
+  getLanguage: () => SyncLanguage = () => 'en'
   private vaultId: string = ''
   private relayUrl: string = ''
   private activationCode: string = ''
@@ -866,26 +869,20 @@ export class SyncEngine {
           total: number
         ): SyncResult => {
           const { unmatched, renames, preserved, intentional, reason } = assessment
-          const share = total > 0 ? Math.round((unmatched.length / total) * 100) : 0
-          const notCounted: string[] = []
-          if (renames.length > 0) notCounted.push(`${renames.length} rename(s)/move(s)`)
-          if (preserved.length > 0) {
-            notCounted.push(`${preserved.length} whose content still exists under another path`)
+          const input: GuardMessageInput = {
+            scope,
+            unmatched,
+            total,
+            reason: reason ?? null,
+            renames: renames.length,
+            preserved: preserved.length,
+            intentional: intentional.length,
+            recordedOnServer: scope === 'local'
+              ? unmatched.filter(p => Object.hasOwn(this.lastServerTombstones, p)).length
+              : 0,
+            alsoRemote: scope === 'local' ? diff.toDeleteRemote.length : 0
           }
-          if (intentional.length > 0) notCounted.push(`${intentional.length} confirmed in-app deletion(s)`)
-          const notCountedNote = notCounted.length > 0 ? ` Not counted: ${notCounted.join(', ')}.` : ''
-          // Die Meldung muss sagen, was zu tun ist. Vorher stand nur da, was sie verweigert —
-          // ein Nutzer stand damit real drei Tage vor einem stehenden Sync, weil der
-          // Erzwingen-Knopf als einziger Ausweg nicht benannt war.
-          const hint = scope === 'local'
-            ? 'Nothing was deleted locally. This usually points to a server or connection problem — ' +
-              'the remote side looked emptier than it is. Check the connection and sync again.'
-            : 'This usually points to a stale local manifest or an incomplete vault copy. ' +
-              'If you deleted these files on purpose, use Force Sync to let the deletion through.'
-          const errorMsg =
-            `SAFETY: Refusing to delete ${unmatched.length}/${total} ${scope} files (${share}%, ` +
-            `triggered by ${reason === 'absolute' ? 'absolute count' : 'share'}).${notCountedNote} ${hint} ` +
-            `First: ${unmatched.slice(0, 3).join(', ')}${unmatched.length > 3 ? ', …' : ''}`
+          const errorMsg = buildGuardMessage(input, this.getLanguage())
           console.error('[SyncEngine]', errorMsg)
           this.sendLog({ type: 'error', message: errorMsg })
           this.status = 'error'
@@ -1209,6 +1206,7 @@ export class SyncEngine {
 
       // Handle remote deletes — move to .sync-trash/ instead of permanent deletion
       const deferredLocalDeletes: string[] = []
+      const trashedPaths: string[] = []
       for (const filePath of diff.toDeleteLocal) {
         if (this.destroyed) break  // SAFETY
         // Ersatz nicht angekommen → Datei bleibt liegen (s. nichtAngekommeneHashes).
@@ -1233,6 +1231,7 @@ export class SyncEngine {
         }
         try {
           await moveToSyncTrash(this.vaultPath, filePath)
+          trashedPaths.push(filePath)
           delete currentManifest.files[filePath]
           // Add tombstone so if another device re-uploads, we know to delete again
           if (!currentManifest.tombstones) currentManifest.tombstones = {}
@@ -1240,6 +1239,14 @@ export class SyncEngine {
           this.sendLog({ type: 'delete', message: `Moved to trash: ${filePath}`, fileName: filePath })
         } catch {
           // File might already be gone
+        }
+      }
+
+      // Der Sync kennt nur Dateien: ohne diesen Schritt bliebe nach einem Umzug auf dem
+      // Gegengerät der leere alte Ordner stehen (Sync-Test 22.12.2026).
+      if (!this.destroyed) {
+        for (const folder of await removeEmptiedFolders(this.vaultPath, trashedPaths)) {
+          this.sendLog({ type: 'delete', message: `Removed empty folder: ${folder}`, fileName: folder })
         }
       }
 

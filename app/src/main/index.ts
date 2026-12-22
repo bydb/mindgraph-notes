@@ -10351,6 +10351,7 @@ async function markDeletionConfirmed(absPaths: string[], kind: 'file' | 'directo
 async function createSyncEngine(): Promise<import('./sync/syncEngine').SyncEngine> {
   const SyncEngineClass = await getSyncEngineClass()
   const engine = new SyncEngineClass()
+  engine.getLanguage = () => currentLanguage
   engine.setBeforeOverwrite(async (absPath, nextContent) => {
     await backupMarkdownBeforeWrite(absPath, nextContent.toString('utf-8'))
   })

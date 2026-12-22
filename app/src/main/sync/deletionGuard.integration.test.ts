@@ -349,6 +349,58 @@ describe('Löschbremse im echten sync()-Ablauf', () => {
     expect(gespeichert!.files[alt]).toBeTruthy()
   })
 
+  // Sync-Test 22.12.2026: Nach dem Umzug eines Ordners blieb auf dem Gegengerät die leere Hülle stehen.
+  it('entfernt den leeren alten Ordner nach einem Umzug vom anderen Gerät', async () => {
+    const inhalt = (i: number): string => `# Notiz ${i}\n\nUnverändert.\n`
+    const nummer = (p: string): number => Number(p.match(/notiz-(\d+)/)![1])
+    const alt = Array.from({ length: 30 }, (_, i) => `Umzug/tief/notiz-${i}.md`)
+    for (let i = 0; i < 30; i++) {
+      await writeNote(alt[i], inhalt(i))
+      relay.seed(`Archiv/Umzug/tief/notiz-${i}.md`, inhalt(i), 2000)
+      relay.tombstones[alt[i]] = { deletedAt: 1 }
+    }
+    // Word-Dateien überträgt der Sync nicht: ihr Ordner muss samt Datei stehen bleiben.
+    await writeNote('Mit Word/notiz-99.md', inhalt(99))
+    await writeNote('Mit Word/Brief.docx', 'nur hier')
+    relay.seed('Archiv/notiz-99.md', inhalt(99), 2000)
+    relay.tombstones['Mit Word/notiz-99.md'] = { deletedAt: 1 }
+    await writeNote('Umzug/.DS_Store', 'x')
+    await fs.mkdir(path.join(vault, 'Selbst angelegt leer'))
+    await seedManifest([...alt, 'Mit Word/notiz-99.md'], p => inhalt(nummer(p)))
+
+    const result = await runSync()
+
+    expect(result.error).toBeUndefined()
+    await expect(fs.access(path.join(vault, 'Umzug'))).rejects.toThrow()
+    expect(await fs.readdir(path.join(vault, 'Archiv/Umzug/tief'))).toHaveLength(30)
+    expect(await fs.readdir(path.join(vault, 'Mit Word'))).toEqual(['Brief.docx'])
+    await expect(fs.access(path.join(vault, 'Selbst angelegt leer'))).resolves.toBeUndefined()
+    expect(await fs.readdir(path.join(vault, '.sync-trash/Umzug/tief'))).toHaveLength(30)
+  })
+
+  // Realer Fall vom 22.12.2026: 81 auf einem anderen Gerät gelöschte Mails.
+  it('hält vermerkte Löschungen weiter an, nennt aber das andere Gerät als Grund', async () => {
+    const weg = Array.from({ length: 30 }, (_, i) => `mails/notiz-${i}.md`)
+    for (const p of weg) {
+      await writeNote(p, body(p))
+      relay.tombstones[p] = { deletedAt: 1 }
+    }
+    await seedManifest(weg, body)
+    engine.getLanguage = () => 'de'
+
+    const result = await runSync()
+
+    expect(result.success).toBe(false)
+    expect(result.error).toMatch(/SAFETY.*auf einem anderen Gerät gelöscht/)
+    expect(await fs.readdir(path.join(vault, 'mails'))).toHaveLength(30)
+
+    // Erzwingen räumt weg, aber mit Rückweg.
+    const erzwungen = await engine.sync(true)
+    expect(erzwungen.success).toBe(true)
+    await expect(fs.access(path.join(vault, 'mails'))).rejects.toThrow()
+    expect(await fs.readdir(path.join(vault, '.sync-trash/mails'))).toHaveLength(30)
+  })
+
   // Review-Runde 2, Codex: confirmedDeletions lebte NUR auf this.manifest. buildManifest
   // kennt es nicht, und currentManifest ersetzt am Ende das ganze Manifest — verbliebene
   // Bestätigungen verschwanden also, nicht nur bei Teilerfolg. Folge: der nächste Lauf

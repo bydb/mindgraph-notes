@@ -34,6 +34,8 @@ export class FakeRelay {
   private wss: WebSocketServer
   files = new Map<string, StoredFile>() // key: hashedPath
   deleted: string[] = []
+  /** Löschvermerke, die der Server im Manifest mitschickt (Klartextpfad). */
+  tombstones: Record<string, { deletedAt: number }> = {}
   /** Pfade (Klartext), deren Löschung der Server ablehnt — steht für Ack-Timeout/Serverfehler. */
   failDeletes = new Set<string>()
   /** Pfade (Klartext), deren Download der Server mit Fehler beantwortet — steht für „Kopie nicht lieferbar". */
@@ -122,12 +124,12 @@ export class FakeRelay {
             files[f.originalPath] = { hash: f.hash, size: f.size, modifiedAt: f.modifiedAt }
           }
           if (this.manifestOhneUnreadable) {
-            send({ type: 'manifest', files, deletedFiles: {} })
+            send({ type: 'manifest', files, deletedFiles: this.tombstones })
             break
           }
           const unreadable: Record<string, { reportedAt: number; attempts: number }> = {}
           for (const pfad of this.unreadable.keys()) unreadable[pfad] = { reportedAt: 1, attempts: 0 }
-          send({ type: 'manifest', files, deletedFiles: {}, unreadable })
+          send({ type: 'manifest', files, deletedFiles: this.tombstones, unreadable })
           break
         }
 

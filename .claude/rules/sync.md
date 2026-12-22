@@ -19,6 +19,8 @@ paths:
 - **Plaintext-Hash-Vergleich vor Conflict-Erzeugung** (v0.6.2): bevor `.sync-conflict-*`-Datei angelegt wird, wird Remote entschlüsselt und mit lokal verglichen — identischer Inhalt → kein Conflict-File, nur Manifest-Update. Verhindert Phantom-Konflikte.
 - Mass-Deletion-Schutz: >10% und >=10 Dateien → SAFETY-Fehler, `sync(force=true)` überspringt Check
 - Force Sync UI: Button in Settings bei SAFETY-Fehlern, ruft `triggerSync(true)` auf
+- **Meldung der Löschbremse** (`sync/guardMessage.ts`, seit 22.12.2026, DE/EN über `engine.getLanguage`): Führt der Server jede unerklärte lokale Löschung einzeln als gelöscht, nennt sie „auf einem anderen Gerät gelöscht“ statt „Serverproblem“; fehlt auch nur ein Vermerk, bleibt der Verdacht. Angehalten wird in beiden Fällen. `SAFETY` muss im Text bleiben, daran hängt der Erzwingen-Knopf.
+- **Leere Ordner** (`removeEmptiedFolders`, `sync/trash.ts`): Der Sync überträgt nur Dateien. Nach lokalen Löschungen räumt der Empfänger Ordner weg, die dadurch leer wurden — auch, wenn der Ordner auf dem Absender leer stehen blieb. Nur per `rmdir`, nie rekursiv: nicht übertragene Dateien (Office, HTML) halten den Ordner.
 - **Tombstones**: Server speichert Löschungen (`deleted_at`), Client prüft bei `diffManifests()` ob Datei auf Server gelöscht wurde → verhindert Re-Upload gelöschter Dateien
 - **`getDeletedManifest()`** in `mindgraph-sync-server/src/storage.ts` liefert gelöschte Dateien
 - **`lastServerTombstones`** in `syncEngine.ts` wird an `diffManifests()` übergeben
