@@ -774,8 +774,9 @@ function nextToolCallId(): string {
 
 export function ollamaMessageToWire(m: ChatMessage): Record<string, unknown> {
   if (m.role === 'tool') {
-    // Ollama erwartet tool-Antworten als {role: 'tool', content: '...'}
-    return { role: 'tool', content: m.content }
+    // `tool_name` sagt, zu welchem Werkzeug das Ergebnis gehört. Qwen kommt ohne aus, Muse Glimmer
+    // nicht: Ollama brach die zweite Runde mit HTTP 500 ab („tool message has no name or call ID“).
+    return { role: 'tool', content: m.content, ...(m.tool_name ? { tool_name: m.tool_name } : {}) }
   }
   if (m.role === 'assistant' && m.tool_calls && m.tool_calls.length > 0) {
     return {
