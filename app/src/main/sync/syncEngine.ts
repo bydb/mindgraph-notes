@@ -1185,7 +1185,7 @@ export class SyncEngine {
           continue
         }
         remoteDeleted.push(filePath)
-        // Remove from saved manifest and add tombstone so re-uploads get deleted again
+        // Remove from saved manifest and record when this path was deleted
         if (!this.destroyed && this.manifest) {
           delete this.manifest.files[filePath]
           if (!this.manifest.tombstones) this.manifest.tombstones = {}
@@ -1233,7 +1233,7 @@ export class SyncEngine {
           await moveToSyncTrash(this.vaultPath, filePath)
           trashedPaths.push(filePath)
           delete currentManifest.files[filePath]
-          // Add tombstone so if another device re-uploads, we know to delete again
+          // Record when this path was deleted (no longer used to delete re-uploads)
           if (!currentManifest.tombstones) currentManifest.tombstones = {}
           currentManifest.tombstones[filePath] = Date.now()
           this.sendLog({ type: 'delete', message: `Moved to trash: ${filePath}`, fileName: filePath })

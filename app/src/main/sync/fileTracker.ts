@@ -35,17 +35,6 @@ export interface FileManifest {
   vaultId: string
 }
 
-export function isTombstoned(filePath: string, manifest?: FileManifest): boolean {
-  if (!manifest) return false
-  if (manifest.tombstones?.[filePath]) return true
-  if (manifest.tombstonePrefixes) {
-    for (const prefix of Object.keys(manifest.tombstonePrefixes)) {
-      if (filePath.startsWith(prefix)) return true
-    }
-  }
-  return false
-}
-
 const EXCLUDE_PATTERNS = [
   '.DS_Store',
   'Thumbs.db',
@@ -277,6 +266,10 @@ export function diffManifests(
   const tooLarge = (f: FileInfo | undefined): boolean =>
     maxUploadSize !== undefined && !!f && f.size > maxUploadSize
 
+  // Erst ein abgeschlossener Abgleich setzt lastSyncTime. Bewusst kein Zeitvergleich mit dem
+  // Vermerk: der trägt die Uhr des Servers.
+  const hasSyncedBefore = (previousLocal?.lastSyncTime ?? 0) > 0
+
   const allPaths = new Set([
     ...Object.keys(local.files),
     ...Object.keys(remote.files)
@@ -291,9 +284,13 @@ export function diffManifests(
       if (localFile.syncedAt !== null) {
         // Was previously synced, now deleted remotely
         toDeleteLocal.push(filePath)
-      } else if (serverTombstones?.[filePath]) {
-        // Server has a tombstone for this file — it was deleted by another client.
-        // Even though our manifest is fresh (syncedAt === null), don't re-upload.
+      } else if (serverTombstones?.[filePath] && !hasSyncedBefore) {
+        // Frisch verbundenes Gerät mit alter Vault-Kopie: der Server führt die Datei als
+        // gelöscht, also nicht wiederbeleben. Hat das Gerät dagegen schon abgeglichen und
+        // kennt den Pfad nicht, ist die Datei SEITDEM hier entstanden (zurückverschoben,
+        // wiederhergestellt, neu angelegt). Dann ist der Vermerk älter als sie und der
+        // Upload nimmt ihn zurück. Vorher räumte „Sync erzwingen" beide Orte leer
+        // (60 Notizen im Sync-Test 22.12.2026).
         toDeleteLocal.push(filePath)
       } else if (tooLarge(localFile)) {
         // Zu groß für einen Upload — melden statt in die Queue (s. skippedTooLarge)
@@ -316,10 +313,11 @@ export function diffManifests(
       if (previousFile && previousFile.syncedAt !== null) {
         // File was synced before but deleted locally → delete on server
         toDeleteRemote.push(filePath)
-      } else if (isTombstoned(filePath, previousLocal)) {
-        // File was intentionally deleted before → delete on server
-        toDeleteRemote.push(filePath)
       } else {
+        // Auch wenn hier früher einmal dieselbe Datei gelöscht wurde: eine vom Server NICHT
+        // quittierte Löschung steht noch in previousLocal.files (Zweig oben). Liegt die Datei
+        // trotzdem dort, hat ein anderes Gerät sie danach wieder hochgeladen. Der lokale
+        // Vermerk ließ sie vorher vom Server löschen, unter der Bremsschwelle ohne Meldung.
         // New remote file, download
         toDownload.push(filePath)
       }

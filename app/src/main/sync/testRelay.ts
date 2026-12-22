@@ -36,6 +36,8 @@ export class FakeRelay {
   deleted: string[] = []
   /** Löschvermerke, die der Server im Manifest mitschickt (Klartextpfad). */
   tombstones: Record<string, { deletedAt: number }> = {}
+  /** Wie der echte Server: Löschen setzt den Vermerk, ein neuer Upload nimmt ihn zurück. */
+  recordTombstones = false
   /** Pfade (Klartext), deren Löschung der Server ablehnt — steht für Ack-Timeout/Serverfehler. */
   failDeletes = new Set<string>()
   /** Pfade (Klartext), deren Download der Server mit Fehler beantwortet — steht für „Kopie nicht lieferbar". */
@@ -158,6 +160,7 @@ export class FakeRelay {
             tag: msg.tag,
             data: msg.data
           })
+          if (this.recordTombstones) delete this.tombstones[msg.originalPath]
           send({ type: 'ack', path: msg.path })
           break
         case 'download': {
@@ -175,6 +178,7 @@ export class FakeRelay {
             return send({ type: 'error', message: 'Delete rejected' })
           }
           if (f) this.deleted.push(f.originalPath)
+          if (f && this.recordTombstones) this.tombstones[f.originalPath] = { deletedAt: Math.floor(Date.now() / 1000) }
           this.files.delete(msg.path)
           send({ type: 'ack', path: msg.path })
           break

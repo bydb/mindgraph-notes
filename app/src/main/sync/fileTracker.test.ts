@@ -1,5 +1,5 @@
 // Regressionstests für die reine Sync-Entscheidungslogik (diffManifests,
-// isSyncable, isTombstoned). Kein fs/Netz — die fs-behafteten Funktionen
+// isSyncable). Kein fs/Netz — die fs-behafteten Funktionen
 // (buildManifest, load/saveManifest, walkDirectory) sind hier bewusst ausgespart.
 // diffManifests ist der Kern: seine toDeleteLocal/toDeleteRemote-Arrays füttern
 // den Mass-Deletion-SAFETY-Check im syncEngine. Kippt die Klassifikation still,
@@ -7,7 +7,6 @@
 import { describe, it, expect } from 'vitest'
 import {
   isSyncable,
-  isTombstoned,
   diffManifests,
   assessDeletions,
   isConfirmedDeletion,
@@ -106,24 +105,6 @@ describe('isSyncable', () => {
   })
 })
 
-describe('isTombstoned', () => {
-  it('false ohne Manifest', () => {
-    expect(isTombstoned('a.md', undefined)).toBe(false)
-  })
-
-  it('erkennt exakte Tombstones', () => {
-    const m = manifest({}, { tombstones: { 'geloescht.md': 123 } })
-    expect(isTombstoned('geloescht.md', m)).toBe(true)
-    expect(isTombstoned('andere.md', m)).toBe(false)
-  })
-
-  it('erkennt Prefix-Tombstones (gelöschte Ordner)', () => {
-    const m = manifest({}, { tombstonePrefixes: { 'alterOrdner/': 123 } })
-    expect(isTombstoned('alterOrdner/tief/x.md', m)).toBe(true)
-    expect(isTombstoned('andererOrdner/x.md', m)).toBe(false)
-  })
-})
-
 describe('diffManifests', () => {
   it('neue lokale Datei → Upload', () => {
     const local = manifest({ 'neu.md': file('h1') })
@@ -168,12 +149,22 @@ describe('diffManifests', () => {
     expect(diff.toDownload).toEqual([])
   })
 
-  it('remote vorhanden, im previousLocal als Tombstone markiert → remote löschen', () => {
+  it('remote vorhanden trotz lokalem Löschvermerk → herunterladen, nicht auf dem Server löschen', () => {
+    // Liegt sie dort, hat ein anderes Gerät sie NACH der Löschung wieder hochgeladen.
     const local = manifest({})
     const remote = manifest({ 'ordner/x.md': file('h1') })
-    const previousLocal = manifest({}, { tombstonePrefixes: { 'ordner/': 123 } })
+    const previousLocal = manifest({}, { tombstones: { 'ordner/x.md': 123 }, tombstonePrefixes: { 'ordner/': 123 } })
     const diff = diffManifests(local, remote, previousLocal)
-    expect(diff.toDeleteRemote).toEqual(['ordner/x.md'])
+    expect(diff.toDeleteRemote).toEqual([])
+    expect(diff.toDownload).toEqual(['ordner/x.md'])
+  })
+
+  it('Server-Vermerk, aber hier nach einem Abgleich neu entstanden → hochladen', () => {
+    const local = manifest({ 'zurueck.md': file('h1', { syncedAt: null }) })
+    const previousLocal = manifest({}, { lastSyncTime: 500 })
+    const diff = diffManifests(local, manifest({}), previousLocal, { 'zurueck.md': { deletedAt: 999 } })
+    expect(diff.toUpload).toEqual(['zurueck.md'])
+    expect(diff.toDeleteLocal).toEqual([])
   })
 
   it('identische Hashes → keine Aktion, setzt aber syncedAt für künftige Löscherkennung', () => {
