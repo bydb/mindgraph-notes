@@ -2,6 +2,26 @@
 
 Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert.
 
+## [1.4.44] - 2026-12-23
+
+**Beim Sync gehen keine Notizen mehr verloren, wenn du Ordner verschiebst oder auf zwei Geräten arbeitest: Im Zweifel bleiben beide Fassungen erhalten.** Auch beim Verschieben und Umbenennen ersetzt die App keine vorhandene Datei mehr ohne Rückfrage. Wenn du den Sync nutzt, aktualisiere bitte zuerst alle Geräte und verschiebe oder bearbeite erst danach wieder Notizen.
+
+### Hintergrund
+
+- **Auslöser:** Kam eine Notiz an einen Ort zurück, an dem sie früher schon einmal gelöscht oder von dem sie weggeschoben worden war, hielt der Sync sie für gelöscht. Sie konnte dann auf allen Geräten verschwinden.
+- **Sync:** Neue und zurückgekehrte Notizen landen nicht mehr im Papierkorb. Wurde eine Notiz auf einem Gerät gelöscht und auf dem anderen bearbeitet, bleibt die bearbeitete. Bei einem Konflikt wird die unterlegene Fassung gesichert.
+- **Gelöschte Fassungen:** Der Sync-Server hebt sie 90 Tage auf, auch wenn am selben Ort inzwischen eine neue Notiz liegt. Du findest sie in den Sync-Einstellungen unter „Gelöschte Dateien“.
+- **Löschbremse:** Will ein Abgleich auffällig viele Dateien löschen, hält die App an und zeigt die Liste der betroffenen Dateien. „Sync erzwingen“ gilt nur für diese Liste.
+- **Ordner:** Nach dem Umzug eines Ordners bleibt auf den anderen Geräten keine leere Hülle mehr stehen.
+- **Verschieben und Umbenennen:** Offene Tabs, Lesezeichen und die Graph-Ansicht ziehen mit. Ist der Zielname schon vergeben, fragt die App; eine ersetzte Datei liegt danach im Papierkorb.
+- **Sync einrichten:** Ein Klick neben das Einstellungsfenster verwirft halb ausgefüllte Angaben nicht mehr.
+- **Muse Glimmer:** Das Modell funktioniert jetzt mit Websuche, Agent und Telegram und antwortet in der Websuche deutlich schneller. Muse Glimmer, GLM und Kimi haben eigene Logos.
+- **Neue Skills im Katalog:** Folienentwurf, Jahresbericht-Kennzahlen, Handreichung und Angebotsvergleich.
+- **Sicherheit:** Bekannte Lücken in Bibliotheken zum Lesen von Mails, Webseiten und Word-Dateien sind geschlossen.
+- **Grenzen:** Der Schutz wirkt erst vollständig, wenn alle Geräte aktualisiert sind. Bearbeitest du dieselbe Notiz genau gleichzeitig auf zwei Geräten, wird die unterlegene Fassung gesichert, die App weist aber nicht eigens darauf hin. Word-, Excel- und PowerPoint-Dateien überträgt der Sync nicht.
+
+Sicherheitsupdate: ja
+
 ## [1.4.43] - 2026-12-19
 
 **Updates kommen jetzt auf deinen Befehl: „Nach Updates suchen …“ steht im Menü, und geladen wird erst nach deinem Klick.** Ein eigenes Fenster zeigt, was neu ist, lädt mit Fortschrittsanzeige und startet die App auf Wunsch neu. Beim Start prüft die App weiterhin, sagt aber nur Bescheid.
