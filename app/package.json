@@ -217,6 +217,9 @@
     },
     "brace-expansion": "^5.0.8",
     "adm-zip": "^0.6.1",
-    "sharp": "^0.35.3"
+    "sharp": "^0.35.3",
+    "htmlparser2": {
+      "domutils": "^4.1.2"
+    }
   }
 }
