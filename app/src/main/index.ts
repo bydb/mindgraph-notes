@@ -149,6 +149,7 @@ import { DEEP_LIMITS, checkQuestionTerms, maxPagesForPlace } from '../shared/web
 import { isEmailDraftCloudAllowed, isPetrolVaultCloudAllowed, CLOUD_PROVIDER_META, shortenCloudModelId, type CloudProviderSettings } from '../shared/llmBackend'
 import { friendlyOllamaError, ollamaErrorDetail } from '../shared/ollamaError'
 import { WEB_CHAT_ANSWER_TOKENS, WEB_CHAT_CHARS_PER_TOKEN, freezeWebSourcesToFit, stripStrayThink, petrolCloudAllowed, type QueueEntry, type WebDeepInfo, sentenceExtras, webChatCharBudget, webChatWideLimits, type WebChatWideLimits, webChatNumCtx, contextLengthFromShow, WEB_CHAT_MAX_SOURCES, WEB_CHAT_SOURCES_MAX, type WebChatProvenance, type WebChatResult, type PetrolWebRequest, type WebFetchFailure, type WebSkippedHit, type WebSource } from '../shared/webChat'
+import { webAnswerWithoutThinking } from '../shared/chatModels'
 import { WebSnapshotStore, sanitizeScopeId, sanitizeSnapshotId } from './llm/petrolWebSnapshots'
 import { PetrolConversations, parseSendRequest, withoutImageBytes, type RouteRunInput, type RouteRunResult, type TurnTap, type VaultRunInput, type VaultRunResult, type WebProgressEvent } from './petrolChats/conversation'
 import { runVaultTurn, sendVaultToCloud } from './petrolChats/vaultTurn'
@@ -6237,8 +6238,8 @@ async function runPetrolWeb(event: IpcMainInvokeEvent, params: PetrolWebParams) 
     let full: string
     try {
       full = usesLocalOllama
-        ? await withOllamaActivity('petrol-web-chat', () => streamPetrolWebModel(params, messages, req.controller.signal, sendChunk, numCtx))
-        : await streamPetrolWebModel(params, messages, req.controller.signal, sendChunk, numCtx)
+        ? await withOllamaActivity('petrol-web-chat', () => streamPetrolWebModel(params, messages, req.controller.signal, sendChunk, numCtx, webAnswerWithoutThinking(params.model)))
+        : await streamPetrolWebModel(params, messages, req.controller.signal, sendChunk, numCtx, webAnswerWithoutThinking(params.model))
     } catch (err) {
       markPhase('model')
       provenance.endedIn = 'model'

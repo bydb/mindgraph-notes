@@ -9,7 +9,7 @@
 // Meldet es keine (ältere Versionen, LM Studio), bleibt das Modell drin — außer der Name
 // sagt eindeutig Embedding/Reranker. Reranker melden teils `completion`, chatten aber nicht.
 
-import { isNonGenerativeModel, isCloudModel } from './modelCompatibility'
+import { getModelVendor, isNonGenerativeModel, isCloudModel } from './modelCompatibility'
 
 export interface ModelListEntry {
   name: string
@@ -49,4 +49,13 @@ export function isKnownNonChatModel(name: string, models: readonly ModelListEntr
  */
 export function withoutCloudModels<T extends ModelListEntry>(models: readonly T[], localOnly: boolean): T[] {
   return localOnly ? models.filter(m => !isCloudModel(m.name)) : [...models]
+}
+
+/**
+ * Antwortschritt der Websuche ohne Nachdenken (`think: false`)? Nur Muse Glimmer: es denkt sonst auf
+ * seiner Voreinstellung `xhigh` und lief real in die 5-Minuten-Grenze (22.12.2026; 25 s ohne Nachdenken,
+ * nach 42 s mit Nachdenken noch kein Wort). Andere Modelle erst nach eigener Qualitätsmessung.
+ */
+export function webAnswerWithoutThinking(model: string): boolean {
+  return getModelVendor(model).id === 'meta'
 }

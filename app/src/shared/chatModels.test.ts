@@ -1,6 +1,6 @@
 // Fähigkeiten wie von Ollama 0.40.10 gemeldet (28.10.2026).
 import { describe, it, expect, afterEach } from 'vitest'
-import { chatModelsOnly, firstChatModel, isChatModel, isKnownNonChatModel, withoutCloudModels } from './chatModels'
+import { chatModelsOnly, firstChatModel, isChatModel, isKnownNonChatModel, withoutCloudModels, webAnswerWithoutThinking } from './chatModels'
 import { rememberRemoteOllamaModels } from './modelCompatibility'
 
 const installed = [
@@ -66,5 +66,13 @@ describe('withoutCloudModels — „KI nur auf diesem Rechner“ (G02)', () => {
   it('auch neutral benannte Cloud-Modelle (remote_host) fallen weg', () => {
     rememberRemoteOllamaModels([{ name: 'gpt-oss:120b', remoteHost: 'https://ollama.com:443' }])
     expect(withoutCloudModels(list, true).map(m => m.name)).toEqual(['qwen3:8b'])
+  })
+})
+
+describe('webAnswerWithoutThinking', () => {
+  it('gilt nur für Muse Glimmer, nicht für Qwen oder Llama', () => {
+    expect(webAnswerWithoutThinking('muse-glimmer-1.5:30b-nvfp4')).toBe(true)
+    expect(webAnswerWithoutThinking('qwen3.8:27b-mlx')).toBe(false)
+    expect(webAnswerWithoutThinking('llama3.1:8b')).toBe(false)
   })
 })
