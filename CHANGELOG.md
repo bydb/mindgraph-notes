@@ -2,7 +2,7 @@
 
 Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert.
 
-## [1.4.44] - 2026-12-23
+## [1.4.45] - 2026-12-23
 
 **Beim Sync gehen keine Notizen mehr verloren, wenn du Ordner verschiebst oder auf zwei Geräten arbeitest: Im Zweifel bleiben beide Fassungen erhalten.** Auch beim Verschieben und Umbenennen ersetzt die App keine vorhandene Datei mehr ohne Rückfrage. Wenn du den Sync nutzt, aktualisiere bitte zuerst alle Geräte und verschiebe oder bearbeite erst danach wieder Notizen.
 
