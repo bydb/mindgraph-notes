@@ -242,7 +242,7 @@ jobs:
       # "Neue Version gefunden", und je nach Timing hält die Action dann das falsche Fenster für das
       # Login-Fenster ("Credential rejected", real 17.09.2026 mit 9.4.3.90, als 9.4.4.92 erschien).
       # Der Schritt "SimplySign-Version prüfen" meldet das, bevor ein Anmeldeversuch verbraucht wird.
-      SIMPLYSIGN_URL: https://files.certum.eu/software/SimplySignDesktop/Windows/9.4.4.92/SimplySignDesktop-9.4.4.92-64-bit-en.msi
+      SIMPLYSIGN_URL: https://files.certum.eu/software/SimplySignDesktop/Windows/9.4.7.95/SimplySignDesktop-9.4.7.95-64-bit-en.msi
 
     steps:
       - name: Checkout code
