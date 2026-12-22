@@ -3098,6 +3098,7 @@ const translations = {
     // Sync
     'settings.tab.sync': 'Synchronisation',
     'settings.sync.title': 'Synchronisation',
+    'settings.sync.unsavedConfirm': 'Der Sync ist noch nicht eingerichtet. Eingaben verwerfen und Einstellungen schließen?',
     'settings.sync.description': 'Synchronisiere deinen Vault sicher und Ende-zu-Ende-verschlüsselt über mehrere Geräte hinweg.',
     'settings.sync.newSync': 'Neuen Sync starten',
     'settings.sync.newSyncDesc': 'Erstellt eine neue Vault-ID für die Synchronisation',
@@ -6813,6 +6814,7 @@ const translations = {
     // Sync
     'settings.tab.sync': 'Sync',
     'settings.sync.title': 'Synchronization',
+    'settings.sync.unsavedConfirm': 'Sync is not set up yet. Discard your entries and close settings?',
     'settings.sync.description': 'Sync your vault securely with end-to-end encryption across multiple devices.',
     'settings.sync.newSync': 'Start new sync',
     'settings.sync.newSyncDesc': 'Creates a new vault ID for synchronization',

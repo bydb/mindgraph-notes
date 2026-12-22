@@ -267,6 +267,7 @@
 }
 .sui-details-body p { margin: 0 0 8px; }
 .sui-details-body p:last-child { margin-bottom: 0; }
+.sui-details-body .sui-autosave { white-space: normal; }
 .sui-details-body kbd {
   display: inline-block;
   padding: 0 5px;

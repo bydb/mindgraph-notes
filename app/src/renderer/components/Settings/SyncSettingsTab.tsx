@@ -23,14 +23,20 @@ const LOG_ICON: Record<string, React.ReactNode> = {
   sync: <svg width="14" height="14" viewBox="0 0 14 14" fill="none"><path d="M2.5 7.5A4.5 4.5 0 0 1 11 4.5M11.5 6.5A4.5 4.5 0 0 1 3 9.5" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round"/><path d="M9 3.5L11 4.5L10 6.5M5 10.5L3 9.5L4 7.5" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round"/></svg>
 }
 
-export const SyncSettingsTab: React.FC<{ t: TabTFn }> = ({ t }) => {
+/** Eingaben der Sync-Einrichtung. Liegen in Settings, damit ein Seitenwechsel sie nicht verwirft. */
+export interface SyncDraft { mode: 'new' | 'join'; activationCode: string; passphrase: string; vaultId: string }
+export const EMPTY_SYNC_DRAFT: SyncDraft = { mode: 'new', activationCode: '', passphrase: '', vaultId: '' }
+
+export const SyncSettingsTab: React.FC<{
+  t: TabTFn
+  draft: SyncDraft
+  onDraftChange: React.Dispatch<React.SetStateAction<SyncDraft>>
+}> = ({ t, draft, onDraftChange }) => {
   const syncState = useSyncStore()
   const vaultPath = useNotesStore(s => s.vaultPath)
 
-  const [syncMode, setSyncMode] = useState<'new' | 'join'>('new')
-  const [activationCode, setActivationCode] = useState('')
-  const [passphrase, setPassphrase] = useState('')
-  const [joinVaultId, setJoinVaultId] = useState('')
+  const { mode: syncMode, activationCode, passphrase, vaultId: joinVaultId } = draft
+  const patchDraft = (patch: Partial<SyncDraft>): void => onDraftChange(prev => ({ ...prev, ...patch }))
   const [loading, setLoading] = useState(false)
   const [copied, setCopied] = useState(false)
   const [setupError, setSetupError] = useState<string | null>(null)
@@ -124,27 +130,27 @@ export const SyncSettingsTab: React.FC<{ t: TabTFn }> = ({ t }) => {
             <Segmented
               options={[{ value: 'new' as const, label: t('settings.sync.newSync') }, { value: 'join' as const, label: t('settings.sync.joinSync') }]}
               value={syncMode}
-              onChange={setSyncMode}
+              onChange={mode => patchDraft({ mode })}
               ariaLabel={t('settings.sync.mode')}
             />
           </Row>
           {syncMode === 'join' && (
             <Row label={t('settings.sync.vaultId')} hint={t('settings.sync.enterVaultId')}>
-              <TextInput value={joinVaultId} onCommit={setJoinVaultId} placeholder="mg-…" />
+              <TextInput value={joinVaultId} onCommit={vaultId => patchDraft({ vaultId })} placeholder="mg-…" />
             </Row>
           )}
           <Row label={t('settings.sync.relayUrl')}>
             <TextInput type="url" value={syncState.relayUrl} onCommit={v => syncState.setRelayUrl(v)} placeholder="wss://sync.example.com" />
           </Row>
           <Row label={t('settings.sync.activationCode')} hint={t('settings.sync.activationCodeHint')}>
-            <TextInput value={activationCode} onCommit={setActivationCode} placeholder={t('settings.sync.activationCode')} />
+            <TextInput value={activationCode} onCommit={activationCode => patchDraft({ activationCode })} placeholder={t('settings.sync.activationCode')} />
           </Row>
           <Row label={t('settings.sync.passphrase')} hint={t('settings.sync.passphraseHint')}>
             <input
               type="password"
               className="sui-input"
               value={passphrase}
-              onChange={e => setPassphrase(e.target.value)}
+              onChange={e => patchDraft({ passphrase: e.target.value })}
               placeholder={t('settings.sync.passphrase')}
               autoComplete="new-password"
             />
@@ -162,7 +168,7 @@ export const SyncSettingsTab: React.FC<{ t: TabTFn }> = ({ t }) => {
                 try {
                   if (syncMode === 'new') await syncState.initSync(vaultPath, passphrase, activationCode)
                   else await syncState.joinSync(vaultPath, joinVaultId, passphrase, activationCode)
-                  setPassphrase(''); setJoinVaultId(''); setActivationCode('')
+                  onDraftChange(EMPTY_SYNC_DRAFT)
                 } catch (err) {
                   setSetupError(err instanceof Error ? err.message : 'Setup failed')
                 } finally {

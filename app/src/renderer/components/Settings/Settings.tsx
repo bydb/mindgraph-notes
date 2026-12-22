@@ -26,7 +26,7 @@ import { GeneralSettingsTab } from './GeneralSettingsTab'
 import { EditorSettingsTab } from './EditorSettingsTab'
 import { ShortcutsTab } from './ShortcutsTab'
 import { DataviewTab } from './DataviewTab'
-import { SyncSettingsTab } from './SyncSettingsTab'
+import { EMPTY_SYNC_DRAFT, SyncSettingsTab } from './SyncSettingsTab'
 import { EmailSettingsTab } from './EmailSettingsTab'
 import { EdooboxSettingsTab } from './EdooboxSettingsTab'
 import { RemarkableSettingsTab } from './RemarkableSettingsTab'
@@ -1158,6 +1158,9 @@ export const Settings: React.FC<SettingsProps> = ({ isOpen, onClose, initialTab,
   const [templates, setTemplates] = useState<TemplateConfig>(DEFAULT_TEMPLATES)
   const [selectedTemplate, setSelectedTemplate] = useState<SelectedTemplate>({ type: 'builtin', key: 'dailyNote' })
   const [templateHasChanges, setTemplateHasChanges] = useState(false)
+  const [syncDraft, setSyncDraft] = useState(EMPTY_SYNC_DRAFT)
+  const syncDraftFilled = !!(syncDraft.passphrase || syncDraft.vaultId || syncDraft.activationCode)
+  const pressedOnOverlay = React.useRef(false)
   const [isSavingTemplates, setIsSavingTemplates] = useState(false)
 
   // App-Version laden
@@ -1392,13 +1395,16 @@ export const Settings: React.FC<SettingsProps> = ({ isOpen, onClose, initialTab,
   }
 
   const handleClose = () => {
-    if (templateHasChanges) {
-      if (confirm(t('settings.templates.unsavedConfirm'))) {
-        onClose()
-      }
-    } else {
-      onClose()
-    }
+    if (templateHasChanges && !confirm(t('settings.templates.unsavedConfirm'))) return
+    if (syncDraftFilled && !confirm(t('settings.sync.unsavedConfirm'))) return
+    setSyncDraft(EMPTY_SYNC_DRAFT)
+    onClose()
+  }
+
+  // Ein Klick daneben schließt nur, wenn er auch daneben begann (sonst schlösse das Markieren von
+  // Text über den Rand hinaus) und keine halb ausgefüllte Sync-Einrichtung verloren ginge.
+  const handleOverlayClick = () => {
+    if (pressedOnOverlay.current && !syncDraftFilled) handleClose()
   }
 
   // Keyboard handler for Escape
@@ -1410,7 +1416,7 @@ export const Settings: React.FC<SettingsProps> = ({ isOpen, onClose, initialTab,
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [isOpen, templateHasChanges])
+  }, [isOpen, templateHasChanges, syncDraftFilled])
 
   // Navigation: alle Gruppen sind standardmäßig offen — bei 22 Seiten zählt Überblick mehr
   // als Kompaktheit, denn wer nicht weiß, in welcher Gruppe „Diktat" oder „Schnellerfassung"
@@ -1497,7 +1503,11 @@ export const Settings: React.FC<SettingsProps> = ({ isOpen, onClose, initialTab,
   if (!isOpen) return null
 
   return (
-    <div className="settings-overlay" onClick={handleClose}>
+    <div
+      className="settings-overlay"
+      onMouseDown={e => { pressedOnOverlay.current = e.target === e.currentTarget }}
+      onClick={handleOverlayClick}
+    >
       <div className="settings-modal" onClick={e => e.stopPropagation()}>
         <div className="settings-header">
           <h2>{t('settings.title')}</h2>
@@ -2040,7 +2050,7 @@ export const Settings: React.FC<SettingsProps> = ({ isOpen, onClose, initialTab,
             {activeTab === 'dataview' && <DataviewTab t={t} />}
 
             {/* Sync Tab */}
-            {activeTab === 'sync' && <SyncSettingsTab t={t} />}
+            {activeTab === 'sync' && <SyncSettingsTab t={t} draft={syncDraft} onDraftChange={setSyncDraft} />}
 
             {/* Tägliche Notiz Tab */}
             {activeTab === 'dailyNote' && (
