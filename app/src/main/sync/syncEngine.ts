@@ -12,9 +12,13 @@ import {
   assessDeletions,
   isConfirmedDeletion,
   addConfirmedDeletions,
+  isUnreadable,
+  rescueLastCopies,
+  type FileInfo,
   type FileManifest
 } from './fileTracker'
 import { moveToSyncTrash, removeEmptiedFolders } from './trash'
+import { adoptSpelling, existsOnDisk, foldPath, isSameFile } from './spelling'
 import { buildGuardMessage, type GuardMessageInput, type SyncLanguage } from './guardMessage'
 import { SyncLogBuffer } from './logBuffer'
 import { socketLooksAlive, transferTimeoutMs, receiveWatchVerdict, TRANSFER_IDLE_TIMEOUT_MS } from './transferTiming'
@@ -135,6 +139,9 @@ export class SyncEngine {
   onSyncComplete: ((vaultPath: string, downloaded: number) => void) | null = null
   /** Sprache der Meldungen, die der Nutzer direkt liest (Löschbremse). */
   getLanguage: () => SyncLanguage = () => 'en'
+  /** Löschplan der zuletzt gezeigten Bremsmeldung. „Erzwingen" gilt nur für ihn (Codex F10). */
+  private shownPlan: Map<string, string> | null = null
+  private loggedUnreadable = new Set<string>()
   private vaultId: string = ''
   private relayUrl: string = ''
   private activationCode: string = ''
@@ -777,7 +784,8 @@ export class SyncEngine {
       this.sendLog({ type: 'sync', message: 'Sync started' })
 
       // Build current local manifest
-      const currentManifest = await buildManifest(this.vaultPath, this.vaultId, this.excludeConfig)
+      const unreadable = new Set<string>()
+      const currentManifest = await buildManifest(this.vaultPath, this.vaultId, this.excludeConfig, unreadable)
 
       // Merge with saved manifest to preserve syncedAt timestamps
       if (!this.destroyed && this.manifest) {
@@ -811,9 +819,38 @@ export class SyncEngine {
         }
       }
 
+      // Ausschluss kam während des Laufs dazu: sonst sähe die Datei wie auf dem Server gelöscht aus.
+      for (const filePath of Object.keys(currentManifest.files)) {
+        if (!isSyncable(filePath, this.excludeConfig)) delete currentManifest.files[filePath]
+      }
+
+      // Vorhanden, aber nicht lesbar: weder löschen noch überschreiben, Sync-Stand behalten.
+      const unreadableEntries: Record<string, FileInfo> = {}
+      if (unreadable.size > 0) {
+        for (const filePath of Object.keys(remoteManifest.files)) {
+          if (isUnreadable(filePath, unreadable)) delete remoteManifest.files[filePath]
+        }
+        for (const [filePath, info] of Object.entries(this.manifest?.files ?? {})) {
+          if (isUnreadable(filePath, unreadable)) unreadableEntries[filePath] = info
+        }
+        for (const entry of unreadable) {
+          if (this.loggedUnreadable.has(entry)) continue
+          this.loggedUnreadable.add(entry)
+          this.sendLog({ type: 'error', message: `Skipped — cannot be read on this device: ${entry || 'vault folder'}`, fileName: entry })
+        }
+      }
+
       // Compute diff — pass saved manifest so we can detect locally deleted files
       // Also pass server tombstones so files deleted on another device don't get re-uploaded
       const diff = diffManifests(currentManifest, remoteManifest, this.manifest || undefined, this.lastServerTombstones, MAX_SYNC_FILE_SIZE)
+
+      for (const filePath of rescueLastCopies(diff, currentManifest, remoteManifest, MAX_SYNC_FILE_SIZE)) {
+        this.sendLog({ type: 'sync', message: `Kept — last copy of this content, uploading it instead: ${filePath}`, fileName: filePath })
+      }
+
+      // Erst nach der Rettung: diese Einträge sind Erinnerung, keine gelesene Kopie (F15).
+      const readableEntries = { ...currentManifest.files }
+      Object.assign(currentManifest.files, unreadableEntries)
 
       // Übergroße Dateien einmal pro Engine-Lauf melden (nicht bei jedem 5-min-Auto-Sync erneut)
       for (const skippedPath of diff.skippedTooLarge) {
@@ -832,7 +869,21 @@ export class SyncEngine {
       // eine Löschung, deren Inhalt im selben Lauf unter anderem Pfad in die
       // Gegenrichtung geht, ist kein Verlust. Was übrig bleibt, wird an den
       // Schwellen in DELETION_GUARD gemessen — ODER-verknüpft, nicht UND.
-      if (!force) {
+      {
+        const approved = force ? this.shownPlan : null
+        // Pfad UND Inhaltsstand müssen gezeigt worden sein, sonst gilt die Zustimmung nicht.
+        const notApproved = (scope: 'local' | 'remote', paths: string[]): string[] => {
+          const files = scope === 'local' ? currentManifest.files : remoteManifest.files
+          return paths.filter(p => approved?.get(`${scope}:${p}`) !== files[p]?.hash)
+        }
+        /**
+         * Ohne Zustimmung entscheiden die Schwellen. Mit Zustimmung genügt EINE unerklärte
+         * Löschung, die nicht in der gezeigten Liste stand (F20).
+         */
+        const mustStop = (
+          scope: 'local' | 'remote', paths: string[],
+          assess: (deletions: string[]) => ReturnType<typeof assessDeletions>
+        ): boolean => approved ? assess(notApproved(scope, paths)).unmatched.length > 0 : assess(paths).blocked
         const localFileCount = Object.keys(currentManifest.files).length
         const remoteFileCount = Object.keys(remoteManifest.files).length
 
@@ -855,9 +906,9 @@ export class SyncEngine {
          * selbst gelesen zählt, behauptet nicht.
          */
         const survivingLocalHashes = (): Set<string> => {
-          const removed = new Set(diff.toDeleteLocal)
+          const removed = new Set([...diff.toDeleteLocal, ...diff.toDownload, ...diff.conflicts])
           const hashes = new Set<string>()
-          for (const [filePath, info] of Object.entries(currentManifest.files)) {
+          for (const [filePath, info] of Object.entries(readableEntries)) {
             if (!removed.has(filePath) && info.hash) hashes.add(info.hash)
           }
           return hashes
@@ -880,14 +931,22 @@ export class SyncEngine {
             recordedOnServer: scope === 'local'
               ? unmatched.filter(p => Object.hasOwn(this.lastServerTombstones, p)).length
               : 0,
-            alsoRemote: scope === 'local' ? diff.toDeleteRemote.length : 0
+            alsoOther: scope === 'local' ? diff.toDeleteRemote.length : diff.toDeleteLocal.length
           }
           const errorMsg = buildGuardMessage(input, this.getLanguage())
           console.error('[SyncEngine]', errorMsg)
           this.sendLog({ type: 'error', message: errorMsg })
+          this.shownPlan = new Map([
+            ...diff.toDeleteLocal.map((p): [string, string] => [`local:${p}`, currentManifest.files[p].hash]),
+            ...diff.toDeleteRemote.map((p): [string, string] => [`remote:${p}`, remoteManifest.files[p].hash])
+          ])
+          const failures: SyncFailure[] = [
+            ...diff.toDeleteLocal.map((p): SyncFailure => ({ kind: 'would-delete-local', path: p, reason: '' })),
+            ...diff.toDeleteRemote.map((p): SyncFailure => ({ kind: 'would-delete-remote', path: p, reason: '' }))
+          ]
           this.status = 'error'
-          this.sendProgress({ status: 'error', error: errorMsg })
-          return { success: false, uploaded: 0, downloaded: 0, conflicts: 0, error: errorMsg }
+          this.sendProgress({ status: 'error', error: errorMsg, failures })
+          return { success: false, uploaded: 0, downloaded: 0, conflicts: 0, error: errorMsg, failures }
         }
 
         /** Was die Bremse durchgelassen hat, gehört ins Protokoll — sonst ist eine
@@ -905,6 +964,8 @@ export class SyncEngine {
           })
         }
 
+        // Erst beide Richtungen bewerten, dann melden: die Meldung nennt den ganzen Plan.
+        const waved: Array<() => void> = []
         if (diff.toDeleteLocal.length > 0) {
           // Gegenrichtung für lokale Löschungen: was gerade heruntergeladen wird.
           // Liste, nicht Set: jede eingehende Datei entlastet genau EINE Löschung.
@@ -921,15 +982,16 @@ export class SyncEngine {
           // hätte 396 „unerklärte" lokale Löschungen, deren Inhalt es längst am neuen Ort
           // hat.
           const localSurvivorsForLocal = survivingLocalHashes()
-          const assessment = assessDeletions({
-            deletions: diff.toDeleteLocal,
+          const assess = (deletions: string[]) => assessDeletions({
+            deletions,
             totalFiles: localFileCount,
             hashOf: p => currentManifest.files[p]?.hash,
             compensatingHashes: incoming,
             contentSurvives: h => localSurvivorsForLocal.has(h)
           })
-          if (assessment.blocked) return blockDeletions(assessment, 'local', localFileCount)
-          logWaved(assessment, 'local')
+          const assessment = assess(diff.toDeleteLocal)
+          if (mustStop('local', diff.toDeleteLocal, assess)) return blockDeletions(assessment, 'local', localFileCount)
+          waved.push(() => logWaved(assessment, 'local'))
         }
 
         if (diff.toDeleteRemote.length > 0) {
@@ -942,20 +1004,23 @@ export class SyncEngine {
           }
           // Überlebende Seite ist hier die Platte — minus dem, was dieser Lauf lokal löscht.
           const localSurvivors = survivingLocalHashes()
-          const assessment = assessDeletions({
+          const assess = (deletions: string[]) => assessDeletions({
             // Nur hier: Server-Löschungen gehen auf eine Aktion DIESES Geräts zurück,
             // die der Nutzer bestätigt haben kann. Bei toDeleteLocal kommt die Ansage
             // vom anderen Gerät — dort gibt es keine lokale Bestätigung, die zählt.
             isIntentional: p => isConfirmedDeletion(p, this.manifest?.confirmedDeletions),
-            deletions: diff.toDeleteRemote,
+            deletions,
             totalFiles: remoteFileCount,
             hashOf: p => remoteManifest.files[p]?.hash,
             compensatingHashes: outgoing,
             contentSurvives: h => localSurvivors.has(h)
           })
-          if (assessment.blocked) return blockDeletions(assessment, 'remote', remoteFileCount)
-          logWaved(assessment, 'remote')
+          const assessment = assess(diff.toDeleteRemote)
+          if (mustStop('remote', diff.toDeleteRemote, assess)) return blockDeletions(assessment, 'remote', remoteFileCount)
+          waved.push(() => logWaved(assessment, 'remote'))
         }
+        for (const log of waved) log()
+        this.shownPlan = null
       }
 
       /*
@@ -994,6 +1059,12 @@ export class SyncEngine {
       // und der Auto-Sync wiederholt den Komplett-Abbruch alle 5 Minuten (real passiert mit
       // dem 83-MB-Embeddings-Cache, s. MAX_SYNC_FILE_SIZE).
       const uploadFailures: string[] = []
+      /** Inhalte, deren neuer Ort den Server nicht erreicht hat: die alte Serverkopie bleibt (Codex F07). */
+      const notUploadedHashes = new Set<string>()
+      for (const p of diff.skippedTooLarge) {
+        const h = currentManifest.files[p]?.hash
+        if (h) notUploadedHashes.add(h)
+      }
       /**
        * JEDE gescheiterte Datei mit Grund — die Grundlage dafür, dass die Oberfläche
        * mehr zeigen kann als die erste von zweihundert. Die vier Zähllisten daneben
@@ -1010,6 +1081,8 @@ export class SyncEngine {
           } catch (err) {
             // syncedAt bleibt unangetastet → Datei wird beim nächsten Sync erneut versucht
             uploadFailures.push(filePath)
+            const h = currentManifest.files[filePath]?.hash
+            if (h) notUploadedHashes.add(h)
             const msg = err instanceof Error ? err.message : String(err)
             failures.push({ kind: 'upload', path: filePath, reason: msg })
             this.sendLog({ type: 'error', message: `Upload failed: ${filePath} — ${msg}`, fileName: filePath })
@@ -1057,6 +1130,39 @@ export class SyncEngine {
        * gebremst. Im Zweifel bleibt die lokale Datei liegen.
        */
       const nichtAngekommeneHashes = new Set<string>()
+      // Ziel liegt schon auf der Platte, steht aber unter anderem Namen (oder gar nicht) im Scan.
+      const occupiedTargets = new Set<string>()
+      // Zwei Serverdateien, die hier derselbe Name wären: höchstens eine darf auf die Platte (F11).
+      if (await isSameFile(this.vaultPath, '.mindgraph', '.MINDGRAPH')) {
+        const taken = new Set<string>()
+        for (const filePath of [...diff.toDownload].sort()) {
+          if (taken.has(foldPath(filePath))) occupiedTargets.add(filePath)
+          taken.add(foldPath(filePath))
+        }
+      }
+      for (const filePath of [...diff.toDownload]) {
+        if (this.destroyed) break  // SAFETY
+        if (occupiedTargets.has(filePath) || currentManifest.files[filePath] || !(await existsOnDisk(this.vaultPath, filePath))) continue
+        let previousName: string | undefined
+        for (const candidate of diff.toDeleteLocal) {
+          if (await isSameFile(this.vaultPath, candidate, filePath)) { previousName = candidate; break }
+        }
+        try {
+          if (!previousName) throw new Error('Another file on this device already uses this name (only upper/lower case differs). Rename one of them.')
+          await adoptSpelling(this.vaultPath, previousName, filePath)
+        } catch (err) {
+          occupiedTargets.add(filePath)
+          if (previousName) diff.toDeleteLocal = diff.toDeleteLocal.filter(p => p !== previousName)
+          this.sendLog({ type: 'error', message: `Not downloaded — name already in use: ${filePath} (${err instanceof Error ? err.message : String(err)})`, fileName: filePath })
+          continue
+        }
+        const info = currentManifest.files[previousName]
+        delete currentManifest.files[previousName]
+        diff.toDeleteLocal = diff.toDeleteLocal.filter(p => p !== previousName)
+        currentManifest.files[filePath] = { ...info, syncedAt: Date.now(), syncedHash: info.hash }
+        if (info.hash === remoteManifest.files[filePath].hash) diff.toDownload = diff.toDownload.filter(p => p !== filePath)
+        this.sendLog({ type: 'sync', message: `Spelling changed: ${previousName} → ${filePath}`, fileName: filePath })
+      }
       this.status = 'downloading'
       for (let i = 0; i < diff.toDownload.length; i += PARALLEL_DOWNLOADS) {
         if (this.destroyed) break  // SAFETY: stop immediately
@@ -1068,8 +1174,12 @@ export class SyncEngine {
             // Timeout oder gerissener Integritätsprüfung liefert downloadFile `null` und hat
             // NICHTS geschrieben. Vorher stempelte der Code danach trotzdem `syncedAt` —
             // die Datei galt als geholt, obwohl sie es nicht war.
+            if (occupiedTargets.has(filePath)) throw new Error('Another file on this device already uses this name (only upper/lower case differs). Rename one of them.')
             const result = await this.downloadFile(filePath)
             if (!result) throw new Error('Transfer failed or integrity check failed')
+            // Seit dem Manifest geändert: der erwartete Inhalt kam nicht an (Codex F29).
+            const expected = remoteManifest.files[filePath]?.hash
+            if (expected && result.hash !== expected) nichtAngekommeneHashes.add(expected)
           } catch (err) {
             // Kein syncedAt/Manifest-Eintrag → die Datei wird beim nächsten Sync erneut
             // versucht. Sie gilt weiterhin als "nur remote vorhanden", nie als gelöscht.
@@ -1160,9 +1270,26 @@ export class SyncEngine {
       // Vault hängt an einer Datei.
       const remoteDeleted: string[] = []
       const deleteFailures: string[] = []
+      const localNames = new Set(Object.keys(currentManifest.files).map(foldPath))
       for (const filePath of diff.toDeleteRemote) {
         if (this.destroyed) break  // SAFETY
         current++
+        const remoteHash = remoteManifest.files[filePath].hash
+        const previous = this.manifest?.files[filePath]
+        const replacementMissing = notUploadedHashes.has(remoteHash) || nichtAngekommeneHashes.has(remoteHash)
+        // Seit dem Scan wieder da (und nicht bloß eine andere Schreibweise): nächster Lauf entscheidet.
+        const cameBack = !localNames.has(foldPath(filePath)) && await existsOnDisk(this.vaultPath, filePath)
+        if (replacementMissing || cameBack) {
+          if (previous) currentManifest.files[filePath] = previous
+          this.sendLog({
+            type: replacementMissing ? 'error' : 'sync',
+            message: replacementMissing
+              ? `Kept on server — its replacement did not arrive: ${filePath}`
+              : `Kept on server — file is back on this device: ${filePath}`,
+            fileName: filePath
+          })
+          continue
+        }
         try {
           await this.deleteRemoteFile(filePath)
         } catch (err) {
@@ -1173,7 +1300,6 @@ export class SyncEngine {
           // Server-Datei und käme als Download zurück, statt gelöscht zu werden. (Vorher
           // riss der Fehler den Lauf ab; dass nichts gespeichert wurde, war das zufällige
           // Sicherheitsnetz — mit dem Abfangen muss die Absicht ausdrücklich mitwandern.)
-          const previous = this.manifest?.files[filePath]
           if (previous) currentManifest.files[filePath] = previous
           const msg = err instanceof Error ? err.message : String(err)
           failures.push({ kind: 'delete-remote', path: filePath, reason: msg })
@@ -1207,6 +1333,7 @@ export class SyncEngine {
       // Handle remote deletes — move to .sync-trash/ instead of permanent deletion
       const deferredLocalDeletes: string[] = []
       const trashedPaths: string[] = []
+      const trashFailures: string[] = []
       for (const filePath of diff.toDeleteLocal) {
         if (this.destroyed) break  // SAFETY
         // Ersatz nicht angekommen → Datei bleibt liegen (s. nichtAngekommeneHashes).
@@ -1230,6 +1357,12 @@ export class SyncEngine {
           continue
         }
         try {
+          // Seit dem Scan bearbeitet? Dann bleibt sie, der nächste Lauf lädt sie hoch.
+          const onDisk = hashContent(await fs.readFile(path.join(this.vaultPath, filePath)))
+          if (onDisk !== eigenerHash) {
+            this.sendLog({ type: 'sync', message: `Kept — edited during this sync: ${filePath}`, fileName: filePath })
+            continue
+          }
           await moveToSyncTrash(this.vaultPath, filePath)
           trashedPaths.push(filePath)
           delete currentManifest.files[filePath]
@@ -1237,8 +1370,15 @@ export class SyncEngine {
           if (!currentManifest.tombstones) currentManifest.tombstones = {}
           currentManifest.tombstones[filePath] = Date.now()
           this.sendLog({ type: 'delete', message: `Moved to trash: ${filePath}`, fileName: filePath })
-        } catch {
-          // File might already be gone
+        } catch (err) {
+          if (!(await existsOnDisk(this.vaultPath, filePath))) {
+            delete currentManifest.files[filePath]
+            continue
+          }
+          trashFailures.push(filePath)
+          const reason = err instanceof Error ? err.message : String(err)
+          failures.push({ kind: 'kept-local', path: filePath, reason })
+          this.sendLog({ type: 'error', message: `Could not move to trash: ${filePath} — ${reason}`, fileName: filePath })
         }
       }
 
@@ -1271,6 +1411,8 @@ export class SyncEngine {
       if (this.manifest?.tombstones) {
         if (!currentManifest.tombstones) currentManifest.tombstones = {}
         for (const [filePath, deletedAt] of Object.entries(this.manifest.tombstones)) {
+          // Wieder abgeglichen vorhanden: der Vermerk ist verbraucht, sonst gälte er beim nächsten Mal noch.
+          if (currentManifest.files[filePath]?.syncedAt != null) continue
           if (!currentManifest.tombstones[filePath]) {
             currentManifest.tombstones[filePath] = deletedAt
           }
@@ -1309,7 +1451,10 @@ export class SyncEngine {
       }
 
       // Update manifest
-      currentManifest.lastSyncTime = Date.now()
+      // Blieb beim ERSTEN Abgleich etwas Gelöschtes liegen (Papierkorb gesperrt), gilt er nicht als
+      // abgeschlossen: sonst hielte der nächste Lauf die Altdatei für neu und lüde sie hoch.
+      const firstSyncUnfinished = trashFailures.length + deferredLocalDeletes.length > 0 && !this.manifest?.lastSyncTime
+      currentManifest.lastSyncTime = firstSyncUnfinished ? 0 : Date.now()
       if (this.destroyed) throw new Error('Sync beendet')
       this.manifest = currentManifest
       await this.persistManifest()
@@ -1320,7 +1465,8 @@ export class SyncEngine {
         uploadFailures.length > 0 ||
         downloadFailures.length > 0 ||
         conflictFailures.length > 0 ||
-        deleteFailures.length > 0
+        deleteFailures.length > 0 ||
+        trashFailures.length > 0
       ) {
         // Teilerfolg: erfolgreiche Übertragungen sind im Manifest markiert; die
         // fehlgeschlagenen haben weiter kein syncedAt und werden beim nächsten Auto-Sync
@@ -1345,6 +1491,7 @@ export class SyncEngine {
         if (downloadFailures.length > 0) parts.push(benenne(downloadFailures.length, 'download(s) failed', downloadFailures))
         if (conflictFailures.length > 0) parts.push(benenne(conflictFailures.length, 'conflict(s) unresolved', conflictFailures))
         if (deleteFailures.length > 0) parts.push(benenne(deleteFailures.length, 'server delete(s) failed', deleteFailures))
+        if (trashFailures.length > 0) parts.push(benenne(trashFailures.length, 'file(s) could not be moved to trash', trashFailures))
         if (deferredLocalDeletes.length > 0) {
           parts.push(benenne(
             deferredLocalDeletes.length,
@@ -1781,6 +1928,23 @@ export class SyncEngine {
     }
   }
 
+  /** Sichert die unterlegene Fassung unter freiem Namen; eine zweite am selben Tag ersetzt die erste nicht. */
+  private async saveConflictCopy(relativePath: string, content: Buffer): Promise<void> {
+    const ext = path.extname(relativePath)
+    const base = ext ? relativePath.slice(0, -ext.length) : relativePath
+    const date = new Date().toISOString().split('T')[0]
+    for (let n = 1; ; n++) {
+      const target = path.join(this.vaultPath, `${base}.sync-conflict-${date}${n > 1 ? `-${n}` : ''}${ext}`)
+      try {
+        await fs.writeFile(target, content, { flag: 'wx' })
+        return
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+        if (hashContent(await fs.readFile(target)) === hashContent(content)) return
+      }
+    }
+  }
+
   private async resolveConflict(
     relativePath: string,
     localManifest: FileManifest,
@@ -1813,13 +1977,13 @@ export class SyncEngine {
       return
     }
 
+    let remotePlaintext: Buffer | null = null
     try {
       const fileData = await this.requestFile(relativePath)
       if (fileData) {
         const ciphertext = Buffer.from(fileData.data, 'base64')
         const iv = Buffer.from(fileData.iv, 'base64')
         const tag = Buffer.from(fileData.tag, 'base64')
-        let remotePlaintext: Buffer
         try {
           remotePlaintext = decryptFile(ciphertext, this.key!, iv, tag)
         } catch (err) {
@@ -1846,18 +2010,7 @@ export class SyncEngine {
 
     if (remoteFile.modifiedAt >= localFile.modifiedAt) {
       // Remote is newer — save local as conflict copy, then download remote
-      const ext = path.extname(relativePath)
-      const base = relativePath.slice(0, -ext.length)
-      const date = new Date().toISOString().split('T')[0]
-      const conflictPath = `${base}.sync-conflict-${date}${ext}`
-
-      const conflictAbsPath = path.join(this.vaultPath, conflictPath)
-
-      try {
-        await fs.copyFile(absPath, conflictAbsPath)
-      } catch {
-        // Local file might not exist
-      }
+      await this.saveConflictCopy(relativePath, await fs.readFile(absPath))
 
       // `downloadFile` WIRFT nicht bei jedem Fehlschlag: Server-Fehler, Timeout und die
       // Integritätsprüfung (Größe/Hash) liefern `null`. Wer das als reguläres Ende
@@ -1874,7 +2027,12 @@ export class SyncEngine {
         syncedHash: downloaded.hash
       }
     } else {
-      // Local is newer — upload local, remote becomes the conflict copy on other devices
+      // Local is newer. Die Serverfassung HIER sichern: das andere Gerät hat sie als abgeglichen
+      // vermerkt, lädt nur herunter und legt keine Kopie an. Vorher war sie still weg.
+      if (!remotePlaintext) {
+        throw new Error('Could not fetch the server copy, so it was not overwritten')
+      }
+      await this.saveConflictCopy(relativePath, remotePlaintext)
       const uploaded = await this.uploadFile(relativePath)
       localManifest.files[relativePath] = {
         ...localManifest.files[relativePath],

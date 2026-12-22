@@ -20,12 +20,12 @@ export interface GuardMessageInput {
   intentional: number
   /** Wie viele der unerklärten Löschungen der Server einzeln als gelöscht führt (nur `local`). */
   recordedOnServer: number
-  /** So viele Dateien würde ein erzwungener Lauf zusätzlich auf dem Server löschen. */
-  alsoRemote: number
+  /** So viele Dateien würde ein erzwungener Lauf zusätzlich in der Gegenrichtung löschen. */
+  alsoOther: number
 }
 
 export function buildGuardMessage(input: GuardMessageInput, language: SyncLanguage): string {
-  const { scope, unmatched, total, reason, renames, preserved, intentional, recordedOnServer, alsoRemote } = input
+  const { scope, unmatched, total, reason, renames, preserved, intentional, recordedOnServer, alsoOther } = input
   const de = language === 'de'
   const count = unmatched.length
   const share = total > 0 ? Math.round((count / total) * 100) : 0
@@ -56,17 +56,19 @@ export function buildGuardMessage(input: GuardMessageInput, language: SyncLangua
   if (scope === 'remote') {
     parts.push(de
       ? 'Meist ist die Vault-Kopie auf diesem Gerät unvollständig oder ihr Sync-Stand veraltet. ' +
-        'Hast du die Dateien selbst gelöscht, lass die Löschung mit „Sync erzwingen“ durch.'
+        'Sieh dir zuerst die Liste „Betroffene Dateien“ an. Nur wenn alle weg sollen, wähle „Sync erzwingen“.'
       : 'This usually points to a stale local manifest or an incomplete vault copy. ' +
-        'If you deleted these files on purpose, use Force Sync to let the deletion through.')
+        'Check the list "Affected files" first. Only if all of them should go, use Force Sync.')
   } else if (count > 0 && recordedOnServer === count) {
     parts.push(de
-      ? 'Sie wurden auf einem anderen Gerät gelöscht, der Server führt jede einzeln als gelöscht. ' +
-        'Hier wurde noch nichts gelöscht. War das Absicht, wähle „Sync erzwingen“: Die Dateien kommen in den Ordner .sync-trash. ' +
-        'War es ein Versehen, stelle sie zuerst unter „Gelöschte Dateien“ wieder her.'
-      : 'They were deleted on another device; the server lists each one as deleted. ' +
-        'Nothing was deleted here yet. If that was intended, use Force Sync: the files move to the .sync-trash folder. ' +
-        'If it was a mistake, restore them under "Deleted files" first.')
+      ? 'Der Server führt jede davon als gelöscht, meist wurden sie auf einem anderen Gerät gelöscht. ' +
+        'Hier wurde noch nichts gelöscht. Sieh dir zuerst die Liste „Betroffene Dateien“ unter dieser Meldung an. ' +
+        'Nur wenn alle weg sollen, wähle „Sync erzwingen“: Die Dateien kommen in den Ordner .sync-trash. ' +
+        'Im Zweifel erzwinge nichts und stelle sie unter „Gelöschte Dateien“ wieder her.'
+      : 'The server lists each one as deleted; usually they were deleted on another device. ' +
+        'Nothing was deleted here yet. Check the list "Affected files" below this message first. ' +
+        'Only if all of them should go, use Force Sync: the files move to the .sync-trash folder. ' +
+        'If in doubt, do not force it and restore them under "Deleted files".')
   } else {
     if (recordedOnServer > 0) {
       parts.push(de
@@ -74,17 +76,17 @@ export function buildGuardMessage(input: GuardMessageInput, language: SyncLangua
         : `Only ${recordedOnServer} of them are listed as deleted on the server; the others are missing without a record.`)
     }
     parts.push(de
-      ? 'Auf diesem Gerät wurde nichts gelöscht. Meist steckt ein Server- oder Verbindungsproblem dahinter. ' +
+      ? 'Auf diesem Gerät wurde nichts gelöscht. Dahinter kann ein Server- oder Verbindungsproblem stecken, oder das Gerät war länger als 90 Tage nicht verbunden. ' +
         'Prüfe die Verbindung und synchronisiere erneut.'
-      : 'Nothing was deleted locally. This usually points to a server or connection problem — ' +
-        'the remote side looked emptier than it is. Check the connection and sync again.')
+      : 'Nothing was deleted locally. This can be a server or connection problem, or this device was offline for more than 90 days. ' +
+        'Check the connection and sync again.')
   }
 
   // „Erzwingen" überspringt die Bremse in BEIDE Richtungen.
-  if (scope === 'local' && alsoRemote > 0) {
+  if (alsoOther > 0) {
     parts.push(de
-      ? `Achtung: „Sync erzwingen“ löscht zusätzlich ${alsoRemote} Datei(en) auf dem Server, die auf diesem Gerät fehlen.`
-      : `Note: Force Sync also deletes ${alsoRemote} file(s) on the server that are missing on this device.`)
+      ? `Achtung: „Sync erzwingen“ löscht zusätzlich ${alsoOther} Datei(en) ${scope === 'local' ? 'auf dem Server, die auf diesem Gerät fehlen' : 'auf diesem Gerät, die auf dem Server fehlen'}.`
+      : `Note: Force Sync also deletes ${alsoOther} file(s) ${scope === 'local' ? 'on the server that are missing on this device' : 'on this device that are missing on the server'}.`)
   }
 
   parts.push(`${de ? 'Zum Beispiel' : 'First'}: ${examples}`)

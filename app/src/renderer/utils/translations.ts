@@ -3156,6 +3156,10 @@ const translations = {
     'settings.sync.log.error': 'Fehler: {message}',
 
     // Sync - Deleted Files
+    'settings.sync.plan.title': 'Betroffene Dateien',
+    'settings.sync.plan.hint': 'Noch nichts davon wurde gelöscht. „Sync erzwingen“ gilt für diese Liste. Käme eine weitere Datei dazu, deren Inhalt sonst verloren wäre, fragt die App erneut.',
+    'settings.sync.plan.local': 'Hier löschen',
+    'settings.sync.plan.remote': 'Auf Server löschen',
     'settings.sync.deleted.title': 'Gelöschte Dateien',
     'settings.sync.deleted.load': 'Gelöschte Dateien laden',
     'settings.sync.deleted.empty': 'Keine gelöschten Dateien',
@@ -6867,6 +6871,10 @@ const translations = {
     'settings.sync.log.error': 'Error: {message}',
 
     // Sync - Deleted Files
+    'settings.sync.plan.title': 'Affected files',
+    'settings.sync.plan.hint': 'None of these has been deleted yet. Force Sync applies to this list. If another file whose content would be lost is added, the app asks again.',
+    'settings.sync.plan.local': 'Delete here',
+    'settings.sync.plan.remote': 'Delete on server',
     'settings.sync.deleted.title': 'Deleted files',
     'settings.sync.deleted.load': 'Load deleted files',
     'settings.sync.deleted.empty': 'No deleted files',

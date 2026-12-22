@@ -186,7 +186,8 @@ export interface SyncProgress {
 
 /** Eine einzelne Datei, die ein Lauf nicht übertragen konnte — mit Grund. */
 export interface SyncFailure {
-  kind: 'upload' | 'download' | 'conflict' | 'delete-remote' | 'kept-local'
+  /** `would-delete-*`: Löschplan, den die Löschbremse angehalten hat, noch nichts passiert. */
+  kind: 'upload' | 'download' | 'conflict' | 'delete-remote' | 'kept-local' | 'would-delete-local' | 'would-delete-remote'
   path: string
   reason: string
 }

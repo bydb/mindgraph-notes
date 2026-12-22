@@ -159,12 +159,19 @@ describe('diffManifests', () => {
     expect(diff.toDownload).toEqual(['ordner/x.md'])
   })
 
-  it('Server-Vermerk, aber hier nach einem Abgleich neu entstanden → hochladen', () => {
+  it('Server-Vermerk, Löschung hier schon vollzogen, Datei zurückgekehrt → hochladen', () => {
     const local = manifest({ 'zurueck.md': file('h1', { syncedAt: null }) })
-    const previousLocal = manifest({}, { lastSyncTime: 500 })
+    const previousLocal = manifest({}, { lastSyncTime: 500, tombstones: { 'zurueck.md': 400 } })
     const diff = diffManifests(local, manifest({}), previousLocal, { 'zurueck.md': { deletedAt: 999 } })
     expect(diff.toUpload).toEqual(['zurueck.md'])
     expect(diff.toDeleteLocal).toEqual([])
+  })
+
+  it('Server-Vermerk, dieses Gerät hatte die Datei nie → nach dem ersten Abgleich hochladen (agy F03)', () => {
+    const local = manifest({ 'neu.md': file('h1', { syncedAt: null }) })
+    const vermerk = { 'neu.md': { deletedAt: 999 } }
+    expect(diffManifests(local, manifest({}), manifest({}, { lastSyncTime: 500 }), vermerk).toUpload).toEqual(['neu.md'])
+    expect(diffManifests(local, manifest({}), manifest({}, { lastSyncTime: 0 }), vermerk).toDeleteLocal).toEqual(['neu.md'])
   })
 
   it('identische Hashes → keine Aktion, setzt aber syncedAt für künftige Löscherkennung', () => {

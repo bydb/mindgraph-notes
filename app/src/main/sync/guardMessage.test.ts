@@ -3,7 +3,7 @@ import { buildGuardMessage, type GuardMessageInput } from './guardMessage'
 
 const basis: GuardMessageInput = {
   scope: 'local', unmatched: ['a.md', 'b.md', 'c.md', 'd.md'], total: 8, reason: 'absolute',
-  renames: 0, preserved: 0, intentional: 0, recordedOnServer: 0, alsoRemote: 0
+  renames: 0, preserved: 0, intentional: 0, recordedOnServer: 0, alsoOther: 0
 }
 
 describe('Meldung der Löschbremse', () => {
@@ -25,7 +25,7 @@ describe('Meldung der Löschbremse', () => {
   })
 
   it('warnt, wenn Erzwingen auch auf dem Server löschen würde', () => {
-    expect(buildGuardMessage({ ...basis, recordedOnServer: 4, alsoRemote: 7 }, 'de')).toMatch(/zusätzlich 7 Datei/)
+    expect(buildGuardMessage({ ...basis, recordedOnServer: 4, alsoOther: 7 }, 'de')).toMatch(/zusätzlich 7 Datei/)
     expect(buildGuardMessage({ ...basis, recordedOnServer: 4 }, 'de')).not.toMatch(/Achtung/)
   })
 

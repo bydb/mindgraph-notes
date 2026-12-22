@@ -106,8 +106,12 @@ export const SyncSettingsTab: React.FC<{ t: TabTFn }> = ({ t }) => {
     download: t('settings.sync.failures.download'),
     conflict: t('settings.sync.failures.conflict'),
     'delete-remote': t('settings.sync.failures.deleteRemote'),
-    'kept-local': t('settings.sync.failures.keptLocal')
+    'kept-local': t('settings.sync.failures.keptLocal'),
+    'would-delete-local': t('settings.sync.plan.local'),
+    'would-delete-remote': t('settings.sync.plan.remote')
   }
+  // Ein Lauf liefert entweder den angehaltenen Löschplan oder Fehlschläge, nie beides.
+  const isPlan = syncState.syncFailures[0]?.kind.startsWith('would-delete') ?? false
 
   if (!syncState.syncEnabled) {
     return (
@@ -207,8 +211,8 @@ export const SyncSettingsTab: React.FC<{ t: TabTFn }> = ({ t }) => {
       )}
       {syncState.syncFailures.length > 0 && (
         <Card>
-          <Details title={`${t('settings.sync.failures.title')} · ${syncState.syncFailures.length}`} wide>
-            <p className="sui-autosave">{t('settings.sync.failures.hint')}</p>
+          <Details title={`${t(isPlan ? 'settings.sync.plan.title' : 'settings.sync.failures.title')} · ${syncState.syncFailures.length}`} wide>
+            <p className="sui-autosave">{t(isPlan ? 'settings.sync.plan.hint' : 'settings.sync.failures.hint')}</p>
             <div className="sui-list">
               {syncState.syncFailures.map((failure, i) => (
                 <div key={`${failure.kind}:${failure.path}:${i}`} className="sui-list-row">

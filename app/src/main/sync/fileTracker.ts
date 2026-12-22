@@ -163,7 +163,8 @@ async function walkDirectory(
   dirPath: string,
   basePath: string,
   files: Map<string, { absPath: string }>,
-  excludeConfig?: ExcludeConfig
+  excludeConfig?: ExcludeConfig,
+  unreadable?: Set<string>
 ): Promise<void> {
   let entries: Array<{ name: string; isDirectory: () => boolean; isFile: () => boolean }>
   try {
@@ -173,7 +174,10 @@ async function walkDirectory(
       isDirectory: () => e.isDirectory(),
       isFile: () => e.isFile()
     }))
-  } catch {
+  } catch (err) {
+    // Ein unlesbarer Ordner ist nicht leer. Nur ein inzwischen entfernter Unterordner zählt als weg.
+    const folder = path.relative(basePath, dirPath).replace(/\\/g, '/')
+    if (folder === '' || (err as NodeJS.ErrnoException).code !== 'ENOENT') unreadable?.add(folder === '' ? '' : `${folder}/`)
     return
   }
 
@@ -192,7 +196,7 @@ async function walkDirectory(
       const topDir = relativePath.split('/')[0]
       // Only recurse into known dirs or top-level non-hidden dirs
       if (INCLUDE_DIRS.has(topDir) || !entry.name.startsWith('.')) {
-        await walkDirectory(fullPath, basePath, files, excludeConfig)
+        await walkDirectory(fullPath, basePath, files, excludeConfig, unreadable)
       }
     } else if (entry.isFile()) {
       if (shouldInclude(relativePath, excludeConfig)) {
@@ -205,10 +209,12 @@ async function walkDirectory(
 export async function buildManifest(
   vaultPath: string,
   vaultId: string,
-  excludeConfig?: ExcludeConfig
+  excludeConfig?: ExcludeConfig,
+  /** Nimmt auf, was vorhanden, aber nicht lesbar ist: Dateien als Pfad, Ordner mit `/` am Ende, der ganze Vault als ''. */
+  unreadable?: Set<string>
 ): Promise<FileManifest> {
   const filesMap = new Map<string, { absPath: string }>()
-  await walkDirectory(vaultPath, vaultPath, filesMap, excludeConfig)
+  await walkDirectory(vaultPath, vaultPath, filesMap, excludeConfig, unreadable)
 
   const files: Record<string, FileInfo> = {}
 
@@ -225,8 +231,9 @@ export async function buildManifest(
         syncedAt: null,
         syncedHash: null
       }
-    } catch {
-      // Skip files that can't be read
+    } catch (err) {
+      // Überspringen, aber merken: „nicht lesbar" darf nie als „gelöscht" gelten.
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') unreadable?.add(relativePath)
     }
   }
 
@@ -235,6 +242,13 @@ export async function buildManifest(
     lastSyncTime: 0,
     vaultId
   }
+}
+
+export function isUnreadable(filePath: string, unreadable: Set<string>): boolean {
+  if (unreadable.size === 0) return false
+  if (unreadable.has('') || unreadable.has(filePath)) return true
+  for (const entry of unreadable) if (entry.endsWith('/') && filePath.startsWith(entry)) return true
+  return false
 }
 
 export interface ManifestDiff {
@@ -266,10 +280,6 @@ export function diffManifests(
   const tooLarge = (f: FileInfo | undefined): boolean =>
     maxUploadSize !== undefined && !!f && f.size > maxUploadSize
 
-  // Erst ein abgeschlossener Abgleich setzt lastSyncTime. Bewusst kein Zeitvergleich mit dem
-  // Vermerk: der trägt die Uhr des Servers.
-  const hasSyncedBefore = (previousLocal?.lastSyncTime ?? 0) > 0
-
   const allPaths = new Set([
     ...Object.keys(local.files),
     ...Object.keys(remote.files)
@@ -282,15 +292,22 @@ export function diffManifests(
     if (localFile && !remoteFile) {
       // Only exists locally
       if (localFile.syncedAt !== null) {
+        if (localFile.syncedHash != null && localFile.hash !== localFile.syncedHash) {
+          // Anderswo gelöscht, hier seit dem letzten Abgleich bearbeitet: bearbeitet schlägt
+          // gelöscht, sonst verschwände die neue Fassung ohne Meldung (Codex F05).
+          if (tooLarge(localFile)) skippedTooLarge.push(filePath)
+          else toUpload.push(filePath)
+          continue
+        }
         // Was previously synced, now deleted remotely
         toDeleteLocal.push(filePath)
-      } else if (serverTombstones?.[filePath] && !hasSyncedBefore) {
-        // Frisch verbundenes Gerät mit alter Vault-Kopie: der Server führt die Datei als
-        // gelöscht, also nicht wiederbeleben. Hat das Gerät dagegen schon abgeglichen und
-        // kennt den Pfad nicht, ist die Datei SEITDEM hier entstanden (zurückverschoben,
-        // wiederhergestellt, neu angelegt). Dann ist der Vermerk älter als sie und der
-        // Upload nimmt ihn zurück. Vorher räumte „Sync erzwingen" beide Orte leer
-        // (60 Notizen im Sync-Test 22.12.2026).
+      } else if (serverTombstones?.[filePath] && !previousLocal?.lastSyncTime) {
+        // Erster Abgleich dieses Geräts und der Server führt die Datei als gelöscht: ein alter
+        // Stand, nicht wiederbeleben. Danach gilt: dieses Gerät hatte die Datei nie abgeglichen,
+        // also ist sie neu oder zurückgekehrt und geht hoch. Ausnahmen über Vermerke räumten
+        // neue Notizen auf dem Zweitgerät still weg (agy F03) oder leerten beide Orte (60
+        // Notizen, Sync-Test 12/2026). Kommt dabei etwas Gelöschtes zurück, ist das sichtbar und
+        // kostet nichts: der Server hebt die gelöschte Fassung auf (deleted_versions).
         toDeleteLocal.push(filePath)
       } else if (tooLarge(localFile)) {
         // Zu groß für einen Upload — melden statt in die Queue (s. skippedTooLarge)
@@ -311,6 +328,11 @@ export function diffManifests(
       // Only exists remotely — was it previously synced locally and then deleted by the user?
       const previousFile = previousLocal?.files[filePath]
       if (previousFile && previousFile.syncedAt !== null) {
+        if (previousFile.syncedHash != null && remoteFile.hash !== previousFile.syncedHash) {
+          // Hier gelöscht, anderswo seitdem bearbeitet: die neue Fassung kennt dieses Gerät nicht.
+          toDownload.push(filePath)
+          continue
+        }
         // File was synced before but deleted locally → delete on server
         toDeleteRemote.push(filePath)
       } else {
@@ -360,6 +382,38 @@ export function diffManifests(
   }
 
   return { toUpload, toDownload, conflicts, toDeleteLocal, toDeleteRemote, skippedTooLarge }
+}
+
+/**
+ * Schützt die letzte Kopie über beide Löschrichtungen hinweg, auch bei „Sync erzwingen".
+ *
+ * Soll derselbe Inhalt lokal (Pfad p) UND auf dem Server (Pfad q) verschwinden und bliebe
+ * sonst nirgends, wurde er hier von q nach p bewegt. p geht dann hoch, statt in den
+ * Papierkorb; q fällt danach regulär weg (Codex F01).
+ *
+ * @returns die vor der lokalen Löschung bewahrten Pfade.
+ */
+export function rescueLastCopies(diff: ManifestDiff, local: FileManifest, remote: FileManifest, maxUploadSize?: number): string[] {
+  if (diff.toDeleteLocal.length === 0 || diff.toDeleteRemote.length === 0) return []
+  // Was gleich überschrieben wird, überlebt nicht (F15).
+  const goneLocally = new Set([...diff.toDeleteLocal, ...diff.toDownload, ...diff.conflicts])
+  const surviving = new Set<string>()
+  for (const [p, info] of Object.entries(local.files)) if (!goneLocally.has(p)) surviving.add(info.hash)
+  for (const p of diff.toDownload) surviving.add(remote.files[p].hash)
+  const leavingServer = new Set(diff.toDeleteRemote.map(p => remote.files[p].hash))
+
+  const rescued = diff.toDeleteLocal.filter(p => {
+    const hash = local.files[p].hash
+    return leavingServer.has(hash) && !surviving.has(hash)
+  })
+  if (rescued.length === 0) return []
+  const rescuedSet = new Set(rescued)
+  diff.toDeleteLocal = diff.toDeleteLocal.filter(p => !rescuedSet.has(p))
+  for (const p of rescued) {
+    if (maxUploadSize !== undefined && local.files[p].size > maxUploadSize) diff.skippedTooLarge.push(p)
+    else diff.toUpload.push(p)
+  }
+  return rescued
 }
 
 /**
