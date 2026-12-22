@@ -1,3 +1,5 @@
+import { reportMoveException, withMoveFeedback } from '../../utils/moveFeedback'
+import { useTabStore } from '../../stores/tabStore'
 import React, { useCallback, useMemo, useEffect, useState, memo, useRef } from 'react'
 import ReactFlow, {
   Node,
@@ -1009,14 +1011,14 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
   const selectNote = useNotesStore((s) => s.selectNote)
   const selectPdf = useNotesStore((s) => s.selectPdf)
   const updateNote = useNotesStore((s) => s.updateNote)
-  const updateNotePath = useNotesStore((s) => s.updateNotePath)
+  const applyVaultMoves = useNotesStore((s) => s.applyVaultMoves)
   const removeNote = useNotesStore((s) => s.removeNote)
   const addNote = useNotesStore((s) => s.addNote)
   const setFileTree = useNotesStore((s) => s.setFileTree)
   const vaultPath = useNotesStore((s) => s.vaultPath)
   const fileTree = useNotesStore((s) => s.fileTree)
 
-  const { positions, manualEdges, labels, viewport, setNodePosition, setViewport, addManualEdge, removeManualEdge, setNodeColor, setNodeSize, setNodeDimensions, removeNodePosition, addLabel, updateLabel, removeLabel } = useGraphStore()
+  const { positions, manualEdges, labels, viewport, setNodePosition, setViewport, addManualEdge, removeManualEdge, setNodeColor, setNodeSize, setNodeDimensions, addLabel, updateLabel, removeLabel } = useGraphStore()
 
   const {
     viewMode,
@@ -1381,40 +1383,36 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
     const newId = generateNoteId(newRelativePath)
 
     try {
-      // Datei umbenennen
-      const result = await window.electronAPI.renameFile(oldPath, newFullPath)
-      if (result.success) {
-        // Content aktualisieren (Titel in der Datei ändern)
-        const content = await window.electronAPI.readFile(newFullPath)
-        const newContent = content.replace(/^# .+$/m, `# ${newTitle}`)
-        await window.electronAPI.writeFile(newFullPath, newContent)
-
-        // Position von alter ID zu neuer ID migrieren
-        const oldPosition = positions[noteId]
-        if (oldPosition) {
-          setNodePosition(newId, oldPosition.x, oldPosition.y)
-          if (oldPosition.color) setNodeColor(newId, oldPosition.color)
-          if (oldPosition.width && oldPosition.height) {
-            setNodeDimensions(newId, oldPosition.width, oldPosition.height)
-          }
-          // Alte Position entfernen
-          removeNodePosition(noteId)
+      const move = { oldPath: note.path, newPath: newRelativePath, isDir: false }
+      const refresh = await withMoveFeedback([move], t, async record => {
+        const result = await window.electronAPI.renameFile(oldPath, newFullPath)
+        if (useNotesStore.getState().vaultPath !== vaultPath) return false
+        record(result, newRelativePath)
+        if (!result.success) return result.targetTrashed
+        let newContent: string
+        try {
+          const content = await window.electronAPI.readFile(newFullPath)
+          newContent = content.replace(/^# .+$/m, () => `# ${newTitle}`)
+          await window.electronAPI.writeFile(newFullPath, newContent)
+        } catch (error) {
+          // Der Pfadwechsel ist bereits erfolgt, auch wenn die H1 unverändert bleibt.
+          if (useNotesStore.getState().vaultPath === vaultPath) applyVaultMoves([move])
+          throw error
         }
-
-        // Notiz im Store aktualisieren mit neuer ID
-        updateNotePath(noteId, newRelativePath, newId)
-
-        // Content separat aktualisieren
-        updateNote(newId, { content: newContent })
-
-        // Dateibaum aktualisieren
-        const tree = await window.electronAPI.readDirectory(vaultPath)
-        setFileTree(tree)
-      }
+        if (useNotesStore.getState().vaultPath !== vaultPath) return false
+        applyVaultMoves([move])
+        updateNote(newId, { content: newContent, title: newTitle })
+        useTabStore.getState().updateTabTitle(newId, newTitle)
+        return true
+      })
+      if (!refresh) return
     } catch (error) {
       console.error('Fehler beim Umbenennen:', error)
+      reportMoveException(error, newRelativePath, t)
     }
-  }, [vaultPath, notes, positions, updateNotePath, updateNote, setFileTree, setNodePosition, setNodeColor, setNodeDimensions, removeNodePosition])
+    const tree = await window.electronAPI.readDirectory(vaultPath)
+    if (useNotesStore.getState().vaultPath === vaultPath) setFileTree(tree)
+  }, [vaultPath, notes, applyVaultMoves, updateNote, setFileTree, t])
 
   // Bearbeitungsmodus beenden
   const handleEditingDone = useCallback(() => {

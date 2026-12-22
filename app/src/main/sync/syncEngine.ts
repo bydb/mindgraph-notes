@@ -22,6 +22,10 @@ import type { SyncFailure, SyncProgress, SyncResult } from '../../shared/types'
 
 type SyncStatus = SyncProgress['status']
 
+// Festes Fenster: bündelt Watcher-Serien, ohne bei Dauerbetrieb den
+// ersten Upload immer weiter hinauszuschieben. Ab 51 Pfaden lohnt der Diff.
+const LIVE_WINDOW_MS = 350
+const LIVE_LIMIT = 50
 const PARALLEL_UPLOADS = 5
 const PARALLEL_DOWNLOADS = 5
 
@@ -155,10 +159,23 @@ export class SyncEngine {
   private excludeConfig: { folders: string[]; extensions: string[] } = { folders: [], extensions: [] }
   /** Pfade, deren Upload noch aussteht (Sync lief / Push für denselben Pfad lief / Fehler). */
   private pendingPushes: Set<string> = new Set()
-  /** Pfade mit gerade laufendem Push — verhindert parallele Uploads derselben Datei. */
-  private pushInFlight: Set<string> = new Set()
-  /** Reentranz-Sperre für drainPendingPushes(). */
-  private draining: boolean = false
+  private draining = false
+  private suspended = false
+  private pushWindow?: { timer: ReturnType<typeof setTimeout>, done: Promise<void>, finish: () => void }
+  private activeBatch?: Promise<void>
+  private syncFinished?: Promise<void>
+  private manifestWrites: Promise<void> = Promise.resolve()
+
+  private persistManifest(): Promise<void> {
+    const vault = this.vaultPath
+    const manifest = this.manifest
+    if (!manifest) return Promise.resolve()
+    // Ein Fehler erreicht den Aufrufer, sperrt aber nicht alle späteren Fassungen.
+    const write = this.manifestWrites.then(() => this.destroyed ? undefined : saveManifest(vault, manifest, () => !this.destroyed))
+    this.manifestWrites = write.catch(() => {})
+    return write
+  }
+
   /**
    * Wird vor jedem Überschreiben durch einen Download aufgerufen (Backup).
    * Gesetzt von index.ts, wo die abgesicherte Schreibgrenze liegt.
@@ -188,9 +205,9 @@ export class SyncEngine {
    * durch die Bremse — genau dort ist sie gewollt.
    */
   async registerIntentionalDeletion(relativePaths: string[], kind: 'file' | 'directory'): Promise<void> {
-    if (!this.manifest || relativePaths.length === 0) return
+    if (this.destroyed || !this.manifest || relativePaths.length === 0) return
     addConfirmedDeletions(this.manifest, relativePaths, kind, Date.now())
-    await saveManifest(this.vaultPath, this.manifest)
+    await this.persistManifest()
   }
 
   /**
@@ -200,7 +217,7 @@ export class SyncEngine {
    */
   private consumeConfirmedDeletions(remoteManifest: FileManifest, deletedPaths: string[]): void {
     const confirmed = this.manifest?.confirmedDeletions
-    if (!confirmed) return
+    if (this.destroyed || !confirmed) return
 
     for (const p of deletedPaths) delete confirmed.paths[p]
 
@@ -379,6 +396,7 @@ export class SyncEngine {
     relayUrl: string,
     activationCode: string = ''
   ): Promise<{ vaultId: string }> {
+    if (this.destroyed) throw new Error('Sync beendet')
     this.vaultPath = vaultPath
     this.relayUrl = relayUrl
     this.activationCode = activationCode
@@ -393,7 +411,7 @@ export class SyncEngine {
       vaultId: this.vaultId
     }
 
-    await saveManifest(vaultPath, this.manifest)
+    await this.persistManifest()
 
     return { vaultId: this.vaultId }
   }
@@ -414,6 +432,7 @@ export class SyncEngine {
     activationCode: string = ''
   ): Promise<boolean> {
     this.validateVaultId(vaultId)
+    if (this.destroyed) throw new Error('Sync beendet')
     this.vaultPath = vaultPath
     this.relayUrl = relayUrl
     this.activationCode = activationCode
@@ -421,6 +440,7 @@ export class SyncEngine {
     this.key = deriveKey(passphrase, this.vaultId)
 
     const loaded = await loadManifest(vaultPath)
+    if (this.destroyed) return false
 
     if (loaded && loaded.vaultId === this.vaultId) {
       // Same vault — keep syncedAt values and tombstones (reconnecting to same vault)
@@ -438,7 +458,7 @@ export class SyncEngine {
       }
     }
 
-    await saveManifest(vaultPath, this.manifest)
+    await this.persistManifest()
     return true
   }
 
@@ -678,7 +698,7 @@ export class SyncEngine {
   private handleServerMessage(msg: ServerMessage): void {
     switch (msg.type) {
       case 'notify':
-        if ((msg.event === 'file-changed' || msg.event === 'file-deleted') && !this.syncing) {
+        if ((msg.event === 'file-changed' || msg.event === 'file-deleted') && !this.suspended && !this.syncing) {
           // Another client changed or deleted a file, trigger debounced sync
           this.debouncedSync()
         }
@@ -699,11 +719,13 @@ export class SyncEngine {
   }
 
   private debouncedSync(): void {
-    if (this.syncing) return
+    if (this.destroyed || this.syncing || this.suspended) return
     if (this.syncDebounceTimer) {
       clearTimeout(this.syncDebounceTimer)
     }
     this.syncDebounceTimer = setTimeout(() => {
+      this.syncDebounceTimer = null
+      if (this.suspended || this.destroyed) return
       this.sync().catch(err => {
         console.error('[Sync] Auto-sync failed:', err)
       })
@@ -721,14 +743,27 @@ export class SyncEngine {
       return { success: false, uploaded: 0, downloaded: 0, conflicts: 0, error: 'Sync not initialized' }
     }
 
+    if (this.suspended) {
+      return { success: false, uploaded: 0, downloaded: 0, conflicts: 0, error: 'Sync pausiert' }
+    }
+
     // Prevent concurrent syncs
     if (this.syncing) {
       return { success: false, uploaded: 0, downloaded: 0, conflicts: 0, error: 'Sync already in progress' }
     }
 
     this.syncing = true
+    // Der Scan übernimmt alle bereits bekannten Pfade. Nur neue Meldungen
+    // während des Laufs werden im finally separat nachgezogen.
+    this.cancelPushWindow()
+    this.pendingPushes.clear()
+    let finish!: () => void
+    this.syncFinished = new Promise<void>(resolve => { finish = resolve })
 
     try {
+      // Keine Live-Acks mehr zwischen Scan und Austausch des Manifests.
+      if (this.activeBatch) await this.activeBatch
+      if (this.destroyed) throw new Error('Sync beendet')
       // Ensure connection
       if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
         await this.connect()
@@ -742,7 +777,7 @@ export class SyncEngine {
       const currentManifest = await buildManifest(this.vaultPath, this.vaultId, this.excludeConfig)
 
       // Merge with saved manifest to preserve syncedAt timestamps
-      if (this.manifest) {
+      if (!this.destroyed && this.manifest) {
         for (const [filePath, info] of Object.entries(this.manifest.files)) {
           if (currentManifest.files[filePath]) {
             currentManifest.files[filePath].syncedAt = info.syncedAt
@@ -756,6 +791,7 @@ export class SyncEngine {
 
       // Get remote manifest
       const remoteManifest = await this.getRemoteManifest()
+      if (this.destroyed) throw new Error('Sync beendet')
 
       // Filter out excluded files from remote manifest and saved manifest
       // so they are completely invisible to the diff algorithm
@@ -764,7 +800,7 @@ export class SyncEngine {
           delete remoteManifest.files[filePath]
         }
       }
-      if (this.manifest) {
+      if (!this.destroyed && this.manifest) {
         for (const filePath of Object.keys(this.manifest.files)) {
           if (!isSyncable(filePath, this.excludeConfig)) {
             delete this.manifest.files[filePath]
@@ -1153,7 +1189,7 @@ export class SyncEngine {
         }
         remoteDeleted.push(filePath)
         // Remove from saved manifest and add tombstone so re-uploads get deleted again
-        if (this.manifest) {
+        if (!this.destroyed && this.manifest) {
           delete this.manifest.files[filePath]
           if (!this.manifest.tombstones) this.manifest.tombstones = {}
           this.manifest.tombstones[filePath] = Date.now()
@@ -1267,8 +1303,9 @@ export class SyncEngine {
 
       // Update manifest
       currentManifest.lastSyncTime = Date.now()
+      if (this.destroyed) throw new Error('Sync beendet')
       this.manifest = currentManifest
-      await saveManifest(this.vaultPath, this.manifest)
+      await this.persistManifest()
 
       const uploadedCount = diff.toUpload.length - uploadFailures.length
       const downloadedCount = diff.toDownload.length - downloadFailures.length
@@ -1360,13 +1397,9 @@ export class SyncEngine {
       return { success: false, uploaded: 0, downloaded: 0, conflicts: 0, error }
     } finally {
       this.syncing = false
-      // Änderungen, die während des Laufs eingegangen sind, jetzt nachholen —
-      // sie wurden vorher stillschweigend fallengelassen.
-      if (!this.destroyed) {
-        void this.drainPendingPushes().catch(err => {
-          console.error('[Sync] Nachträglicher Push fehlgeschlagen:', err)
-        })
-      }
+      this.syncFinished = undefined
+      finish()
+      if (this.pendingPushes.size) void this.schedulePushes()
     }
   }
 
@@ -1657,7 +1690,7 @@ export class SyncEngine {
       size: plaintext.length,
       modifiedAt: await this.mtimeOf(absPath)
     }
-    if (this.manifest) {
+    if (!this.destroyed && this.manifest) {
       this.manifest.files[relativePath] = {
         ...downloaded,
         syncedAt: Date.now(),
@@ -1722,7 +1755,7 @@ export class SyncEngine {
       return null
     }
 
-    if (this.manifest) {
+    if (!this.destroyed && this.manifest) {
       this.manifest.files[relativePath] = {
         ...uploaded,
         syncedAt: Date.now(),
@@ -2127,24 +2160,55 @@ export class SyncEngine {
    *    niemand kam je darauf zurück.
    */
   async pushFile(relativePath: string): Promise<void> {
-    if (!this.key || !this.ws || this.ws.readyState !== WebSocket.OPEN) return
+    if (this.destroyed || !this.key || this.suspended) return
+    if (!this.syncing && this.ws?.readyState !== WebSocket.OPEN) return
+    if (!isSyncable(relativePath, this.excludeConfig)) return
+    this.pendingPushes.add(relativePath)
+    if (this.syncing || this.draining) return
+    await this.schedulePushes()
+  }
 
-    if (this.syncing || this.pushInFlight.has(relativePath)) {
-      this.pendingPushes.add(relativePath)
-      return
+  private schedulePushes(): Promise<void> {
+    if (this.destroyed || this.suspended || this.syncing) return Promise.resolve()
+    if (this.pushWindow) return this.pushWindow.done
+    let finish!: () => void
+    const done = new Promise<void>(resolve => { finish = resolve })
+    const timer = setTimeout(() => {
+      this.pushWindow = undefined
+      void this.drainPendingPushes().catch(error => {
+        console.error('[Sync] Nachträglicher Push fehlgeschlagen:', error)
+      }).finally(finish)
+    }, LIVE_WINDOW_MS)
+    this.pushWindow = { timer, done, finish }
+    return done
+  }
+
+  private cancelPushWindow(): void {
+    if (!this.pushWindow) return
+    clearTimeout(this.pushWindow.timer)
+    this.pushWindow.finish()
+    this.pushWindow = undefined
+  }
+
+  async suspendLivePush(): Promise<void> {
+    this.suspended = true
+    this.cancelPushWindow()
+    if (this.syncDebounceTimer) {
+      clearTimeout(this.syncDebounceTimer)
+      this.syncDebounceTimer = null
     }
+    // Das Flag sperrt bereits alle neuen Einstiege. Auch ein Voll-Sync
+    // aus dem Live-Fenster muss vor dem ersten Dateieingriff fertig sein.
+    await Promise.all([this.activeBatch, this.syncFinished])
+  }
 
-    const erfolgreich = await this.pushOnce(relativePath)
-    if (!erfolgreich) this.pendingPushes.add(relativePath)
-
-    // Direkt nachfassen, statt auf den nächsten vollen Sync zu warten. Sonst zeigt das
-    // andere Gerät bis zum nächsten Auto-Sync (Minuten) noch den alten Stand — genau
-    // das Symptom, um das es hier geht. Läuft ein Sync, übernimmt dessen finally.
-    // Ein gerade gescheiterter Pfad wird ausgenommen: der Server hat eben abgelehnt,
-    // ein sofortiger zweiter Versuch kostet nur eine weitere Übertragung.
-    if (!this.syncing) {
-      await this.drainPendingPushes(erfolgreich ? undefined : relativePath)
-    }
+  async resumeAndSync(): Promise<SyncResult> {
+    while (this.syncFinished) await this.syncFinished
+    // Der Vollscan umfasst auch sämtliche vor und während der Pause
+    // eingegangenen Änderungen. Neue Ereignisse landen im nächsten Fenster.
+    this.pendingPushes.clear()
+    this.suspended = false
+    return this.sync()
   }
 
   /**
@@ -2156,7 +2220,6 @@ export class SyncEngine {
   private async pushOnce(relativePath: string): Promise<boolean> {
     if (!this.key || !this.ws || this.ws.readyState !== WebSocket.OPEN) return false
 
-    this.pushInFlight.add(relativePath)
     try {
       // Gleiche Größen-Schranke wie im Sync-Diff — pushFile umgeht diffManifests,
       // darf die WS-Verbindung aber genauso wenig am Server-Payload-Limit killen.
@@ -2170,13 +2233,12 @@ export class SyncEngine {
         return true
       }
       const uploaded = await this.uploadFile(relativePath)
-      if (this.manifest) {
+      if (!this.destroyed && this.manifest) {
         this.manifest.files[relativePath] = {
           ...uploaded,
           syncedAt: Date.now(),
           syncedHash: uploaded.hash
         }
-        await saveManifest(this.vaultPath, this.manifest)
       }
       return true
     } catch (err) {
@@ -2184,8 +2246,6 @@ export class SyncEngine {
       // Das Manifest bleibt unangetastet — der nächste Versuch sieht die Datei
       // weiterhin als lokal geändert (syncedHash zeigt noch auf den alten Stand).
       return false
-    } finally {
-      this.pushInFlight.delete(relativePath)
     }
   }
 
@@ -2201,31 +2261,43 @@ export class SyncEngine {
    * ein dauerhaft scheiternder Pfad die Schleife endlos am Leben. Sie kommen am Ende
    * zurück in die Vormerkung und damit in den nächsten Push oder Auto-Sync.
    */
-  private async drainPendingPushes(bereitsGescheitert?: string): Promise<void> {
+  private async drainPendingPushes(): Promise<void> {
     if (this.draining) return
     this.draining = true
-    const zurueckgestellt = new Set<string>()
-    if (bereitsGescheitert) zurueckgestellt.add(bereitsGescheitert)
+    const failed = new Set<string>()
     try {
-      while (this.pendingPushes.size > 0 && !this.destroyed && !this.syncing) {
-        const paths = [...this.pendingPushes]
-        this.pendingPushes.clear()
-        for (const relativePath of paths) {
-          if (zurueckgestellt.has(relativePath)) continue
-          if (this.destroyed || this.syncing) {
-            zurueckgestellt.add(relativePath)
-            continue
-          }
-          if (!(await this.pushOnce(relativePath))) zurueckgestellt.add(relativePath)
+      while (this.pendingPushes.size && !this.destroyed && !this.syncing && !this.suspended) {
+        if (this.pendingPushes.size > LIVE_LIMIT) {
+          failed.clear()
+          this.pendingPushes.clear()
+          // Ausschließlich normaler Sync mit Löschbremse. Sein finally
+          // übernimmt die während des Scans neu hinzugekommenen Pfade.
+          await this.sync()
+          return
         }
-        // Was in dieser Runde scheiterte, darf die Schleife nicht am Leben halten.
-        // Eine zwischenzeitlich NEU eingetroffene Änderung desselben Pfads geht damit
-        // nicht verloren: der Pfad landet unten wieder in der Vormerkung.
-        for (const relativePath of zurueckgestellt) this.pendingPushes.delete(relativePath)
+        const paths = [...this.pendingPushes].slice(0, PARALLEL_UPLOADS)
+        for (const p of paths) this.pendingPushes.delete(p)
+        this.activeBatch = this.pushBatch(paths, failed)
+        await this.activeBatch
+        this.activeBatch = undefined
+        for (const p of failed) this.pendingPushes.delete(p)
       }
     } finally {
-      for (const relativePath of zurueckgestellt) this.pendingPushes.add(relativePath)
+      this.activeBatch = undefined
+      if (!this.destroyed && !this.syncing) for (const p of failed) this.pendingPushes.add(p)
       this.draining = false
+    }
+  }
+
+  private async pushBatch(paths: string[], failed: Set<string>): Promise<void> {
+    const results = await Promise.all(paths.map(p => this.pushOnce(p)))
+    paths.forEach((p, i) => { if (!results[i]) failed.add(p) })
+    if (this.destroyed || !results.some(Boolean)) return
+    try {
+      await this.persistManifest()
+    } catch (error) {
+      console.error('[Sync] Manifest nicht gespeichert:', error)
+      for (const p of paths) failed.add(p)
     }
   }
 
@@ -2234,7 +2306,7 @@ export class SyncEngine {
     this.autoSyncInterval = setInterval(() => {
       // Retry from 'error' too — otherwise one failed sync wedges the status red
       // forever (the timer would never fire again). sync() reconnects if needed.
-      if ((this.status === 'idle' || this.status === 'error') && !this.syncing) {
+      if ((this.status === 'idle' || this.status === 'error') && !this.suspended && !this.destroyed && !this.syncing) {
         this.sync().catch(err => {
           console.error('[Sync] Periodic sync failed:', err)
         })
@@ -2250,6 +2322,8 @@ export class SyncEngine {
   }
 
   disconnect(): void {
+    this.cancelPushWindow()
+    this.pendingPushes.clear()
     this.destroyed = true  // SAFETY: immediately block all file operations
     this.intentionalDisconnect = true
     this.syncing = false

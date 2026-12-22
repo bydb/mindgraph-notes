@@ -580,9 +580,11 @@ export async function loadManifest(vaultPath: string): Promise<FileManifest | nu
 
 export async function saveManifest(
   vaultPath: string,
-  manifest: FileManifest
+  manifest: FileManifest,
+  mayWrite: () => boolean = () => true
 ): Promise<void> {
   const manifestPath = path.join(vaultPath, MANIFEST_FILE)
   await fs.mkdir(path.dirname(manifestPath), { recursive: true })
+  if (!mayWrite()) return // Die Engine kann während mkdir getrennt worden sein.
   await fs.writeFile(manifestPath, JSON.stringify(manifest, null, 2), 'utf-8')
 }

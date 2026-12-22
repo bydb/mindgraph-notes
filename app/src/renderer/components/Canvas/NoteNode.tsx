@@ -1,3 +1,4 @@
+import { inlineEditHandlers } from '../../utils/inlineEdit'
 import React, { memo, useState, useRef, useEffect } from 'react'
 import { Handle, Position, type NodeProps, NodeResizer } from 'reactflow'
 import type { Note } from '../../../shared/types'
@@ -180,16 +181,9 @@ export const NoteNode: React.FC<NodeProps<NoteNodeData>> = memo(({ data, selecte
     }
   }
 
-  const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Enter') {
-      e.preventDefault()
-      handleSave()
-    } else if (e.key === 'Escape') {
-      setEditValue(title)
-      if (onEditingDone) {
-        onEditingDone(note.id)
-      }
-    }
+  const cancelEditing = () => {
+    setEditValue(title)
+    onEditingDone?.(note.id)
   }
 
   // Farb-Styling bestimmen
@@ -240,8 +234,7 @@ export const NoteNode: React.FC<NodeProps<NoteNodeData>> = memo(({ data, selecte
               className="note-node-title-input"
               value={editValue}
               onChange={(e) => setEditValue(e.target.value)}
-              onBlur={handleSave}
-              onKeyDown={handleKeyDown}
+              {...inlineEditHandlers(handleSave, cancelEditing)}
               onClick={(e) => e.stopPropagation()}
             />
           ) : (

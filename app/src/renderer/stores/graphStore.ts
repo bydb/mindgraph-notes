@@ -382,7 +382,7 @@ export const useGraphStore = create<GraphState>()(
 )
 
 // Auto-Save mit Debounce (500ms)
-function scheduleSave() {
+export function scheduleSave() {
   if (saveTimeout) {
     clearTimeout(saveTimeout)
   }
@@ -392,7 +392,7 @@ function scheduleSave() {
 }
 
 // Speichern vor dem Schließen
-if (typeof window !== 'undefined') {
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
   window.addEventListener('beforeunload', () => {
     const state = useGraphStore.getState()
     if (state.isDirty && state.vaultPath) {

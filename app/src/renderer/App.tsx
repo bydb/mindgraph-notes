@@ -147,7 +147,7 @@ const ViewModeButton: React.FC<{
 const App: React.FC = () => {
   const showTabArea = useUIStore(state => state.showTabArea)
   const { viewMode, setViewMode, toggleSidebar, sidebarVisible, splitPosition, setSplitPosition, sidebarWidth, setSidebarWidth, theme, setTheme, accentColor, backgroundColor, fontFamily, setPendingTemplateInsert, textSplitEnabled, setTextSplitEnabled, textSplitPosition, setTextSplitPosition, smartConnectionsEnabled, notesChatEnabled, flashcardsEnabled, semanticScholarEnabled, customLogo, customAccentColor, customBackgroundColorLight, customBackgroundColorDark, setHelpGuideOpen, taskExcludedFolders, taskIncludedFolders } = useUIStore()
-  const { notes, vaultPath, selectNote, selectedPdfPath, selectedImagePath, selectedOfficePath, selectedOfficeType, secondarySelectedNoteId, navigateBack, navigateForward, selectedNoteId, noteSelectionNonce, pdfRevision } = useNotesStore()
+  const { notes, vaultPath, selectNote, selectedPdfPath, selectedImagePath, selectedOfficePath, selectedOfficeType, secondarySelectedNoteId, navigateBack, navigateForward, selectedNoteId, noteSelectionNonce, viewerSelectionNonce, pdfRevision } = useNotesStore()
   const { tabs, activeTabId } = useTabStore()
   const activeTab = tabs.find(t => t.id === activeTabId)
   const { t, language } = useTranslation()
@@ -833,21 +833,13 @@ const App: React.FC = () => {
   // in den Editor — sah aus wie ein Dashboard-Crash. Daher: wenn sich selectedNoteId seit dem
   // letzten Lauf nicht geändert hat, ist der Re-Run nur ein notes-Update — dann darf ein
   // bewusst aktiver Non-Editor-Tab (Dashboard, Canvas, Code) nicht überschrieben werden.
-  const lastSelectedNoteIdRef = useRef<string | null>(null)
+  // Nur Auswahl und Verlauf erhöhen die Nonce. Eine neue ID durch
+  // Verschieben darf keinen verdeckten Editor aktivieren.
   const lastSelectionNonceRef = useRef(0)
   useEffect(() => {
-    if (!selectedNoteId) {
-      lastSelectedNoteIdRef.current = null
-      lastSelectionNonceRef.current = noteSelectionNonce
-      return
-    }
-    // „Bewusste Auswahl" = neue Notiz ODER erneuter selectNote-Aufruf (Nonce-Bump) — Letzteres
-    // deckt den Klick auf die BEREITS ausgewählte Notiz ab, während ein Plugin-/Dashboard-Tab
-    // den Editor verdeckt (vorher No-op: selectedNoteId änderte sich nicht → Effekt feuerte nie).
-    const selectionChanged = lastSelectedNoteIdRef.current !== selectedNoteId
-      || lastSelectionNonceRef.current !== noteSelectionNonce
-    lastSelectedNoteIdRef.current = selectedNoteId
+    const selectionChanged = lastSelectionNonceRef.current !== noteSelectionNonce
     lastSelectionNonceRef.current = noteSelectionNonce
+    if (!selectedNoteId) return
 
     const { tabs: currentTabs, activeTabId: currentActiveTabId, openEditorTab: openTab } = useTabStore.getState()
 
@@ -876,15 +868,11 @@ const App: React.FC = () => {
   // .md entkommt dem Schatten, weil es einen Editor-Tab aktiv macht (Effekt oben).
   // Symmetrisch dazu: bei NEUER Viewer-Auswahl aus einem verdeckenden Tab heraus auf
   // einen Editor-Tab schalten (sonst keinen aktiven Tab), damit der Viewer sichtbar wird.
-  const lastViewerSelectionRef = useRef<string | null>(null)
+  const lastViewerSelectionRef = useRef(0)
   useEffect(() => {
-    const sel = selectedPdfPath || selectedImagePath || selectedOfficePath
-    if (!sel) {
-      lastViewerSelectionRef.current = null
-      return
-    }
-    if (lastViewerSelectionRef.current === sel) return // nur bei neuer Auswahl reagieren
-    lastViewerSelectionRef.current = sel
+    if (lastViewerSelectionRef.current === viewerSelectionNonce) return
+    lastViewerSelectionRef.current = viewerSelectionNonce
+    if (!selectedPdfPath && !selectedImagePath && !selectedOfficePath) return
 
     const { tabs: currentTabs, activeTabId: currentActiveTabId, setActiveTab } = useTabStore.getState()
     const activeTab = currentTabs.find(t => t.id === currentActiveTabId)
@@ -900,7 +888,7 @@ const App: React.FC = () => {
     const editorTab = [...currentTabs].reverse().find(t => t.type === 'editor')
     if (editorTab) setActiveTab(editorTab.id)
     else useTabStore.setState({ activeTabId: null })
-  }, [selectedPdfPath, selectedImagePath, selectedOfficePath])
+  }, [selectedPdfPath, selectedImagePath, selectedOfficePath, viewerSelectionNonce])
 
   // Theme auf document anwenden
   useEffect(() => {

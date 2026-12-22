@@ -1,3 +1,4 @@
+import type { FileStatsResult } from '../shared/types'
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import { isUpdateCheckDisabledByEnv } from '../shared/updateCheckPolicy'
 
@@ -63,7 +64,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   showInFolder: (filePath: string) => ipcRenderer.invoke('show-in-folder', filePath),
   promptNewNote: () => ipcRenderer.invoke('prompt-new-note'),
   createNote: (filePath: string) => ipcRenderer.invoke('create-note', filePath),
-  getFileStats: (filePath: string) => ipcRenderer.invoke('get-file-stats', filePath),
+  getFileStats: (filePath: string): Promise<FileStatsResult> => ipcRenderer.invoke('get-file-stats', filePath),
   createDirectory: (dirPath: string) => ipcRenderer.invoke('create-directory', dirPath),
   promptNewFolder: (basePath: string) => ipcRenderer.invoke('prompt-new-folder', basePath),
   ensureDir: (dirPath: string) => ipcRenderer.invoke('ensure-dir', dirPath),

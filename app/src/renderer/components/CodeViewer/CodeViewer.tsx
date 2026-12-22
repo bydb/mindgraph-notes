@@ -1,3 +1,4 @@
+import { moveBlocksSave, registerMoveFlush } from '../../utils/editorMoves'
 import React, { useEffect, useRef, useState, useMemo } from 'react'
 import { EditorState, Compartment } from '@codemirror/state'
 import {
@@ -205,14 +206,15 @@ export const CodeViewer: React.FC<CodeViewerProps> = ({ vaultPath, relativePath 
     setViewMode(isHtmlPreviewable(relativePath) ? 'preview' : 'code')
     setPreviewNonce((n) => n + 1)
 
-    const readDiskMtime = async (): Promise<number> => {
+    const readDiskMtime = async (): Promise<number | null> => {
       const stats = await window.electronAPI.getFileStats(fullPath)
-      return new Date(stats.modifiedAt).getTime()
+      return stats.exists ? stats.modifiedAt.getTime() : null
     }
 
     // Externe Version in den Editor übernehmen (nur bei sauberem Puffer oder auf Klick).
     const adoptDiskVersion = async (): Promise<void> => {
       const mtime = await readDiskMtime()
+      if (mtime === null) throw new Error('Datei nicht mehr vorhanden: ' + relativePath)
       const disk = (await window.electronAPI.readFile(fullPath) as string) ?? ''
       if (cancelled || !view) return
       lastSaved = disk
@@ -224,8 +226,8 @@ export const CodeViewer: React.FC<CodeViewerProps> = ({ vaultPath, relativePath 
       setPreviewNonce((n) => n + 1)
     }
 
-    const saveNow = async (force = false): Promise<void> => {
-      if (!view) return
+    const save = async (force: boolean): Promise<void> => {
+      if (!view || cancelled || moveBlocksSave(relativePath)) return
       if (conflict && !force) return
       const content = view.state.doc.toString()
       if (content === lastSaved) return
@@ -234,7 +236,14 @@ export const CodeViewer: React.FC<CodeViewerProps> = ({ vaultPath, relativePath 
       // sonst überschreibt der Editor-Puffer externe Writes (Claude, VS Code, Sync).
       if (!force) {
         try {
-          if (await readDiskMtime() > lastKnownMtime) {
+          const mtime = await readDiskMtime()
+          if (mtime === null) {
+            // Eine extern entfernte Datei nur nach bewusster Bestätigung neu anlegen.
+            conflict = true
+            if (!cancelled) setExternalConflict(true)
+            return
+          }
+          if (mtime > lastKnownMtime) {
             const disk = (await window.electronAPI.readFile(fullPath) as string) ?? ''
             if (disk !== lastSaved && disk !== content) {
               conflict = true
@@ -242,14 +251,15 @@ export const CodeViewer: React.FC<CodeViewerProps> = ({ vaultPath, relativePath 
               return
             }
           }
-        } catch { /* stat fehlgeschlagen (Datei neu/gelöscht) — normaler Write-Versuch */ }
+        } catch { /* Bei einem Lesefehler wie bisher einen Schreibversuch erlauben. */ }
       }
 
-      if (!cancelled) setSaveState('saving')
+      if (cancelled || moveBlocksSave(relativePath)) return
+      setSaveState('saving')
       try {
         await window.electronAPI.writeFile(fullPath, content)
         lastSaved = content
-        try { lastKnownMtime = await readDiskMtime() } catch { /* unkritisch */ }
+        try { lastKnownMtime = await readDiskMtime() ?? lastKnownMtime } catch { /* unkritisch */ }
         if (!cancelled && view) {
           // Nur auf clean setzen, wenn zwischenzeitlich nichts Neues getippt wurde
           setSaveState(view.state.doc.toString() === content ? 'clean' : 'dirty')
@@ -260,6 +270,19 @@ export const CodeViewer: React.FC<CodeViewerProps> = ({ vaultPath, relativePath 
       }
     }
 
+    let writing = Promise.resolve()
+    const saveNow = (force = false) => {
+      writing = writing.then(() => save(force))
+      return writing
+    }
+    const unregister = registerMoveFlush(relativePath, async () => {
+      if (saveTimer) clearTimeout(saveTimer)
+      await saveNow()
+      if (conflict || (view && view.state.doc.toString() !== lastSaved)) {
+        throw new Error('Ungespeicherte Änderungen in ' + relativePath)
+      }
+    }, containerRef.current)
+
     const scheduleSave = (): void => {
       if (saveTimer) clearTimeout(saveTimer)
       saveTimer = setTimeout(() => { saveNow() }, AUTOSAVE_DELAY)
@@ -269,10 +292,10 @@ export const CodeViewer: React.FC<CodeViewerProps> = ({ vaultPath, relativePath 
     // Poll + Fokus-Check auf externe Änderungen: sauberer Puffer → still neu laden
     // (wie VS Code), ungespeicherte Änderungen → Konflikt-Banner, Autosave pausiert.
     const checkExternal = async (): Promise<void> => {
-      if (cancelled || !view || conflict) return
+      if (cancelled || !view || conflict || moveBlocksSave(relativePath)) return
       try {
         const mtime = await readDiskMtime()
-        if (mtime <= lastKnownMtime) return
+        if (mtime === null || mtime <= lastKnownMtime) return
         const disk = (await window.electronAPI.readFile(fullPath) as string) ?? ''
         if (cancelled || !view) return
         const current = view.state.doc.toString()
@@ -310,7 +333,7 @@ export const CodeViewer: React.FC<CodeViewerProps> = ({ vaultPath, relativePath 
         // mtime VOR dem Inhalt lesen: ändert sich die Datei dazwischen, ist die
         // gespeicherte mtime älter → der nächste Poll lädt schlimmstenfalls einmal
         // zu viel neu, verpasst aber nie eine externe Änderung.
-        try { lastKnownMtime = await readDiskMtime() } catch { /* Datei evtl. brandneu */ }
+        try { lastKnownMtime = await readDiskMtime() ?? lastKnownMtime } catch { /* Datei evtl. brandneu */ }
         text = (await window.electronAPI.readFile(fullPath) as string) ?? ''
       } catch (err) {
         if (!cancelled) setError(err instanceof Error ? err.message : String(err))
@@ -397,22 +420,27 @@ export const CodeViewer: React.FC<CodeViewerProps> = ({ vaultPath, relativePath 
         // aber NIE über eine extern geänderte Datei schreiben (der Clobber-Vektor):
         // bei ungelöstem Konflikt oder neuerer Platten-Version wird übersprungen.
         const content = view.state.doc.toString()
-        if (content !== lastSaved && !conflict) {
-          window.electronAPI.getFileStats(fullPath)
-            .then((stats) => {
-              if (new Date(stats.modifiedAt).getTime() > lastKnownMtime) {
-                console.warn('[CodeViewer] Unmount-Save übersprungen — Datei wurde extern geändert:', fullPath)
-                return
-              }
-              return window.electronAPI.writeFile(fullPath, content)
-            })
-            .catch((err: unknown) => {
-              console.error('[CodeViewer] Fehler beim Speichern (unmount):', err)
-            })
+        if (content !== lastSaved && !conflict && !moveBlocksSave(relativePath)) {
+          writing = writing.then(async () => {
+            if (content === lastSaved || moveBlocksSave(relativePath)) return
+            const mtime = await readDiskMtime()
+            if (mtime === null || mtime > lastKnownMtime || moveBlocksSave(relativePath)) {
+              conflict = true
+              console.warn('[CodeViewer] Unmount-Save übersprungen:', fullPath)
+              return
+            }
+            await window.electronAPI.writeFile(fullPath, content)
+            lastSaved = content
+          }).catch(error => {
+            conflict = true
+            console.error('[CodeViewer] Fehler beim Speichern (unmount):', error)
+          })
         }
         view.destroy()
         view = null
       }
+      // Der Abschluss-Write muss für einen unmittelbar folgenden Move sichtbar bleiben.
+      void writing.finally(unregister)
     }
     // fileName ist aus relativePath abgeleitet
     // eslint-disable-next-line react-hooks/exhaustive-deps

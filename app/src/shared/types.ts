@@ -768,6 +768,10 @@ export interface ReMarkableUsbDebugInfoResult {
   error?: string;
 }
 
+export type FileStatsResult =
+  | { exists: true; createdAt: Date; modifiedAt: Date }
+  | { exists: false }
+
 // API Typen für IPC
 export interface ElectronAPI {
   // Settings / Vault Persistenz
@@ -822,8 +826,8 @@ export interface ElectronAPI {
   deleteFile: (filePath: string) => Promise<boolean>;
   deleteFiles: (filePaths: string[]) => Promise<{ deleted: number; total: number }>;
   deleteDirectory: (dirPath: string) => Promise<boolean>;
-  renameFile: (oldPath: string, newPath: string) => Promise<{ success: boolean; newPath?: string; error?: string }>;
-  moveFile: (sourcePath: string, targetDir: string) => Promise<{ success: boolean; newPath?: string; error?: string }>;
+  renameFile: (oldPath: string, newPath: string) => Promise<{ success: boolean; newPath?: string; error?: string; targetTrashed?: boolean }>;
+  moveFile: (sourcePath: string, targetDir: string) => Promise<{ success: boolean; newPath?: string; error?: string; targetTrashed?: boolean }>;
   duplicateFile: (filePath: string) => Promise<{ success: boolean; newPath?: string; error?: string }>;
   showInFolder: (filePath: string) => Promise<boolean>;
   promptNewNote: () => Promise<string | null>;
@@ -832,7 +836,7 @@ export interface ElectronAPI {
   promptNewFolder: (basePath: string) => Promise<string | null>;
   watchDirectory: (dirPath: string, callback: (event: string, filePath: string) => void) => void;
   unwatchDirectory: () => void;
-  getFileStats: (filePath: string) => Promise<{ createdAt: Date; modifiedAt: Date }>;
+  getFileStats: (filePath: string) => Promise<FileStatsResult>;
 
   // Directory operations
   ensureDir: (dirPath: string) => Promise<boolean>;

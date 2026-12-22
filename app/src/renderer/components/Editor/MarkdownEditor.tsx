@@ -1,3 +1,4 @@
+import { registerMoveFlush, moveBlocksSave, flushMarkdownForMove } from '../../utils/editorMoves'
 import React, { useEffect, useRef, useCallback, useState, useMemo, memo } from 'react'
 import { EditorState, Compartment } from '@codemirror/state'
 import { EditorView, keymap, lineNumbers, highlightActiveLine } from '@codemirror/view'
@@ -1622,50 +1623,63 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ noteId, isSecond
     view.focus()
   }, [])
 
-  // Speichern
-  const saveContent = useCallback(async (content: string) => {
-    if (!selectedNote || !vaultPath) return
-    if (content === lastSavedContentRef.current) return
-    if (content.length === 0 && lastSavedContentRef.current.length > 0) {
-      console.error('[MarkdownEditor] Blocked empty autosave for non-empty note:', selectedNote.path)
-      return
+  const savingRef = useRef<Promise<void>>(Promise.resolve())
+  const saveFailedRef = useRef(false)
+  const saveContent = useCallback((content: string) => {
+    const save = async () => {
+      if (!vaultPath || !selectedNote || moveBlocksSave(selectedNote.path) ||
+          useNotesStore.getState().vaultPath !== vaultPath ||
+          useNotesStore.getState().getNoteById(selectedNote.id)?.path !== selectedNote.path) return
+      if (content === lastSavedContentRef.current) {
+        saveFailedRef.current = false
+        return
+      }
+      if (content.length === 0 && lastSavedContentRef.current.length > 0) {
+        saveFailedRef.current = true
+        console.error('[MarkdownEditor] Blocked empty autosave for non-empty note:', selectedNote.path)
+        return
+      }
+
+      setIsSaving(true)
+
+      try {
+        const fullPath = `${vaultPath}/${selectedNote.path}`
+        await window.electronAPI.writeFile(fullPath, content)
+
+        saveFailedRef.current = false
+        lastSavedContentRef.current = content
+
+        // Update note in store - markiere als externes Update
+        const fileName = selectedNote.path.split('/').pop() || selectedNote.path
+        isExternalUpdateRef.current = true
+        const newTitle = extractTitle(content, fileName)
+        updateNote(selectedNote.id, {
+          content,
+          title: newTitle,
+          outgoingLinks: extractLinks(content),
+          tags: extractTags(content),
+          headings: extractHeadings(content),
+          blocks: extractBlocks(content),
+          modifiedAt: new Date()
+        })
+
+        // Tab-Titel synchronisieren
+        useTabStore.getState().updateTabTitle(selectedNote.id, newTitle)
+
+        // Reset flag nach kurzer Verzögerung
+        setTimeout(() => {
+          isExternalUpdateRef.current = false
+        }, 100)
+
+      } catch (error) {
+        saveFailedRef.current = true
+        console.error('Fehler beim Speichern:', error)
+      } finally {
+        setIsSaving(false)
+      }
     }
-
-    setIsSaving(true)
-
-    try {
-      const fullPath = `${vaultPath}/${selectedNote.path}`
-      await window.electronAPI.writeFile(fullPath, content)
-
-      lastSavedContentRef.current = content
-
-      // Update note in store - markiere als externes Update
-      const fileName = selectedNote.path.split('/').pop() || selectedNote.path
-      isExternalUpdateRef.current = true
-      const newTitle = extractTitle(content, fileName)
-      updateNote(selectedNote.id, {
-        content,
-        title: newTitle,
-        outgoingLinks: extractLinks(content),
-        tags: extractTags(content),
-        headings: extractHeadings(content),
-        blocks: extractBlocks(content),
-        modifiedAt: new Date()
-      })
-
-      // Tab-Titel synchronisieren
-      useTabStore.getState().updateTabTitle(selectedNote.id, newTitle)
-
-      // Reset flag nach kurzer Verzögerung
-      setTimeout(() => {
-        isExternalUpdateRef.current = false
-      }, 100)
-
-    } catch (error) {
-      console.error('Fehler beim Speichern:', error)
-    } finally {
-      setIsSaving(false)
-    }
+    savingRef.current = savingRef.current.then(save)
+    return savingRef.current
   }, [selectedNote, vaultPath, updateNote])
 
   // Debounced save bei Änderungen
@@ -1674,6 +1688,7 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ noteId, isSecond
       clearTimeout(saveTimeoutRef.current)
     }
     saveTimeoutRef.current = setTimeout(() => {
+      saveTimeoutRef.current = null
       saveContent(content)
     }, 500)
   }, [saveContent])
@@ -2780,8 +2795,10 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ noteId, isSecond
       // Zweit-View beim Doppel-Lauf (s.o.). viewRef auf null setzen, damit der Unmount-
       // Cleanup unten nicht doppelt destroy() ruft.
       cancelled = true
+      saveFailedRef.current = false
       if (saveTimeoutRef.current) {
         clearTimeout(saveTimeoutRef.current)
+        saveTimeoutRef.current = null
       }
       if (viewRef.current) {
         viewRef.current.destroy()
@@ -3001,6 +3018,20 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ noteId, isSecond
       setPreviewContent(nextContent)
     }
   }, [saveContent])
+
+  useEffect(() => {
+    if (!selectedNote) return
+    return registerMoveFlush(selectedNote.path, () => flushMarkdownForMove({
+      previewTimer: previewEditTimeoutRef,
+      saveTimer: saveTimeoutRef,
+      commitPreview: commitEditablePreview,
+      read: () => viewRef.current?.state.doc.toString(),
+      save: saveContent,
+      writing: savingRef,
+      failed: saveFailedRef,
+      dirty: isPreviewDomDirtyRef
+    }), containerRef.current)
+  }, [selectedNote, commitEditablePreview, saveContent])
 
   // One-Klick-Auto-Korrektur wie im Mail-Compose: prüft den Text per LanguageTool und
   // wendet die beste Korrektur auf ALLE Treffer an (back-to-front, disjunkt). Arbeitet auf

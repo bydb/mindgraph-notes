@@ -1,3 +1,4 @@
+import { waitForMoves, moveRevision, reconcileUnlink } from '../../utils/editorMoves'
 import React, { useEffect, useCallback, useState, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { FileTree } from './FileTree'
@@ -90,10 +91,20 @@ export const Sidebar: React.FC<SidebarProps> = ({ onOpenSearch }) => {
     // aufgefrischten Dateibaum bereits alles getan.
     if (!relativePath.endsWith('.md')) return
 
+    await waitForMoves()
+    if (useNotesStore.getState().vaultPath !== vaultRoot) return
+    const revision = moveRevision()
     if (event === 'add' || event === 'change') {
       try {
         const content = await window.electronAPI.readFile(changedFilePath)
         const note = await createNoteFromFile(changedFilePath, relativePath, content)
+        await waitForMoves()
+        if (useNotesStore.getState().vaultPath !== vaultRoot) return
+        if (revision !== moveRevision()) {
+          // Ein vor dem Verschieben begonnener Lesevorgang kann veraltet sein.
+          void handleVaultFileChange(vaultRoot, event, changedFilePath)
+          return
+        }
         const existingNote = useNotesStore.getState().getNoteByPath(relativePath)
         if (existingNote) {
           useNotesStore.getState().updateNote(existingNote.id, {
@@ -110,10 +121,12 @@ export const Sidebar: React.FC<SidebarProps> = ({ onOpenSearch }) => {
         console.error('Fehler beim Laden der geänderten Datei:', error)
       }
     } else if (event === 'unlink') {
-      const existingNote = useNotesStore.getState().getNoteByPath(relativePath)
-      if (existingNote) {
-        useNotesStore.getState().removeNote(existingNote.id)
-      }
+      await reconcileUnlink(() => window.electronAPI.getFileStats(changedFilePath), () => {
+        const state = useNotesStore.getState()
+        if (state.vaultPath !== vaultRoot) return
+        const existing = state.getNoteByPath(relativePath)
+        if (existing) state.removeNote(existing.id)
+      })
     }
   }, [scheduleTreeRefresh, addNote])
 

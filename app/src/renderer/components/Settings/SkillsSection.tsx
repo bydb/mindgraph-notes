@@ -1,3 +1,4 @@
+import { requireFileStats } from '../../utils/fileStats'
 import { Fragment, useCallback, useEffect, useState } from 'react'
 import { useNotesStore } from '../../stores/notesStore'
 import { useTranslation } from '../../utils/translations'
@@ -68,7 +69,7 @@ export function SkillsSection({ onClose }: Props) {
     try {
       const fullPath = `${vaultPath}/${relPath}`
       const content = await window.electronAPI.readFile(fullPath)
-      const stats = await window.electronAPI.getFileStats(fullPath)
+      const stats = await requireFileStats(fullPath)
       const { extractLinks, extractTags, extractTitle, extractHeadings, extractBlocks } = await import('../../utils/linkExtractor')
       const noteId = generateNoteId(relPath)
       addNote({

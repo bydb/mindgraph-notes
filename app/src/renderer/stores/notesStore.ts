@@ -1,3 +1,6 @@
+import { requireFileStats } from '../utils/fileStats'
+import { vaultPathMapper, type VaultMove } from '../utils/vaultMoves'
+import { moveReferences } from './moveReferences'
 import { create } from 'zustand'
 import type { Note, FileEntry } from '../../shared/types'
 import { extractLinks, extractTags, extractTitle, generateNoteId, extractHeadings, extractBlocks, extractTaskStatsForCache } from '../utils/linkExtractor'
@@ -13,6 +16,7 @@ interface NotesState {
   // App.tsx unterscheidet damit „User hat aktiv gewählt" (Editor-Tab aktivieren, auch aus einem
   // verdeckenden Plugin-/Dashboard-Tab heraus) von reinen notes-Array-Updates (Tab nicht anfassen).
   noteSelectionNonce: number
+  viewerSelectionNonce: number
   secondarySelectedNoteId: string | null  // Für Text-Split View
   selectedPdfPath: string | null  // Relativer Pfad zum ausgewählten PDF
   /** Zählt hoch, wenn eine PDF auf der Platte ersetzt wurde — der PDFViewer lädt dann neu,
@@ -43,7 +47,7 @@ interface NotesState {
   setNotes: (notes: Note[]) => void
   addNote: (note: Note) => void
   updateNote: (id: string, updates: Partial<Note>) => void
-  updateNotePath: (oldId: string, newPath: string, newId: string) => void
+  applyVaultMoves: (moves: VaultMove[]) => void
   removeNote: (id: string) => void
   selectNote: (id: string | null, addToHistory?: boolean) => void
   selectSecondaryNote: (id: string | null) => void  // Für Text-Split View
@@ -79,6 +83,7 @@ export const useNotesStore = create<NotesState>((set, get) => ({
   fileTree: [],
   selectedNoteId: null,
   noteSelectionNonce: 0,
+  viewerSelectionNonce: 0,
   secondarySelectedNoteId: null,
   selectedPdfPath: null,
   pdfRevision: 0,
@@ -174,20 +179,55 @@ export const useNotesStore = create<NotesState>((set, get) => ({
     return { notes: recalculateBacklinks(newNotes) }
   }),
 
-  updateNotePath: (oldId, newPath, newId) => set((state) => {
-    const newTitle = extractTitle('', newPath.split('/').pop() || newPath)
-    const newNotes = state.notes.map(n =>
-      n.id === oldId
-        ? { ...n, id: newId, path: newPath, title: newTitle }
-        : n
-    )
-    // Update selectedNoteId if the renamed note was selected
-    const newSelectedId = state.selectedNoteId === oldId ? newId : state.selectedNoteId
-    return {
-      notes: recalculateBacklinks(newNotes),
-      selectedNoteId: newSelectedId
+  applyVaultMoves: moves => {
+    if (!moves.length) return
+    const state = get()
+    const path = vaultPathMapper(moves)
+    const ids = new Map<string, string>()
+    const titles = new Map<string, string>()
+    const mapped = state.notes.map(n => {
+      const next = path(n.path)
+      const sourcePdf = n.sourcePdf && path(n.sourcePdf)
+      if (next === n.path) return sourcePdf === n.sourcePdf ? n : { ...n, sourcePdf }
+      const id = generateNoteId(next)
+      // Beim Schnellstart ist oft nur der Titel aus dem Cache vorhanden.
+      // Nur den vom Dateinamen abgeleiteten Ersatz beim Umbenennen ändern.
+      const oldName = n.path.split('/').pop() || n.path
+      const title = n.content === '' && n.title && n.title !== extractTitle('', oldName)
+        ? n.title
+        : extractTitle(n.content, next.split('/').pop() || next)
+      ids.set(n.id, id)
+      titles.set(id, title)
+      return { ...n, id, path: next, title, sourcePdf }
+    })
+    // Bei mehrfach bestätigtem Überschreiben zählt der letzte erfolgreiche
+    // Eingriff, unabhängig von der Sortierung der Notizen.
+    const winners = new Map<string, number>()
+    const byPath = new Map(state.notes.map((n, i) => [n.path, i]))
+    mapped.forEach((n, i) => {
+      if (n.path !== state.notes[i].path) winners.set(n.id, i)
+    })
+    for (const move of moves) {
+      const index = byPath.get(move.oldPath)
+      if (index !== undefined) winners.set(mapped[index].id, index)
     }
-  }),
+    const notes = mapped.filter((n, i) => !winners.has(n.id) || winners.get(n.id) === i)
+    for (const n of notes) if (titles.has(n.id)) titles.set(n.id, n.title)
+    const id = (key: string) => ids.get(key) ?? key
+    // App.tsx sucht beim Auswahlwechsel bereits nach der neuen Tab-ID.
+    moveReferences(path, ids, titles, state.fileTree, new Set(moves.map(m => m.oldPath)))
+    set({
+      notes: recalculateBacklinks(notes),
+      selectedNoteId: state.selectedNoteId && id(state.selectedNoteId),
+      secondarySelectedNoteId: state.secondarySelectedNoteId && id(state.secondarySelectedNoteId),
+      navigationHistory: state.navigationHistory.map(id),
+      selectedPdfPath: state.selectedPdfPath && path(state.selectedPdfPath),
+      selectedImagePath: state.selectedImagePath && path(state.selectedImagePath),
+      selectedOfficePath: state.selectedOfficePath && path(state.selectedOfficePath),
+      selectedPaths: new Set([...state.selectedPaths].map(path)),
+      lastClickedPath: state.lastClickedPath && path(state.lastClickedPath)
+    })
+  },
 
   removeNote: (id) => set((state) => {
     const note = state.notes.find(n => n.id === id)
@@ -251,11 +291,11 @@ export const useNotesStore = create<NotesState>((set, get) => ({
 
   bumpPdfRevision: () => set((state) => ({ pdfRevision: state.pdfRevision + 1 })),
 
-  selectPdf: (path) => set({ selectedPdfPath: path, selectedNoteId: null, selectedImagePath: null, selectedOfficePath: null, selectedOfficeType: null }),
+  selectPdf: (path) => set({ viewerSelectionNonce: get().viewerSelectionNonce + 1, selectedPdfPath: path, selectedNoteId: null, selectedImagePath: null, selectedOfficePath: null, selectedOfficeType: null }),
 
-  selectImage: (path) => set({ selectedImagePath: path, selectedNoteId: null, selectedPdfPath: null, selectedOfficePath: null, selectedOfficeType: null }),
+  selectImage: (path) => set({ viewerSelectionNonce: get().viewerSelectionNonce + 1, selectedImagePath: path, selectedNoteId: null, selectedPdfPath: null, selectedOfficePath: null, selectedOfficeType: null }),
 
-  selectOffice: (path, type) => set({ selectedOfficePath: path, selectedOfficeType: type, selectedNoteId: null, selectedPdfPath: null, selectedImagePath: null }),
+  selectOffice: (path, type) => set({ viewerSelectionNonce: get().viewerSelectionNonce + 1, selectedOfficePath: path, selectedOfficeType: type, selectedNoteId: null, selectedPdfPath: null, selectedImagePath: null }),
 
   setLoading: (loading) => set({ isLoading: loading }),
 
@@ -289,6 +329,7 @@ export const useNotesStore = create<NotesState>((set, get) => ({
     const noteId = state.navigationHistory[newIndex]
     return {
       selectedNoteId: noteId,
+      noteSelectionNonce: state.noteSelectionNonce + 1,
       selectedPdfPath: null,
       selectedImagePath: null,
       selectedOfficePath: null,
@@ -303,6 +344,7 @@ export const useNotesStore = create<NotesState>((set, get) => ({
     const noteId = state.navigationHistory[newIndex]
     return {
       selectedNoteId: noteId,
+      noteSelectionNonce: state.noteSelectionNonce + 1,
       selectedPdfPath: null,
       selectedImagePath: null,
       selectedOfficePath: null,
@@ -401,7 +443,7 @@ export async function createNoteFromFile(
   content: string
 ): Promise<Note> {
   const fileName = relativePath.split('/').pop() || relativePath
-  const stats = await window.electronAPI.getFileStats(filePath)
+  const stats = await requireFileStats(filePath)
 
   return {
     id: generateNoteId(relativePath),
