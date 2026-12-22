@@ -17,6 +17,13 @@ describe('getModelVendor', () => {
     ['deepseek-r1:14b', 'deepseek'],
     ['inkling-2-mini:26b-a5b-nvfp4', 'inkling'],
     ['openrouter/thinkingmachines/inkling-2-small', 'inkling'],
+    ['muse-glimmer-1.5:30b-nvfp4', 'meta'],
+    ['meta-models/Muse-Glimmer-1.5-30B-NVFP4', 'meta'],
+    ['glm-ocr:latest', 'glm'],
+    ['glm-5:cloud', 'glm'],
+    ['openrouter/z-ai/glm-5', 'glm'],
+    ['kimi-k2.5:cloud', 'kimi'],
+    ['moonshotai/kimi-k3', 'kimi'],
     ['gpt-oss:120b-cloud', 'openai'],
     ['Claude (Fable 5)', 'anthropic'],
     // Cloud-Route: der echte Vendor gewinnt vor dem Provider-Sentinel.

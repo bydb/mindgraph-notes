@@ -20,7 +20,7 @@ import { useUIStore } from '../../stores/uiStore'
 import { Note } from './SettingsUI'
 import { useTranslation, type TranslationKey } from '../../utils/translations'
 import { ModelLogo } from '../Shared/ModelLogo'
-import { ModelMarkers, AppleLogo, StarIcon } from '../Shared/ModelMarkers'
+import { ModelMarkers, StarIcon } from '../Shared/ModelMarkers'
 import { ModelRamWarning } from '../Shared/ModelRamWarning'
 
 interface Props {
@@ -340,7 +340,7 @@ export function ActiveModelStatusBadge({
             color: 'var(--text-primary)'
           }}
         >
-          <strong style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}><AppleLogo size={13} /> {t('settings.integrations.ollama.mlxBadge')}</strong> — {t('settings.integrations.ollama.mlxHint')}
+          <strong>{t('settings.integrations.ollama.mlxBadge')}</strong> — {t('settings.integrations.ollama.mlxHint')}
         </div>
       )}
       {isHumanFavorite(model) && (

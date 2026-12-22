@@ -1223,16 +1223,20 @@ export function modelMarkers(model: string): string {
 // (ministral/mixtral → Mistral) vor generischen Treffern. Unbekannt → 'generic'.
 export type ModelVendorId =
   | 'qwen' | 'gemma' | 'mistral' | 'llama' | 'phi' | 'deepseek'
-  | 'openai' | 'anthropic' | 'nomic' | 'bge' | 'granite' | 'cohere' | 'openrouter' | 'llmbase' | 'inkling' | 'generic'
+  | 'openai' | 'anthropic' | 'nomic' | 'bge' | 'granite' | 'cohere' | 'openrouter' | 'llmbase' | 'inkling' | 'meta' | 'glm' | 'kimi' | 'generic'
 
 const VENDOR_PATTERNS: Array<{ id: ModelVendorId; name: string; re: RegExp }> = [
   { id: 'qwen',    name: 'Qwen (Alibaba)',     re: /\bqwen|qwq/i },
   { id: 'gemma',   name: 'Gemma (Google)',      re: /\bgemma|\bgoogle/i },
   { id: 'mistral', name: 'Mistral AI',          re: /\bmi(?:s|x)tral|\bministral|\bcodestral|\bdevstral|\bmagistral/i },
+  // Vor Llama: dessen Muster greift bei jedem „meta…“ (LM-Studio-ID `meta-models/Muse-Glimmer…`).
+  { id: 'meta',    name: 'Muse (Meta)',         re: /\bmuse[-_ ]?glimmer/i },
   { id: 'llama',   name: 'Llama (Meta)',        re: /\bllama|\bcodellama|\bmeta/i },
   { id: 'phi',     name: 'Phi (Microsoft)',     re: /\bphi[-\d]/i },
   { id: 'deepseek',name: 'DeepSeek',            re: /\bdeepseek/i },
   { id: 'inkling', name: 'Inkling (Thinking Machines)', re: /\binkling|\bthinkingmachines/i },
+  { id: 'glm',     name: 'GLM (Z.ai)',          re: /\b(?:chat)?glm|\bz-?ai\b|\bzhipu/i },
+  { id: 'kimi',    name: 'Kimi (Moonshot AI)',  re: /\bkimi|\bmoonshot/i },
   { id: 'openai',  name: 'OpenAI',              re: /\bgpt[-_]?oss|\bgpt-/i },
   // Bewusst nur `claude`/`anthropic` — Modellreihen-Namen (opus/sonnet/haiku/fable)
   // wären zu unspezifisch und würden fremde Tags fälschlich als Anthropic ausweisen.

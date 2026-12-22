@@ -15,11 +15,14 @@ import nomic from '../../assets/model-vendors/nomic.svg'
 import openrouter from '../../assets/model-vendors/openrouter.svg'
 import llmbase from '../../assets/model-vendors/llmbase.svg'
 import inkling from '../../assets/model-vendors/inkling.svg'
+import glm from '../../assets/model-vendors/glm.svg'
+import kimi from '../../assets/model-vendors/kimi.svg'
 import generic from '../../assets/model-vendors/generic.svg'
 
 // Vendor-Logo → Asset-URL. Single source: getModelVendor() in shared/modelCompatibility.
 const VENDOR_LOGOS: Record<ModelVendorId, string> = {
-  qwen, gemma, mistral, llama, phi, deepseek, openai, anthropic, granite, cohere, bge, nomic, openrouter, llmbase, inkling, generic
+  qwen, gemma, mistral, llama, phi, deepseek, openai, anthropic, granite, cohere, bge, nomic, openrouter, llmbase, inkling, glm, kimi, generic,
+  meta: llama // llama.svg ist das Meta-Zeichen
 }
 
 interface Props {
