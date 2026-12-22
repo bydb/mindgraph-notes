@@ -182,7 +182,7 @@
     "katex": "^0.18.11",
     "linkedom": "^0.18.13",
     "mailparser": "^3.9.38",
-    "mammoth": "^1.11.0",
+    "mammoth": "^1.12.3",
     "markdown-it": "^14.1.0",
     "markdown-it-footnote": "^4.0.0",
     "markdown-it-task-lists": "^2.1.1",
