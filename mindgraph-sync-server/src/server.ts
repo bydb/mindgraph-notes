@@ -50,12 +50,72 @@ function notifyOtherClients(vaultId: string, sender: WebSocket, event: string, f
   }
 }
 
+/**
+ * Welche Fassung kennt welche Verbindung? Nur im Speicher: Nach einem Serverstart verbinden sich
+ * alle Geräte neu und holen ein Manifest. Lädt ein Gerät hoch, ohne die aktive Fassung gesehen zu
+ * haben (erst offline, dann sofort ein Einzelupload, oder zwei Geräte exakt gleichzeitig), hebt
+ * storeFile die ersetzte Fassung auf.
+ */
+interface Knowledge { manifestAt: number; paths: Map<string, number> }
+const knowledge = new WeakMap<WebSocket, Knowledge>()
+const lastChange = new Map<string, Map<string, number>>()
+let changeCounter = 0
+
+function knowledgeOf(ws: WebSocket): Knowledge {
+  let known = knowledge.get(ws)
+  if (!known) knowledge.set(ws, known = { manifestAt: -1, paths: new Map() })
+  return known
+}
+
+function changedAt(vaultId: string, filePath: string): number {
+  return lastChange.get(vaultId)?.get(filePath) ?? 0
+}
+
+function noteChange(vaultId: string, filePath: string): void {
+  let changes = lastChange.get(vaultId)
+  if (!changes) lastChange.set(vaultId, changes = new Map())
+  changes.set(filePath, ++changeCounter)
+}
+
+function hasSeenCurrent(ws: WebSocket, vaultId: string, filePath: string): boolean {
+  const known = knowledgeOf(ws)
+  return Math.max(known.manifestAt, known.paths.get(filePath) ?? -1) >= changedAt(vaultId, filePath)
+}
+
+const TEXT_FIELDS = ['type', 'vaultId', 'path', 'originalPath', 'iv', 'tag', 'data', 'hash', 'activationCode'] as const
+const NUMBER_FIELDS = ['size', 'modifiedAt'] as const
+const MAX_PATH_BYTES = 4096
+
+function invalidMessage(msg: unknown): string | null {
+  if (typeof msg !== 'object' || msg === null || Array.isArray(msg)) return 'Invalid message'
+  const fields = msg as Record<string, unknown>
+  for (const name of TEXT_FIELDS) {
+    if (fields[name] != null && typeof fields[name] !== 'string') return `Invalid field: ${name}`
+  }
+  for (const name of NUMBER_FIELDS) {
+    // Änderungszeiten vor 1970 sind negativ und gültig, Größen nicht.
+    if (fields[name] != null && !(Number.isFinite(fields[name]) && (name !== 'size' || (fields[name] as number) >= 0))) return `Invalid field: ${name}`
+  }
+  for (const name of ['path', 'originalPath']) {
+    if (typeof fields[name] === 'string' && Buffer.byteLength(fields[name] as string) > MAX_PATH_BYTES) return `Field too long: ${name}`
+  }
+  return null
+}
+
 function handleMessage(ws: WebSocket, ip: string, raw: string): void {
   let msg: ClientMessage
   try {
     msg = JSON.parse(raw)
   } catch {
     sendJson(ws, { type: 'error', message: 'Invalid JSON' })
+    return
+  }
+
+  // Alles hier kommt ungeprüft aus dem Netz, auch vor der Anmeldung. Ein falscher Typ warf
+  // vorher tief im Handler und beendete den Prozess für alle Vaults.
+  const problem = invalidMessage(msg)
+  if (problem) {
+    sendJson(ws, { type: 'error', message: problem })
     return
   }
 
@@ -114,6 +174,7 @@ function handleMessage(ws: WebSocket, ip: string, raw: string): void {
       // `unreadable` ist zugleich die Fähigkeitsanzeige: Ein Client schickt
       // `report-unreadable` nur, wenn das Manifest dieses Feld trägt.
       const unreadable = getUnreadable(msg.vaultId)
+      knowledgeOf(ws).manifestAt = changeCounter
       sendJson(ws, { type: 'manifest', files, deletedFiles, unreadable })
       break
     }
@@ -173,10 +234,14 @@ function handleMessage(ws: WebSocket, ip: string, raw: string): void {
           tag,
           data,
           msg.hash || '',
-          msg.size || data.length,
+          // Die gemessene Größe, nicht die gemeldete: Grenzen und Summen rechnen damit.
+          data.length,
           msg.modifiedAt || Math.floor(Date.now() / 1000),
-          msg.originalPath || msg.path
+          msg.originalPath || msg.path,
+          !hasSeenCurrent(ws, msg.vaultId, msg.path)
         )
+        noteChange(msg.vaultId, msg.path)
+        knowledgeOf(ws).paths.set(msg.path, changeCounter)
 
         sendJson(ws, { type: 'ack', path: msg.path })
         notifyOtherClients(msg.vaultId, ws, 'file-changed', msg.path)
@@ -206,6 +271,7 @@ function handleMessage(ws: WebSocket, ip: string, raw: string): void {
         return
       }
 
+      knowledgeOf(ws).paths.set(msg.path, changedAt(msg.vaultId, msg.path))
       sendJson(ws, {
         type: 'file-data',
         path: msg.path,
@@ -255,8 +321,15 @@ function handleMessage(ws: WebSocket, ip: string, raw: string): void {
         sendJson(ws, { type: 'error', message: 'Missing restore fields' })
         return
       }
-      const restored = restoreFile(msg.vaultId, msg.path)
+      let restored: boolean
+      try {
+        restored = restoreFile(msg.vaultId, msg.path)
+      } catch (err) {
+        sendJson(ws, { type: 'error', message: err instanceof Error ? err.message : 'Restore failed' })
+        return
+      }
       if (restored) {
+        noteChange(msg.vaultId, msg.path)
         sendJson(ws, { type: 'file-restored', path: msg.path })
         notifyOtherClients(msg.vaultId, ws, 'file-changed', msg.path)
       } else {
@@ -360,7 +433,12 @@ wss.on('connection', (ws, req) => {
   console.log(`[Server] Client connected from ${ip}`)
 
   ws.on('message', (data) => {
-    handleMessage(ws, ip, data.toString())
+    try {
+      handleMessage(ws, ip, data.toString())
+    } catch (err) {
+      console.error('[Server] Message failed:', err)
+      sendJson(ws, { type: 'error', message: 'Internal error' })
+    }
   })
 
   ws.on('close', () => {

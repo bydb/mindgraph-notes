@@ -1,5 +1,6 @@
 import Database from 'better-sqlite3'
 import path from 'path'
+import crypto from 'crypto'
 
 const DB_PATH = process.env.DB_PATH || path.join(process.cwd(), 'data', 'sync.db')
 
@@ -35,6 +36,26 @@ export function initDatabase(): void {
       PRIMARY KEY (vault_id, file_path)
     );
 
+    -- Gelöschte Fassungen, deren Pfad wieder belegt wurde. Eigene Tabelle: Manifest,
+    -- Download und Löschvermerke lesen nur files und bleiben unverändert.
+    CREATE TABLE IF NOT EXISTS deleted_versions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      vault_id TEXT NOT NULL,
+      file_path TEXT NOT NULL,
+      original_path TEXT NOT NULL,
+      file_hash TEXT NOT NULL,
+      file_size INTEGER NOT NULL,
+      modified_at INTEGER NOT NULL,
+      deleted_at INTEGER NOT NULL,
+      -- Wohin sie zuletzt wiederhergestellt wurde. Die Fassung selbst bleibt bis zum Fristende.
+      restored_path TEXT DEFAULT NULL,
+      iv BLOB NOT NULL,
+      auth_tag BLOB NOT NULL,
+      -- Zuletzt, damit Listen und Summen nicht durch den Inhalt lesen müssen.
+      encrypted_data BLOB NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_deleted_versions ON deleted_versions (vault_id, file_path);
+
     CREATE TABLE IF NOT EXISTS vault_meta (
       vault_id TEXT PRIMARY KEY,
       created_at INTEGER DEFAULT (unixepoch()),
@@ -61,6 +82,14 @@ export function initDatabase(): void {
       // Spalte existiert bereits
     }
   }
+
+  // Als Trigger in der Datenbank, damit er auch greift, wenn nach einem Rückwechsel ein Server
+  // ohne diese Tabelle den Vault löscht. Bewusst kein Aufräumen anhand von Uhrzeiten (Codex F44).
+  db.exec(`
+    CREATE TRIGGER IF NOT EXISTS vault_deleted_versions AFTER DELETE ON vault_meta BEGIN
+      DELETE FROM deleted_versions WHERE vault_id = OLD.vault_id;
+    END
+  `)
 
   // Migration: add deleted_at column if missing (for existing databases)
   try {
@@ -152,7 +181,9 @@ export function storeFile(
   fileHash: string,
   fileSize: number,
   modifiedAt: number,
-  originalPath: string
+  originalPath: string,
+  /** Der Absender hat die aktive Fassung nie gesehen: aufheben statt überschreiben. */
+  replacesUnseen = false
 ): void {
   // Check single file size limit (100 MB)
   if (encryptedData.length > 100 * 1024 * 1024) {
@@ -161,8 +192,8 @@ export function storeFile(
 
   // Get old file size for delta calculation (including soft-deleted files)
   const oldFile = db.prepare(
-    'SELECT file_size, deleted_at, unreadable_reported_at, repair_attempts FROM files WHERE vault_id = ? AND file_path = ?'
-  ).get(vaultId, filePath) as { file_size: number; deleted_at: number | null; unreadable_reported_at: number | null; repair_attempts: number | null } | undefined
+    'SELECT file_size, file_hash, deleted_at, unreadable_reported_at, repair_attempts FROM files WHERE vault_id = ? AND file_path = ?'
+  ).get(vaultId, filePath) as { file_size: number; file_hash: string; deleted_at: number | null; unreadable_reported_at: number | null; repair_attempts: number | null } | undefined
   const oldSize = oldFile ? (oldFile.deleted_at ? 0 : oldFile.file_size) : 0
   // Ein Upload auf eine als unlesbar gemeldete Kopie ist eine Reparatur: zählen, Markierung weg.
   const attempts = (oldFile?.repair_attempts ?? 0) + (oldFile?.unreadable_reported_at ? 1 : 0)
@@ -177,19 +208,73 @@ export function storeFile(
     throw new Error('Vault storage limit exceeded (5 GB)')
   }
 
-  // If file was soft-deleted, hard-delete it first so INSERT OR REPLACE works cleanly
-  if (oldFile?.deleted_at) {
-    db.prepare('DELETE FROM files WHERE vault_id = ? AND file_path = ?').run(vaultId, filePath)
+  db.transaction(() => {
+    // Eine gelöschte Fassung bleibt ihre 90 Tage wiederherstellbar, auch wenn der Pfad neu
+    // belegt wird. Vorher löschte jeder Upload sie endgültig (Codex F32–F38, 12/2026).
+    if (oldFile?.deleted_at) {
+      archiveDeletedVersion(vaultId, filePath)
+    } else if (oldFile && replacesUnseen && oldFile.file_hash !== fileHash && !originalPath.startsWith('.mindgraph/')) {
+      // Nicht für App-Daten unter .mindgraph/: die App vereinigt sie selbst, und die Mailliste
+      // (über 30 MB) füllte die Ablage. Höchstens die halbe Ablage; ist sie voll, gilt wie bisher
+      // „letzter Upload gewinnt", damit gelöschte Fassungen immer Platz finden.
+      if (deletedVersionBytes(vaultId) + oldFile.file_size <= MAX_DELETED_VERSION_BYTES / 2) {
+        db.prepare('UPDATE files SET deleted_at = unixepoch() WHERE vault_id = ? AND file_path = ?').run(vaultId, filePath)
+        archiveDeletedVersion(vaultId, filePath)
+      }
+    }
+
+    db.prepare(`
+      INSERT OR REPLACE INTO files (vault_id, file_path, iv, auth_tag, encrypted_data, file_hash, file_size, modified_at, original_path, deleted_at, unreadable_reported_at, repair_attempts)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)
+    `).run(vaultId, filePath, iv, authTag, encryptedData, fileHash, fileSize, modifiedAt, originalPath, attempts)
+
+    db.prepare(`
+      UPDATE vault_meta SET total_size = total_size - ? + ?, last_activity = unixepoch() WHERE vault_id = ?
+    `).run(oldSize, encryptedData.length, vaultId)
+  })()
+}
+
+/** Obergrenze für aufgehobene Fassungen je Vault; sie zählen nicht zum Limit der aktiven Dateien. */
+export const MAX_DELETED_VERSION_BYTES = 5 * 1024 * 1024 * 1024
+
+function deletedVersionBytes(vaultId: string): number {
+  const { bytes } = db.prepare(
+    'SELECT COALESCE(SUM(file_size), 0) AS bytes FROM deleted_versions WHERE vault_id = ?'
+  ).get(vaultId) as { bytes: number }
+  return bytes
+}
+
+/**
+ * Verschiebt die gelöschte Fassung eines Pfads nach `deleted_versions` und macht ihn frei.
+ * Gleicher Inhalt am selben Pfad wird höchstens zweimal aufgehoben, als älteste und als jüngste
+ * Kopie: der Server kann nicht prüfen, welche davon sich entschlüsseln lässt (Codex F45).
+ * Nur innerhalb einer Transaktion aufrufen. Wirft vor dem ersten Schreiben, wenn kein Platz ist.
+ */
+function archiveDeletedVersion(vaultId: string, filePath: string): void {
+  const row = db.prepare(
+    'SELECT file_hash, file_size, deleted_at FROM files WHERE vault_id = ? AND file_path = ? AND deleted_at IS NOT NULL'
+  ).get(vaultId, filePath) as { file_hash: string; file_size: number; deleted_at: number } | undefined
+  if (!row) return
+  const same = db.prepare(
+    'SELECT id, file_size FROM deleted_versions WHERE vault_id = ? AND file_path = ? AND file_hash = ? ORDER BY id'
+  ).all(vaultId, filePath, row.file_hash) as Array<{ id: number; file_size: number }>
+  const replaced = same.length > 1 ? same[same.length - 1] : undefined
+
+  // Lieber den Upload ablehnen als eine Fassung verlieren: sie liegt noch unverändert in files.
+  if (deletedVersionBytes(vaultId) - (replaced?.file_size ?? 0) + row.file_size > MAX_DELETED_VERSION_BYTES) {
+    throw new Error('Storage limit for deleted versions exceeded (5 GB)')
   }
 
+  if (replaced) db.prepare('DELETE FROM deleted_versions WHERE id = ?').run(replaced.id)
+  db.prepare(
+    'UPDATE deleted_versions SET deleted_at = MAX(deleted_at, ?) WHERE vault_id = ? AND file_path = ? AND file_hash = ?'
+  ).run(row.deleted_at, vaultId, filePath, row.file_hash)
   db.prepare(`
-    INSERT OR REPLACE INTO files (vault_id, file_path, iv, auth_tag, encrypted_data, file_hash, file_size, modified_at, original_path, deleted_at, unreadable_reported_at, repair_attempts)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)
-  `).run(vaultId, filePath, iv, authTag, encryptedData, fileHash, fileSize, modifiedAt, originalPath, attempts)
-
-  db.prepare(`
-    UPDATE vault_meta SET total_size = total_size - ? + ?, last_activity = unixepoch() WHERE vault_id = ?
-  `).run(oldSize, encryptedData.length, vaultId)
+    INSERT INTO deleted_versions (vault_id, file_path, original_path, file_hash, file_size, modified_at, deleted_at, iv, auth_tag, encrypted_data)
+    SELECT vault_id, file_path, original_path, file_hash, file_size, modified_at, deleted_at, iv, auth_tag, encrypted_data
+    FROM files WHERE vault_id = ? AND file_path = ?
+  `).run(vaultId, filePath)
+  db.prepare('DELETE FROM files WHERE vault_id = ? AND file_path = ? AND deleted_at IS NOT NULL').run(vaultId, filePath)
 }
 
 export function getFile(
@@ -229,12 +314,22 @@ export function deleteFile(vaultId: string, filePath: string): void {
   }
 }
 
+/** Kennung einer aufgehobenen Fassung im Feld `path`; ältere Apps reichen sie unverändert zurück. */
+const VERSION_PREFIX = 'version:'
+
 export function getDeletedFiles(vaultId: string): Array<{ path: string; originalPath: string; size: number; deletedAt: number }> {
   const rows = db.prepare(`
     SELECT file_path, original_path, file_size, deleted_at
     FROM files WHERE vault_id = ? AND deleted_at IS NOT NULL
+    UNION ALL
+    -- Liegt derselbe Inhalt an seinem Ort oder am Ort der Wiederherstellung, ist er schon da
+    -- (oder steht oben als gelöscht). Wird er dort ersetzt, erscheint die Fassung wieder.
+    SELECT '${VERSION_PREFIX}' || v.id, v.original_path, v.file_size, v.deleted_at
+    FROM deleted_versions v WHERE v.vault_id = ? AND NOT EXISTS (
+      SELECT 1 FROM files f WHERE f.vault_id = v.vault_id AND f.file_path IN (v.file_path, v.restored_path)
+        AND f.file_hash = v.file_hash AND f.unreadable_reported_at IS NULL)
     ORDER BY deleted_at DESC
-  `).all(vaultId) as Array<{
+  `).all(vaultId, vaultId) as Array<{
     file_path: string
     original_path: string
     file_size: number
@@ -249,7 +344,81 @@ export function getDeletedFiles(vaultId: string): Array<{ path: string; original
   }))
 }
 
+/** `Name.restored-JJJJ-MM-TT.md`; kürzt den Namen, damit er in die 255 Bytes eines Dateinamens passt. */
+function restoredName(originalPath: string, n: number): string {
+  let { dir, name, ext } = path.posix.parse(originalPath)
+  // Eine überlange „Endung" gehört zum Namen, sonst bliebe nichts zum Kürzen.
+  if (Buffer.byteLength(ext) > 100) [name, ext] = [name + ext, '']
+  const suffix = `.restored-${new Date().toISOString().slice(0, 10)}${n > 1 ? `-${n}` : ''}${ext}`
+  // Mehr als 255 Zeichen passen nie; ohne den Schnitt kostete ein langer Name quadratisch Zeit.
+  const chars = [...name.slice(0, 255)]
+  while (chars.length > 1 && Buffer.byteLength(chars.join('') + suffix) > 255) chars.pop()
+  return `${dir ? `${dir}/` : ''}${chars.join('')}${suffix}`
+}
+
+/**
+ * Stellt eine aufgehobene Fassung wieder her, ohne eine aktive Datei zu ersetzen: Ist ihr Pfad
+ * belegt, kommt sie unter `restoredName` daneben. Die Fassung selbst bleibt aufgehoben, denn ein
+ * Gerät kann die wiederhergestellte Datei ersetzen, bevor ein anderes sie geladen hat.
+ */
+function restoreVersion(vaultId: string, id: number): boolean {
+  return db.transaction((): boolean => {
+    const version = db.prepare(
+      'SELECT file_path, original_path, file_hash, file_size, restored_path FROM deleted_versions WHERE id = ? AND vault_id = ?'
+    ).get(id, vaultId) as { file_path: string; original_path: string; file_hash: string; file_size: number; restored_path: string | null } | undefined
+    if (!version) return false
+
+    // Schon da (wiederholte Anfrage): bestätigen, keine weitere Kopie.
+    const present = db.prepare(`
+      SELECT 1 FROM files WHERE vault_id = ? AND file_path IN (?, ?) AND file_hash = ?
+        AND deleted_at IS NULL AND unreadable_reported_at IS NULL
+    `).get(vaultId, version.file_path, version.restored_path, version.file_hash)
+    if (present) return true
+
+    const meta = db.prepare('SELECT total_size FROM vault_meta WHERE vault_id = ?').get(vaultId) as { total_size: number } | undefined
+    if ((meta?.total_size ?? 0) + version.file_size > 5 * 1024 * 1024 * 1024) {
+      throw new Error('Vault storage limit exceeded (5 GB)')
+    }
+
+    const rowAt = db.prepare('SELECT deleted_at FROM files WHERE vault_id = ? AND file_path = ?')
+    let filePath = version.file_path
+    let originalPath = version.original_path
+    // Gleicher Inhalt auch dort gelöscht: nicht archivieren, das könnte DIESE Fassung ersetzen.
+    const current = db.prepare('SELECT deleted_at, file_hash FROM files WHERE vault_id = ? AND file_path = ?')
+      .get(vaultId, filePath) as { deleted_at: number | null; file_hash: string } | undefined
+    if (current?.deleted_at && current.file_hash !== version.file_hash) {
+      try {
+        archiveDeletedVersion(vaultId, filePath)
+      } catch {
+        // Ablage voll: die gelöschte Datei bleibt, wo sie ist, und diese kommt daneben.
+      }
+    }
+    for (let n = 1; rowAt.get(vaultId, filePath); n++) {
+      originalPath = restoredName(version.original_path || version.file_path, n)
+      // Dieselbe Ableitung wie hashPath in der App (sync/crypto.ts).
+      filePath = crypto.createHash('sha256').update(originalPath).digest('hex')
+    }
+
+    db.prepare(`
+      INSERT INTO files (vault_id, file_path, iv, auth_tag, encrypted_data, file_hash, file_size, modified_at, original_path)
+      SELECT vault_id, ?, iv, auth_tag, encrypted_data, file_hash, file_size, modified_at, ? FROM deleted_versions WHERE id = ?
+    `).run(filePath, originalPath, id)
+    db.prepare('UPDATE deleted_versions SET restored_path = ? WHERE id = ?').run(filePath, id)
+    db.prepare(
+      'UPDATE vault_meta SET total_size = total_size + ?, last_activity = unixepoch() WHERE vault_id = ?'
+    ).run(version.file_size, vaultId)
+    return true
+  })()
+}
+
 export function restoreFile(vaultId: string, filePath: string): boolean {
+  // Kommt ungeprüft aus der Nachricht: nur Text, und als Kennung nur eine schlichte Zahl.
+  if (typeof filePath !== 'string') return false
+  if (filePath.startsWith(VERSION_PREFIX)) {
+    const id = /^[1-9]\d{0,14}$/.exec(filePath.slice(VERSION_PREFIX.length))
+    return id ? restoreVersion(vaultId, Number(id[0])) : false
+  }
+
   const result = db.prepare(
     'UPDATE files SET deleted_at = NULL WHERE vault_id = ? AND file_path = ? AND deleted_at IS NOT NULL'
   ).run(vaultId, filePath)
@@ -296,10 +465,12 @@ export function purgeDeletedFiles(): number {
   const result = db.prepare(
     'DELETE FROM files WHERE deleted_at IS NOT NULL AND deleted_at < unixepoch() - 7776000'
   ).run()
-  if (result.changes > 0) {
-    console.log(`[Storage] Purged ${result.changes} soft-deleted files older than 90 days`)
+  const versions = db.prepare('DELETE FROM deleted_versions WHERE deleted_at < unixepoch() - 7776000').run()
+  const purged = result.changes + versions.changes
+  if (purged > 0) {
+    console.log(`[Storage] Purged ${purged} soft-deleted files older than 90 days`)
   }
-  return result.changes
+  return purged
 }
 
 export function vaultExists(vaultId: string): boolean {
@@ -336,9 +507,12 @@ export function deactivateActivationKey(key: string): void {
 }
 
 export function deleteVault(vaultId: string): { filesDeleted: number } {
-  const del = db.prepare('DELETE FROM files WHERE vault_id = ?').run(vaultId)
-  db.prepare('DELETE FROM vault_meta WHERE vault_id = ?').run(vaultId)
-  return { filesDeleted: del.changes }
+  return db.transaction(() => {
+    const del = db.prepare('DELETE FROM files WHERE vault_id = ?').run(vaultId)
+    db.prepare('DELETE FROM deleted_versions WHERE vault_id = ?').run(vaultId)
+    db.prepare('DELETE FROM vault_meta WHERE vault_id = ?').run(vaultId)
+    return { filesDeleted: del.changes }
+  })()
 }
 
 export function listVaults(): Array<{ vault_id: string; created_at: number; last_activity: number; total_size: number; file_count: number }> {
