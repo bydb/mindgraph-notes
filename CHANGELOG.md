@@ -2,6 +2,19 @@
 
 Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert.
 
+## [1.4.46] - 2026-12-24
+
+**Der Agent arbeitet mit Muse Glimmer deutlich schneller und verliert bei großen Aufträgen keine fertigen Ergebnisse mehr.** Wird der Platz zum Lesen knapp, schreibt er sein Ergebnis jetzt zu Ende. Du musst dafür nichts einstellen.
+
+### Hintergrund
+
+- **Auslöser:** Beim Test von Muse Glimmer brauchte der Agent für eine einfache Frage sieben Minuten. Das Modell las seine Anleitung bei jedem Schritt von vorn.
+- **Tempo:** Der Agent gibt Ollama jetzt auch das Nachdenken des Modells zurück, dadurch bleibt das Gelesene erhalten. Dieselbe Aufgabe dauerte im Test 1:31 statt 5:04 Minuten. Bei Qwen 3.8 änderte sich die Dauer nicht.
+- **Fertige Ergebnisse:** War der Platz zum Lesen fast voll, hielt die App das Gespräch manchmal fälschlich für abgeschnitten und verwarf eine fertige Notiz. Das ist behoben.
+- **Voller Speicher:** Wird es eng, lässt der Agent zuerst das Nachdenken weg und behält deine Inhalte.
+- **Grenzen:** Der Zeitgewinn gilt für Ollama und ist mit je einem Lauf auf einem Mac gemessen. Bei sehr großen Ordnern kann ein Modell weiterhin Dateien auslassen; der Agent warnt, wenn der Platz knapp war.
+- **Noch nicht auf 1.4.45?** Diese Version enthält auch deren Sicherheitskorrekturen und den verbesserten Sync. Wenn du den Sync nutzt, aktualisiere bitte zuerst alle Geräte.
+
 ## [1.4.45] - 2026-12-23
 
 **Beim Sync gehen keine Notizen mehr verloren, wenn du Ordner verschiebst oder auf zwei Geräten arbeitest: Im Zweifel bleiben beide Fassungen erhalten.** Auch beim Verschieben und Umbenennen ersetzt die App keine vorhandene Datei mehr ohne Rückfrage. Wenn du den Sync nutzt, aktualisiere bitte zuerst alle Geräte und verschiebe oder bearbeite erst danach wieder Notizen.
