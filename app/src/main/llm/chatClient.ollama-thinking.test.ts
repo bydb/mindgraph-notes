@@ -86,4 +86,23 @@ describe('Ollama-Thinking im Tool-Loop', () => {
       thinking: 'Ich muss zuerst die Quelle lesen.'
     })
   })
+
+  it('keepThinking behält das Nachdenken, ohne think oder Sampling zu setzen', async () => {
+    const answer = () => jsonResponse({
+      message: { role: 'assistant', content: '', thinking: 'Erst suchen.', tool_calls: [{ function: { name: 'note_read', arguments: { path: 'A.md' } } }] },
+      prompt_eval_count: 100, eval_count: 20
+    })
+    netFetch.mockResolvedValueOnce(answer()).mockResolvedValueOnce(answer())
+    const options = { telemetryModule: 'chat' as const, backend: 'ollama' as const, ollamaModel: 'qwen3.8:27b-mlx' }
+    const ask: ChatMessage[] = [{ role: 'user', content: 'Los' }]
+
+    const kept = await chatWithTools(ask, TOOLS, { ...options, keepThinking: true })
+    const dropped = await chatWithTools(ask, TOOLS, options)
+
+    expect(kept.assistantMessage.thinking).toBe('Erst suchen.')
+    expect(dropped.assistantMessage.thinking).toBeUndefined()
+    const bodies = netFetch.mock.calls.map(c => JSON.parse((c[1] as RequestInit).body as string))
+    expect(bodies[0]).toEqual(bodies[1])
+    expect(bodies[0]).not.toHaveProperty('think')
+  })
 })

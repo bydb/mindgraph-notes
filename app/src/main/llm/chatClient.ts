@@ -115,6 +115,12 @@ export interface ChatOptions {
   // folder_digest schaltet es ab: bei einer reinen Auszugsaufgabe verbrauchte qwen3.6 die
   // ganze Ausgabegrenze fürs Denken und lieferte 0 Zeichen Befunde (real, 05.10.2026).
   ollamaThink?: boolean
+  // Nur Ollama-Werkzeugpfad: das Nachdenken der Antwort in `assistantMessage.thinking` behalten, damit
+  // die nächste Runde es mitschickt. Ohne das weicht der Verlauf an der Stelle ab, an der das Nachdenken
+  // stand, und Ollama muss den Zwischenspeicher auf einen früheren Stand zurücksetzen. Bei Muse Glimmer
+  // misslang das (23.12.2026): jede Agentenrunde las rund 10 000 Token neu, 75–82 s je Runde.
+  // Anders als `executionProfile` ändert der Schalter weder `think` noch Temperatur oder top_p.
+  keepThinking?: boolean
   // Reproduzierbare, modellabhängige Laufparameter. Der aufrufende Agent löst
   // das Profil einmal auf; der Ollama-Adapter setzt es konsistent auf Wire-Ebene um.
   executionProfile?: LlmExecutionProfile
@@ -904,7 +910,7 @@ async function chatWithToolsViaOllama(
   const assistantMessage: ChatMessage = {
     role: 'assistant',
     content: text,
-    ...(execution.preserveThinking && json.message?.thinking
+    ...((execution.preserveThinking || opts.keepThinking) && json.message?.thinking
       ? { thinking: json.message.thinking }
       : {}),
     tool_calls: toolCalls.length > 0 ? toolCalls : undefined

@@ -508,7 +508,8 @@ export async function runNoteAgentLoop(params: NoteAgentLoopParams): Promise<Not
   // Halt an der Kostengrenze), stünden mit der Antwort zwei `user`-Nachrichten in Folge — strenge
   // Modellvorlagen lehnen das ab (agy F24, wie F16). Der Schubs entfällt: die Antwort des Nutzers
   // gibt jetzt die Richtung vor.
-  const priorMessages = params.continuation?.priorMessages.filter(m => m.role !== 'system') ?? []
+  // Das Nachdenken gilt nur innerhalb eines Laufs (ChatMessage.thinking) und fällt im Folgelauf weg.
+  const priorMessages: ChatMessage[] = params.continuation?.priorMessages.filter(m => m.role !== 'system').map(m => m.thinking ? { ...m, thinking: undefined } : m) ?? []
   while (priorMessages.length > 1 && priorMessages[priorMessages.length - 1].role === 'user') priorMessages.pop()
   const messages: ChatMessage[] = params.continuation
     ? [
@@ -670,6 +671,9 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
   const pushMessage = (message: ChatMessage): void => {
     messages.push(message)
     addToBudget(budget, message.content ?? '')
+    // Modellvorlagen dürfen das Nachdenken VOR der letzten Nutzernachricht weglassen. Der Prompt
+    // schrumpft dann zu Recht — der Überlauf-Wächter hielte das sonst für eine stille Kürzung.
+    if (message.role === 'user' && messages.some(m => m.thinking)) previousPromptTokens = undefined
     reportContext()
   }
 
@@ -677,6 +681,8 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
   let nudgedForWrite = false
   let nudgedForQuestion = false
   let previousPromptTokens: number | undefined
+  // Werkzeugliste des letzten Aufrufs: ihre Beschreibungen stehen mit im Prompt (rund 4 000 Token).
+  let previousTools: typeof tools | null = null
   let outputCuts = 0
   // Abgelehnte Leseversuche in Folge (Kontext voll). Ab zwei gibt es nur noch Schreibwerkzeuge:
   // Vorher las das Modell trotz Ablehnung weiter, bis das Schrittlimit kam (real, 11.11.2026).
@@ -696,6 +702,8 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
   // Ergebnis-Werkzeuge für den Schluss: write_* und das Übergeben einer Shell-Datei.
   // report_rule_check gibt es nur mit Regelwerk; dann darf es auch in der Schlussrunde neben das Ergebnis (F20).
   const resultTools = tools.filter(t => t.name.startsWith('write_') || t.name === 'shell_stage_file' || t.name === 'report_rule_check')
+  const NO_TOOLS: typeof tools = []
+  const nextTools = (): typeof tools => planAnswerOnly ? NO_TOOLS : writeOnly && !hasResult() ? resultTools : tools
   const hasResult = (): boolean => run.web ? run.web.wrote : run.results.size > 0
   // Shell-Läufe brauchen Luft für Erkunden/Schreiben/Korrigieren — dasselbe Budget wie Ordner-Läufe.
   // Rechner-Läufe wie Shell-/Ordner-Läufe: das Ergebnis wird erst geschrieben und DANN
@@ -762,6 +770,32 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
   const compactionInstruction = (): string => run.deliveredInterjections?.length
     ? `${run.instruction}\n\nHinweise des Nutzers während der Arbeit:\n${run.deliveredInterjections.map(t => `- ${t}`).join('\n')}`
     : run.instruction
+  // Nachdenken aus dem Verlauf nehmen (siehe `keepThinking`): Es spart nur Einlesezeit. Fehlt der Platz
+  // oder ist der Zwischenspeicher nach dem Verdichten ohnehin hinfällig, geht der Inhalt vor. Real
+  // (23.12.2026, qwen3.8): 9 700 Token vor dem Schreiben, nächste Runde 33 306 von 32 768 — Absturz.
+  const dropThinking = (): boolean => {
+    const lastUser = messages.findLastIndex(m => m.role === 'user')
+    const lastAssistant = messages.findLastIndex(m => m.role === 'assistant')
+    let removed = 0
+    let unseen = 0
+    let found = false
+    messages.forEach((m, i) => {
+      if (!m.thinking) return
+      found = true
+      // Vor der letzten Nutzernachricht lassen Vorlagen es schon weg — dort nichts gutschreiben.
+      const size = i > lastUser ? estimateTokens(m.thinking) : 0
+      removed += size
+      // Die letzte Antwort hat der Server noch nicht mitgezählt, sie steht mit voller Schätzung im Budget.
+      if (i === lastAssistant) unseen += size
+      m.thinking = undefined
+    })
+    if (!found) return false
+    creditCompaction(budget, removed, 0, unseen)
+    previousPromptTokens = undefined
+    if (!isReadLocked(budget)) rejectedReads = 0
+    reportContext()
+    return true
+  }
   const compactIfTight = async (midRound: boolean): Promise<boolean> => {
     if (params.compaction === false || run.web || writeOnly || compactions >= MAX_COMPACTIONS || failedCompactions >= 2) return false
     if (remainingForInput(budget) >= Math.floor(budget.window * TOOL_RESULT_SHARE)) return false
@@ -778,6 +812,7 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
     compactions++
     compactedResults += outcome.count
     creditCompaction(budget, outcome.removedTokens, outcome.addedTokens, outcome.removedUnseenTokens)
+    dropThinking()
     // Der Prompt ist jetzt absichtlich kleiner — sonst hielte der Überlauf-Wächter das für eine stille Kürzung.
     previousPromptTokens = undefined
     if (!isReadLocked(budget)) rejectedReads = 0
@@ -859,6 +894,12 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
     // Das Verdichten ist selbst ein bezahlter Aufruf — danach noch einmal fragen (agy F23).
     // Auch nach einem FEHLGESCHLAGENEN Verdichten: bezahlt ist es trotzdem (agy F26).
     const usagesBeforeCompaction = callUsages.length
+    // Nach „nur noch schreiben“ kommen alle Werkzeuge zurück: ihre Beschreibungen fehlen im letzten Messwert.
+    if (previousTools === resultTools && nextTools() === tools) {
+      budget.tokensSinceReport += Math.max(0, estimateTokens(JSON.stringify(tools)) - estimateTokens(JSON.stringify(resultTools)))
+      previousTools = null
+    }
+    if (isReadLocked(budget)) dropThinking()
     await compactIfTight(false)
     if (callUsages.length > usagesBeforeCompaction) {
       const afterCompaction = await stopAtCostLimit()
@@ -938,7 +979,12 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
         ? `Antwort läuft — bisher rund ${progress.receivedChars.toLocaleString('de-DE')} Zeichen empfangen`
         : 'Das Modell arbeitet — bisher ist noch kein Inhalt angekommen')
     }
-    const result = await chatWithTools(messages, planAnswerOnly ? [] : writeOnly && !hasResult() ? resultTools : tools, { ...chatOptions, ...(callCap ? { maxTokens: callCap, reasoningMaxTokens: reasoningCapable ? reasoningBudgetForCall(callCap) : undefined } : {}), onStreamProgress, telemetryModule: 'note-agent', telemetryRunId: run.runId })
+    const callTools = nextTools()
+    // Andere Werkzeugliste = anderer Prompt. „Nur noch schreiben“ ließ ihn von 24 381 auf 20 386 Token
+    // schrumpfen; der Überlauf-Wächter hielt das für eine Kürzung und verwarf die fertige Notiz (23.12.2026).
+    if (previousTools !== null && callTools !== previousTools) previousPromptTokens = undefined
+    previousTools = callTools
+    const result = await chatWithTools(messages, callTools, { ...chatOptions, ...(callCap ? { maxTokens: callCap, reasoningMaxTokens: reasoningCapable ? reasoningBudgetForCall(callCap) : undefined } : {}), onStreamProgress, keepThinking: true, telemetryModule: 'note-agent', telemetryRunId: run.runId })
     callUsages.push(result.usage ?? null)
     cutFragment = null
     if (run.abort.signal.aborted) throw new Error('Abgebrochen')
@@ -967,7 +1013,7 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
 
     lastText = result.text
     messages.push(result.assistantMessage)
-    addToBudget(budget, (result.assistantMessage.content ?? '') + JSON.stringify(result.toolCalls))
+    addToBudget(budget, (result.assistantMessage.content ?? '') + (result.assistantMessage.thinking ?? '') + JSON.stringify(result.toolCalls))
     reportContext()
 
     // Ausgabegrenze erreicht (siehe outputCut.ts): abgeschnittene Aufrufe nie ausführen,
@@ -1117,6 +1163,7 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
       onStep(nextSeq(run), call.name, summarizeArgs(call.name, call.arguments))
       // Viele Leseaufrufe in EINER Runde: vor dem nächsten erst Platz schaffen, statt ihn abzulehnen.
       if (BUDGETED_READ_TOOLS.has(call.name)) await compactIfTight(true)
+      if (isReadLocked(budget)) dropThinking()
       // Nur noch Platz für die Antwort: Lesen sperren, bevor das Werkzeug läuft (auch
       // collect_table — dort VOR der Registrierung eines Datensatzes, F37).
       // Externe Werkzeuge (E8″, Codex F12): wie Werkzeuge mit Nebenwirkung — VOR dem Aufruf
@@ -1188,7 +1235,8 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
         // der den Weg zum Blättern nennt. Nur für Werkzeuge ohne Nebenwirkung (F37).
         if (BUDGETED_READ_TOOLS.has(call.name)) {
           const size = estimateTokens(content)
-          const limit = maxToolResultTokens(budget)
+          let limit = maxToolResultTokens(budget)
+          if (size > limit && dropThinking()) limit = maxToolResultTokens(budget)
           if (size > limit) {
             content = `Fehler: Das Ergebnis wäre zu groß für den verbleibenden Kontext (etwa ${size.toLocaleString('de-DE')} Token, Platz für ${limit.toLocaleString('de-DE')}). ${smallerPiecesHint(call.name)} — oder schreibe das Ergebnis aus dem, was du schon hast.`
             onStep(nextSeq(run), call.name, shortToolError(content))
