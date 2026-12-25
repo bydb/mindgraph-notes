@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  buildPackages, chunkByTokens, dateOfFile, formatCoverage, groupOf, inDateRange, refsInFindings, splitLongLine, validateFindings, NO_DATE_GROUP
+  buildPackages, buildPackagesWithTarget, chunkByTokens, dateOfFile, formatCoverage, groupOf, inDateRange, refsInFindings, splitLongLine, validateFindings, NO_DATE_GROUP
 } from './folderDigest'
 
 describe('dateOfFile', () => {
@@ -158,5 +158,20 @@ describe('formatCoverage', () => {
     expect(text).toContain('6 Dateien gefunden — 2 vollständig ausgewertet, 0 in Abschnitten vollständig ausgewertet, 0 nur teilweise lesbar, 4 ausgelassen, 0 nicht lesbar.')
     expect(text).toContain('3 × Filter: Format, 1 × Filter: anderer Unterordner')
     expect(text).toContain('nicht mitgezählt und nicht gelesen: 2 in nicht lesbaren Formaten, 1 versteckte.')
+  })
+})
+
+describe('buildPackagesWithTarget', () => {
+  const tiny = (n: number, groups = 1) => Array.from({ length: n }, (_, i) => ({ relPath: `n${i}.md`, group: `g${i % groups}`, text: 'kurz' }))
+  it('hält das Stückziel ein, solange die Paketzahl reicht', () => {
+    expect(buildPackagesWithTarget(tiny(20), 12_000, 8, 40).map(p => p.pieces.length)).toEqual([8, 8, 4])
+  })
+  it('lockert das Ziel, statt bisher auswertbare Ordner abzulehnen', () => {
+    const pkgs = buildPackagesWithTarget(tiny(321), 12_000, 8, 40)
+    expect(pkgs.length).toBeLessThanOrEqual(40)
+    expect(pkgs.flatMap(p => p.pieces)).toHaveLength(321)
+  })
+  it('zu viele Gruppen bleiben wie ohne Ziel', () => {
+    expect(buildPackagesWithTarget(tiny(41, 41), 12_000, 8, 40)).toHaveLength(buildPackages(tiny(41, 41), 12_000).length)
   })
 })

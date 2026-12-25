@@ -14,8 +14,8 @@ import type { AgentRoute } from '../../shared/agentRoute'
 import { looksTruncated } from '../../shared/contextGuard'
 import { estimateTokens, resolveContextWindow, MIN_OUTPUT_RESERVE, CLOUD_SIDE_CALL_TIMEOUT_MS, CLOUD_SIDE_CALL_REASONING_TOKENS } from '../../shared/contextBudget'
 import {
-  buildPackages, chunkByTokens, dateOfFile, formatCoverage, groupOf, inDateRange, refsInFindings, validateFindings,
-  DIGEST_GROUP_BY, NO_DATE_GROUP, NO_FINDINGS, findingsMissingAfterMerge, isNoFindingsAnswer,
+  chunkByTokens, dateOfFile, formatCoverage, groupOf, inDateRange, refsInFindings, validateFindings,
+  DIGEST_GROUP_BY, NO_DATE_GROUP, NO_FINDINGS, findingsMissingAfterMerge, isNoFindingsAnswer, buildPackages, buildPackagesWithTarget,
   type DigestCoverage, type DigestFileStatus, type DigestGroupBy, type DigestPackage, type DigestSource
 } from '../../shared/folderDigest'
 import { contextKindFromFilename, readFolderSourcesForDigest, type ContextFileKind } from './contextFiles'
@@ -33,6 +33,11 @@ const MIN_PACKAGE_TOKENS = 1_000
 const PROMPT_OVERHEAD_TOKENS = 1_500
 /** Ausgabegrenze je Auswertungsaufruf. */
 const DIGEST_OUTPUT_TOKENS = 2_048
+/** Obergrenze der Ausgabe je Auswertungsaufruf bei lokalen Läufen mit großem Fenster. */
+const MAX_LOCAL_DIGEST_OUTPUT_TOKENS = 4_096
+/** Angestrebte Dateien je Paket: 13 dichte Rückmeldungen schrieben über 2 048 Token, 6 bis 7 knapp darunter. */
+const TARGET_PIECES = 8
+const TARGET_PIECES_SMALL_WINDOW = 5
 /** Wie oft ein Paket bei Kürzungsverdacht halbiert wird, bevor es als nicht auswertbar gilt. */
 const MAX_SPLITS = 2
 
@@ -176,7 +181,11 @@ export async function runFolderDigest(args: FolderDigestArgs, deps: FolderDigest
   assertSameRoute(run.route, chatOptions)
   const signal = run.abort.signal
   const window = deps.contextWindowTokens ?? resolveContextWindow(chatOptions.backend, chatOptions.numCtx).tokens
-  const packageTokens = Math.min(MAX_PACKAGE_TOKENS, Math.floor((window - PROMPT_OVERHEAD_TOKENS - DIGEST_OUTPUT_TOKENS) * 0.9))
+  // Nur nachweislich lokale Läufe: ein Fünftel des Fensters für die Antwort, bei Cloud bleibt es bei der
+  // festen Grenze (Kosten, Denkbudget, Zeitlimit — Codex F06). Kleine Fenster verlieren keinen Platz.
+  const local = run.route?.kind === 'local'
+  const outputTokens = local ? Math.min(MAX_LOCAL_DIGEST_OUTPUT_TOKENS, Math.max(DIGEST_OUTPUT_TOKENS, Math.floor(window / 5))) : DIGEST_OUTPUT_TOKENS
+  const packageTokens = Math.min(MAX_PACKAGE_TOKENS, Math.floor((window - PROMPT_OVERHEAD_TOKENS - outputTokens) * 0.9))
   if (packageTokens < MIN_PACKAGE_TOKENS) {
     return {
       ok: false,
@@ -261,7 +270,10 @@ export async function runFolderDigest(args: FolderDigestArgs, deps: FolderDigest
   }
 
   // 2. Pakete nach dem echten Fenster des Modellwegs
-  const queue = buildPackages(sources, packageTokens).map(p => ({ pkg: p, splits: 0, retried: false }))
+  const queue = (local
+    ? buildPackagesWithTarget(sources, packageTokens, outputTokens > DIGEST_OUTPUT_TOKENS ? TARGET_PIECES : TARGET_PIECES_SMALL_WINDOW, MAX_DIGEST_MAP_CALLS)
+    : buildPackages(sources, packageTokens)
+  ).map(p => ({ pkg: p, splits: 0, retried: false }))
   if (queue.length > MAX_DIGEST_MAP_CALLS) {
     return { ok: false, content: tooMany(`Die Auswertung bräuchte ${queue.length} Modellaufrufe für ${sources.length} Dateien`), coverageLine: '' }
   }
@@ -279,12 +291,12 @@ export async function runFolderDigest(args: FolderDigestArgs, deps: FolderDigest
   const callOptions: ChatOptions = {
     ...chatOptions,
     // Nie über der Grenze des Laufs (Modell mit kleiner Ausgabe, agy F12).
-    maxTokens: Math.min(chatOptions.maxTokens ?? DIGEST_OUTPUT_TOKENS, DIGEST_OUTPUT_TOKENS),
+    maxTokens: Math.min(chatOptions.maxTokens ?? outputTokens, outputTokens),
     // Cloud: ein Paket mit 2 048 Ausgabe-Token braucht keine 20 Minuten (agy F04).
     ...(isCloudChatBackend(chatOptions.backend) ? { timeoutMs: Math.min(chatOptions.timeoutMs ?? CLOUD_SIDE_CALL_TIMEOUT_MS, CLOUD_SIDE_CALL_TIMEOUT_MS) } : {}),
     // Der Lauf hat ein Denkbudget (Katalog weist die Steuerung aus): Pakete brauchen nur wenig (F08).
     ...(chatOptions.reasoningMaxTokens ? { reasoningMaxTokens: CLOUD_SIDE_CALL_REASONING_TOKENS } : {}),
-    ollamaNumPredict: DIGEST_OUTPUT_TOKENS,
+    ollamaNumPredict: outputTokens,
     // Auszugsaufgabe, kein Nachdenken nötig — sonst frisst das Denken die Ausgabegrenze.
     ollamaThink: false
   }
@@ -292,7 +304,6 @@ export async function runFolderDigest(args: FolderDigestArgs, deps: FolderDigest
   let calls = 0
   const findingsByGroup = new Map<string, string[]>()
   const groupOrder: string[] = []
-  const totalPlanned = queue.length
 
   // 3. Auswerten (Map) — mit Erkennen-Schicht: Kürzungsverdacht im Prompt oder eine an der
   //    Ausgabegrenze abgeschnittene Antwort → Paket halbieren.
@@ -314,7 +325,7 @@ export async function runFolderDigest(args: FolderDigestArgs, deps: FolderDigest
       break
     }
     const { pkg, splits, retried } = queue.shift()!
-    deps.onStep?.(`Werte „${pkg.group}“ aus · Paket ${done + 1}/${totalPlanned} (${pkg.pieces.length} Dateien/Abschnitte)`)
+    deps.onStep?.(`Werte „${pkg.group}“ aus · Paket ${done + 1}/${done + 1 + queue.length} (${pkg.pieces.length} Dateien/Abschnitte)`)
     const messages = mapMessages(args.question, pkg)
     const sentChars = messages.reduce((n, m) => n + (m.content?.length ?? 0), 0)
     let text: string
@@ -325,7 +336,7 @@ export async function runFolderDigest(args: FolderDigestArgs, deps: FolderDigest
       deps.recordUsage(result.usage ?? null)
       if (signal.aborted) throw new Error('Abgebrochen')
       const suspicious = looksTruncated({ promptTokens: result.promptTokens, sentChars }) ||
-        (typeof result.promptTokens === 'number' && result.promptTokens > window - MIN_OUTPUT_RESERVE)
+        (typeof result.promptTokens === 'number' && result.promptTokens > window - Math.max(outputTokens, MIN_OUTPUT_RESERVE))
       answerCut = result.outputCut === true
       if ((suspicious || answerCut) && pkg.pieces.length > 1 && splits < MAX_SPLITS) {
         const half = Math.ceil(pkg.pieces.length / 2)

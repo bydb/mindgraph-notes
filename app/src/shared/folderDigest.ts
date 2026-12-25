@@ -138,7 +138,7 @@ export interface DigestPackage {
  * eine Datei größer als ein Paket wird an Zeilengrenzen in Abschnitte geteilt
  * (Fundstelle `Pfad#n`) — nie gekürzt.
  */
-export function buildPackages(sources: DigestSource[], maxTokens: number): DigestPackage[] {
+export function buildPackages(sources: DigestSource[], maxTokens: number, maxPieces = Infinity): DigestPackage[] {
   const budget = Math.max(200, maxTokens)
   const byGroup = new Map<string, DigestSource[]>()
   for (const s of sources) {
@@ -156,7 +156,7 @@ export function buildPackages(sources: DigestSource[], maxTokens: number): Diges
       const pieces = splitIntoPieces(f, budget)
       for (const p of pieces) {
         const t = estimateTokens(p.text) + estimateTokens(p.ref) + 8
-        if (current.tokens + t > budget && current.pieces.length) flush()
+        if ((current.tokens + t > budget || current.pieces.length >= maxPieces) && current.pieces.length) flush()
         current.pieces.push(p)
         current.tokens += t
       }
@@ -164,6 +164,20 @@ export function buildPackages(sources: DigestSource[], maxTokens: number): Diges
     flush()
   }
   return out
+}
+
+/**
+ * Pakete mit angestrebter Stückzahl. Die Antwort wächst mit der Zahl der Dateien, nicht mit ihrer Länge:
+ * 13 kurze Rückmeldungen sprengten die Ausgabegrenze, obwohl die Eingabe bequem passte. Das Ziel ist
+ * weich — wären dafür mehr als `maxPackages` nötig, wird es verdoppelt und zuletzt aufgegeben. Ein
+ * Ordner, der ohne Stückziel auswertbar ist, bleibt es damit auch (Codex F05).
+ */
+export function buildPackagesWithTarget(sources: DigestSource[], maxTokens: number, targetPieces: number, maxPackages: number): DigestPackage[] {
+  for (let target = targetPieces; target < sources.length * 2 && target > 0; target *= 2) {
+    const packages = buildPackages(sources, maxTokens, target)
+    if (packages.length <= maxPackages) return packages
+  }
+  return buildPackages(sources, maxTokens)
 }
 
 function splitIntoPieces(f: DigestSource, budget: number): DigestPiece[] {

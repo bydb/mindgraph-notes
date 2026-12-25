@@ -110,7 +110,7 @@ describe('folder_digest', () => {
     expect(res.ok).toBe(true)
     expect(mockChat).toHaveBeenCalledTimes(3) // ein Paket je Monat
     expect(mockChat.mock.calls[0][1]).toEqual([]) // werkzeuglos
-    expect(mockChat.mock.calls[0][2]).toMatchObject({ ollamaNumPredict: 2048, ollamaThink: false, maxTokens: 2048, telemetryModule: 'note-agent', telemetryRunId: 'r-digest' })
+    expect(mockChat.mock.calls[0][2]).toMatchObject({ ollamaNumPredict: 4096, ollamaThink: false, maxTokens: 4096, telemetryModule: 'note-agent', telemetryRunId: 'r-digest' })
     expect(res.content).toContain('## 2026-01')
     expect(res.content).toContain('## 2026-03')
     expect(res.content).toContain('[2026/02/2026-02-03.md]')
@@ -155,6 +155,22 @@ describe('folder_digest', () => {
     expect(mockChat).toHaveBeenCalledTimes(1)
     expect(res.content).toContain('4 Dateien gefunden — 2 vollständig ausgewertet')
     expect(res.content).toContain('2 × Filter: Zeitraum')
+  })
+
+  it('lokal: Platz für die Antwort und Dateien je Paket richten sich nach dem Fenster', async () => {
+    // 900 geschätzte Token je Datei: ohne Stückziel entstehen bei 32k zwei Pakete mit 13 + 7.
+    const run = await setup(await journal(['01'], 20, 'Wort '.repeat(520)))
+    mockChat.mockImplementation(answerWithRefs())
+    const sizes = () => mockChat.mock.calls.map(c => (c[0][1].content.match(/Fundstelle: /g) ?? []).length)
+    for (const [numCtx, output, first] of [[32_768, 4_096, 8], [16_384, 3_276, 8], [8_192, 2_048, 5]]) {
+      mockChat.mockClear()
+      const res = await runFolderDigest(args(), deps(run, { chatOptions: { backend: 'ollama', ollamaModel: 'qwen-test', numCtx } }))
+      expect(mockChat.mock.calls[0][2]).toMatchObject({ maxTokens: output, ollamaNumPredict: output })
+      expect(sizes()[0]).toBeLessThanOrEqual(first)
+      expect(sizes().reduce((a, b) => a + b, 0)).toBe(20)
+      expect(res.content).toContain('20 Dateien gefunden — 20 vollständig ausgewertet')
+      if (numCtx === 32_768) expect(sizes()).toEqual([8, 8, 4])
+    }
   })
 
   it('halbiert ein Paket bei Kürzungsverdacht und wertet die Hälften aus', async () => {
