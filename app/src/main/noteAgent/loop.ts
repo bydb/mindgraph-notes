@@ -30,7 +30,7 @@ import { createNoteAgentRegistry, type NoteAgentContext } from './skills'
 import { AGENT_IMAGE_VIEW_BUDGET, markImageViewCut, probeImageView } from './describeImage'
 import { isMcpAgentToolName } from '../../shared/mcp'
 import { mcpPromptBlock } from '../mcp/agentTools'
-import { interjectionsClosed, MAX_REPLACEMENTS, nextSeq, recordToolUse, forgetFolderFileRead, type AgentRun } from './runRegistry'
+import { interjectionsClosed, MAX_REPLACEMENTS, nextSeq, recordToolUse, snapshotSkillUse, forgetFolderFileRead, type AgentRun } from './runRegistry'
 import { chatContextBlock } from './chatContext'
 import { costLimitMessage, costLimitReached, knownRunCostUsd } from '../../shared/agentCostLimit'
 import { RepeatedFailedCalls, stuckMessage } from './repeatedFailedCalls'
@@ -707,9 +707,9 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
   let warnedLastTurns = false
   // „Erst abstimmen“: nur noch die Antwort, keine Werkzeuge mehr.
   let planAnswerOnly = false
-  // Ergebnis-Werkzeuge für den Schluss: write_* und das Übergeben einer Shell-Datei.
+  // Ergebnis-Werkzeuge für den Schluss: write_*, das Word-Formular und das Übergeben einer Shell-Datei.
   // report_rule_check gibt es nur mit Regelwerk; dann darf es auch in der Schlussrunde neben das Ergebnis (F20).
-  const resultTools = tools.filter(t => t.name.startsWith('write_') || t.name === 'shell_stage_file' || t.name === 'report_rule_check')
+  const resultTools = tools.filter(t => t.name.startsWith('write_') || t.name === 'fill_docx_form' || t.name === 'shell_stage_file' || t.name === 'report_rule_check')
   const NO_TOOLS: typeof tools = []
   const nextTools = (): typeof tools => planAnswerOnly ? NO_TOOLS : writeOnly && !hasResult() ? resultTools : tools
   const hasResult = (): boolean => run.web ? run.web.wrote : run.results.size > 0
@@ -1228,6 +1228,7 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
       }
       try {
         const undoRuleRead = run.rules && call.name === 'note_read' ? snapshotRuleReads(run.rules) : null
+        const undoSkillUse = call.name === 'use_skill' ? snapshotSkillUse(run) : null
         const toolResult = await tool.run(call.arguments, ctx)
         if (run.abort.signal.aborted) throw new Error('Abgebrochen')
         // Abgelehnte Tool-Aufrufe im Protokoll zeigen — sonst sieht der Lauf nach
@@ -1255,6 +1256,7 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
             rejectedReads++
             // Die Regel kam beim Modell nicht an: Lesestand und Verdichtungsschutz zurücknehmen (F18).
             undoRuleRead?.()
+            undoSkillUse?.()
             run.rules?.protectedCallIds.delete(call.id)
             // Beim Modell kam nichts an — für die Lese-Abdeckung gilt die Datei wieder als ungelesen (Codex F10).
             if (call.name === 'read_context_file' && typeof call.arguments?.file === 'string') forgetFolderFileRead(run, call.arguments.file)
@@ -1343,6 +1345,7 @@ function smallerPiecesHint(tool: string): string {
     case 'list_context_folder': return 'Hole kleinere Stücke: list_context_folder mit subfolder bzw. offset'
     case 'read_context_file': return 'Hole kleinere Stücke: read_context_file mit offset/max_rows'
     case 'note_search': case 'vault_search': return 'Suche enger (genauere Begriffe)'
+    case 'use_skill': return 'Dieser Skill wurde deshalb nicht angewendet, seine Regeln kennst du nicht. Sage das dem Nutzer in deiner Abschlussmeldung und nenne den fehlenden Platz im Kontext als Grund. Arbeite ohne den Skill weiter'
     default: return 'Hole ein kleineres Stück, falls das Werkzeug das erlaubt'
   }
 }

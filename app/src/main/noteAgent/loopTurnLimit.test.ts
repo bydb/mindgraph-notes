@@ -53,8 +53,8 @@ beforeEach(async () => {
 })
 afterEach(async () => { await fs.rm(vault, { recursive: true, force: true }) })
 
-const run = (onContext = vi.fn(), chatOptions: Record<string, unknown> = { backend: 'ollama' }) =>
-  runNoteAgentLoop({ run: makeRun(), noteContent: '', agentMemory: '', chatOptions: chatOptions as never, onStep: vi.fn(), onContext })
+const run = (onContext = vi.fn(), chatOptions: Record<string, unknown> = { backend: 'ollama' }, agentRun = makeRun()) =>
+  runNoteAgentLoop({ run: agentRun, noteContent: '', agentMemory: '', chatOptions: chatOptions as never, onStep: vi.fn(), onContext })
 
 describe('Schrittlimit', () => {
   it('kündigt das Ende an und bietet im letzten Schritt nur noch Schreibwerkzeuge', async () => {
@@ -72,6 +72,15 @@ describe('Schrittlimit', () => {
     expect(toolNamesOf(19).every(n => n.startsWith('write_'))).toBe(true)
     // Die Oberfläche erfährt den Stand der Schritte.
     expect(onContext).toHaveBeenLastCalledWith(expect.objectContaining({ window: expect.any(Number) }), { used: 20, max: 20 })
+  })
+
+  it('bietet im letzten Schritt auch das Ausfüllen von Word-Formularen an', async () => {
+    mockChat.mockResolvedValue(toolCall('note_read', { path: 'a.md' }, 2_000))
+    const agentRun = makeRun()
+    agentRun.skills = [{ name: 'Formular', description: 'Test', folderName: 'formular' }]
+    await run(vi.fn(), { backend: 'ollama' }, agentRun)
+    expect(toolNamesOf(19)).toContain('fill_docx_form')
+    expect(toolNamesOf(19)).not.toContain('note_read')
   })
 
   it('großes Fenster aus dem Anbieterkatalog: 30 Runden statt 20', async () => {

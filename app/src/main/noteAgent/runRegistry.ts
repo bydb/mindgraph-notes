@@ -353,6 +353,25 @@ export function recordToolUse(run: AgentRun, toolName: string): void {
   run.toolsUsed.add(toolName)
 }
 
+/**
+ * Stand der Skill-Merker vor einem use_skill. Rückgabe stellt ihn wieder her: Passt die Anleitung
+ * nicht in den Kontext, hat das Modell sie nie gelesen — dann darf der Skill weder als benutzt
+ * gelten noch Formate erwarten oder Blöcke einsetzen (Codex F02, 25.12.2026).
+ */
+export function snapshotSkillUse(run: AgentRun): () => void {
+  const skillsUsed = [...run.skillsUsed]
+  const sources = new Set(run.sources)
+  const { expectedPptxSkill, expectedMindmapSkill } = run
+  const skillBlocks = run.skillBlocks && new Map(run.skillBlocks)
+  return () => {
+    run.skillsUsed = skillsUsed
+    for (const src of [...run.sources]) if (!sources.has(src)) run.sources.delete(src)
+    run.expectedPptxSkill = expectedPptxSkill
+    run.expectedMindmapSkill = expectedMindmapSkill
+    run.skillBlocks = skillBlocks
+  }
+}
+
 export function finishRun(run: AgentRun, status: Exclude<AgentRunStatus, 'running'>): void {
   if (run.status === 'running') run.status = status
   activityEnds.get(run.runId)?.()

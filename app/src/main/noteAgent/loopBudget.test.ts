@@ -164,3 +164,44 @@ describe('Treffer außerhalb des angehängten Ordners', () => {
     }
   })
 })
+
+describe('Skill, der nicht mehr in den Kontext passt', () => {
+  const HEADER = { name: 'Journal', description: 'Test', folderName: 'journal' }
+  async function skillRun(body: string): Promise<AgentRun> {
+    const dir = path.join(vault, 'Skills', 'journal')
+    await fs.mkdir(dir, { recursive: true })
+    await fs.writeFile(path.join(dir, 'SKILL.md'), `---\nname: Journal\ndescription: Test\n---\n${body}`, 'utf8')
+    return Object.assign(makeRun(), { skills: [HEADER], skillsUsed: [] })
+  }
+  const RULES = 'Nutze write_pptx und write_excalidraw.\n```html skill-block=kopf\n<style>a{}</style>\n```\n'
+
+  it('gilt nicht als benutzt und hinterlässt keine Erwartungen', async () => {
+    const agentRun = await skillRun(RULES + 'Regel 12345. '.repeat(600))
+    mockChat
+      .mockResolvedValueOnce(toolCall('use_skill', { name: 'Journal' }, 22_000))
+      .mockResolvedValueOnce(done(22_300))
+    await run(agentRun)
+    const content = toolMessages(1)[0].content
+    expect(content).toContain('zu groß für den verbleibenden Kontext')
+    expect(content).toContain('nicht angewendet')
+    expect(agentRun.skillsUsed).toEqual([])
+    expect([...agentRun.sources]).toEqual([])
+    expect(agentRun.expectedPptxSkill).toBeUndefined()
+    expect(agentRun.expectedMindmapSkill).toBeUndefined()
+    expect(agentRun.skillBlocks?.size ?? 0).toBe(0)
+  })
+
+  it('bleibt benutzt, wenn die Anleitung vorher schon einmal angekommen ist', async () => {
+    const agentRun = await skillRun(RULES + 'Regel 12345. '.repeat(600))
+    mockChat
+      .mockResolvedValueOnce(toolCall('use_skill', { name: 'Journal' }, 5_000))
+      .mockResolvedValueOnce(toolCall('use_skill', { name: 'Journal' }, 22_000))
+      .mockResolvedValueOnce(done(22_300))
+    await run(agentRun)
+    expect(toolMessages(1)[0].content).toContain('Regel 12345')
+    expect(agentRun.skillsUsed.map(s => s.label)).toEqual(['Journal'])
+    expect([...agentRun.sources]).toEqual(['Skill: Journal'])
+    expect(agentRun.expectedPptxSkill).toBe('Journal')
+    expect(agentRun.skillBlocks?.has('kopf')).toBe(true)
+  })
+})
