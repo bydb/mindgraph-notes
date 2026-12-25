@@ -15,7 +15,7 @@ import { looksTruncated } from '../../shared/contextGuard'
 import { estimateTokens, resolveContextWindow, MIN_OUTPUT_RESERVE, CLOUD_SIDE_CALL_TIMEOUT_MS, CLOUD_SIDE_CALL_REASONING_TOKENS } from '../../shared/contextBudget'
 import {
   buildPackages, chunkByTokens, dateOfFile, formatCoverage, groupOf, inDateRange, refsInFindings, validateFindings,
-  DIGEST_GROUP_BY, NO_DATE_GROUP, NO_FINDINGS,
+  DIGEST_GROUP_BY, NO_DATE_GROUP, NO_FINDINGS, findingsMissingAfterMerge, isNoFindingsAnswer,
   type DigestCoverage, type DigestFileStatus, type DigestGroupBy, type DigestPackage, type DigestSource
 } from '../../shared/folderDigest'
 import { contextKindFromFilename, readFolderSourcesForDigest, type ContextFileKind } from './contextFiles'
@@ -67,6 +67,10 @@ export interface FolderDigestResult {
   ok: boolean
   content: string
   coverageLine: string
+  /** Dateien, die ganz ausgewertet sind UND deren Befunde im Ergebnis stehen (Pfad im Ordner). */
+  coveredFiles?: string[]
+  /** Alle Dateien der Inventur sind abgedeckt. */
+  complete?: boolean
 }
 
 const ROUTE_BACKEND: Record<AgentRoute['provider'], string> = {
@@ -145,6 +149,11 @@ function mapMessages(question: string, pkg: DigestPackage): ChatMessage[] {
     },
     { role: 'user', content: `Frage: ${question}\nGruppe: ${pkg.group}\n\n${files}` }
   ]
+}
+
+/** Kein gültiger Befund und auch nicht die Leermeldung — über diese Dateien ist nichts bekannt. */
+function isUnusable(text: string, pkg: DigestPackage): boolean {
+  return !isNoFindingsAnswer(text) && validateFindings(text, pkg.pieces.map(p => p.ref)).kept.length === 0
 }
 
 function reduceMessages(question: string, group: string, lines: string[], target: number): ChatMessage[] {
@@ -243,7 +252,7 @@ export async function runFolderDigest(args: FolderDigestArgs, deps: FolderDigest
   }
   const coverageLineOf = (): string => {
     const done = coverage.files.filter(f => f.status === 'ausgewertet' || f.status === 'abschnitte').length
-    return `Ordner-Auswertung: ${coverage.found} Dateien, ${done} vollständig ausgewertet${coverage.incomplete ? ', unvollständig' : ''}`
+    return `Ordner-Auswertung: ${coverage.found} Dateien, ${done} vollständig ausgewertet${coverage.condensed ? ', Befunde zusammengefasst' : ''}${coverage.incomplete ? ', unvollständig' : ''}`
   }
 
   if (sources.length === 0) {
@@ -252,7 +261,7 @@ export async function runFolderDigest(args: FolderDigestArgs, deps: FolderDigest
   }
 
   // 2. Pakete nach dem echten Fenster des Modellwegs
-  const queue = buildPackages(sources, packageTokens).map(p => ({ pkg: p, splits: 0 }))
+  const queue = buildPackages(sources, packageTokens).map(p => ({ pkg: p, splits: 0, retried: false }))
   if (queue.length > MAX_DIGEST_MAP_CALLS) {
     return { ok: false, content: tooMany(`Die Auswertung bräuchte ${queue.length} Modellaufrufe für ${sources.length} Dateien`), coverageLine: '' }
   }
@@ -304,7 +313,7 @@ export async function runFolderDigest(args: FolderDigestArgs, deps: FolderDigest
       for (const q of queue) for (const p of q.pkg.pieces) statuses.set(p.relPath, { relPath: p.relPath, status: 'ausgelassen', reason: 'Kostengrenze erreicht' })
       break
     }
-    const { pkg, splits } = queue.shift()!
+    const { pkg, splits, retried } = queue.shift()!
     deps.onStep?.(`Werte „${pkg.group}“ aus · Paket ${done + 1}/${totalPlanned} (${pkg.pieces.length} Dateien/Abschnitte)`)
     const messages = mapMessages(args.question, pkg)
     const sentChars = messages.reduce((n, m) => n + (m.content?.length ?? 0), 0)
@@ -321,8 +330,8 @@ export async function runFolderDigest(args: FolderDigestArgs, deps: FolderDigest
       if ((suspicious || answerCut) && pkg.pieces.length > 1 && splits < MAX_SPLITS) {
         const half = Math.ceil(pkg.pieces.length / 2)
         queue.unshift(
-          { pkg: { ...pkg, pieces: pkg.pieces.slice(0, half), tokens: 0 }, splits: splits + 1 },
-          { pkg: { ...pkg, pieces: pkg.pieces.slice(half), tokens: 0 }, splits: splits + 1 }
+          { pkg: { ...pkg, pieces: pkg.pieces.slice(0, half), tokens: 0 }, splits: splits + 1, retried },
+          { pkg: { ...pkg, pieces: pkg.pieces.slice(half), tokens: 0 }, splits: splits + 1, retried }
         )
         continue
       }
@@ -332,6 +341,12 @@ export async function runFolderDigest(args: FolderDigestArgs, deps: FolderDigest
         continue
       }
       text = result.text
+      // Weder Befund noch Leermeldung (leer, nur Fließtext, nur ungültige Fundstellen): einmal
+      // wiederholen, solange Aufrufe für alle wartenden Pakete übrig sind (Codex F02).
+      if (!retried && calls + queue.length < MAX_DIGEST_TOTAL_CALLS && isUnusable(text, pkg)) {
+        queue.unshift({ pkg, splits, retried: true })
+        continue
+      }
     } catch (e) {
       if (signal.aborted) throw e
       const msg = e instanceof Error ? e.message : String(e)
@@ -347,9 +362,13 @@ export async function runFolderDigest(args: FolderDigestArgs, deps: FolderDigest
       // Nicht mehr teilbar: die gültigen Befunde behalten, aber nie „vollständig“ melden (F40).
       for (const p of pkg.pieces) statuses.set(p.relPath, { relPath: p.relPath, status: 'teilweise', detail: 'Befundliste an der Antwortgrenze des Modells abgeschnitten — es kann weitere Befunde geben' })
     }
-    if (text.trim().toUpperCase().startsWith(NO_FINDINGS)) continue
     const v = validateFindings(text, pkg.pieces.map(p => p.ref))
     coverage.droppedFindings += v.dropped
+    if (isUnusable(text, pkg)) {
+      // Nie als „vollständig ausgewertet, keine Befunde“ melden — wir wissen es nicht.
+      for (const p of pkg.pieces) statuses.set(p.relPath, { relPath: p.relPath, status: 'ausgelassen', reason: 'Antwort des Modells nicht verwertbar' })
+      continue
+    }
     findingsByGroup.set(pkg.group, [...(findingsByGroup.get(pkg.group) ?? []), ...v.kept])
   }
 
@@ -371,6 +390,7 @@ export async function runFolderDigest(args: FolderDigestArgs, deps: FolderDigest
   const available = (): number => Math.max(0, deps.maxResultTokens())
   const bodyLimit = (): number => available() - estimateTokens(assemble('', finish()))
 
+  const allFindings = [...findingsByGroup.values()].flat()
   let guard = 0
   while (!costStopped && estimateTokens(render()) > bodyLimit() && calls < MAX_DIGEST_TOTAL_CALLS && guard++ < 20) {
     if (signal.aborted) throw new Error('Abgebrochen')
@@ -403,11 +423,15 @@ export async function runFolderDigest(args: FolderDigestArgs, deps: FolderDigest
       const v = validateFindings(result.text, refsInFindings(chunk))
       coverage.droppedFindings += v.dropped
       // Liefert das Zusammenführen nichts Gültiges, bleibt das Bündel unverändert — nie Befunde verlieren.
-      merged.push(...(v.kept.length ? v.kept : chunk))
+      // Und fehlt eine Fundstelle in der Zusammenfassung, bleibt ihr Befund im Original stehen.
+      merged.push(...(v.kept.length ? [...v.kept, ...findingsMissingAfterMerge(chunk, v.kept)] : chunk))
     }
     if (merged.length >= lines.length) break
     findingsByGroup.set(group, merged)
   }
+
+  const lineCount = [...findingsByGroup.values()].reduce((n, l) => n + l.length, 0)
+  if (lineCount < allFindings.length) coverage.condensed = { from: allFindings.length, to: lineCount }
 
   let body = render()
   if (estimateTokens(body) > bodyLimit()) {
@@ -426,7 +450,15 @@ export async function runFolderDigest(args: FolderDigestArgs, deps: FolderDigest
   if (estimateTokens(content) > available()) {
     coverage.incomplete = coverage.incomplete ?? 'Die Befunde passten nicht mehr in den verbleibenden Kontext.'
     const covHead = finish(0).split('\n')[0]
+    body = ''
     content = `${header}\n\nDer Kontext reicht nicht mehr für die Befunde. ${covHead}\nSchreibe das Ergebnis aus dem, was du schon hast, und nenne diese Lücke — oder grenze die Auswertung mit subfolder/from/to ein.`
   }
-  return { ok: true, content, coverageLine: coverageLineOf() }
+  // Abgedeckt ist eine Datei nur, wenn sie ganz ausgewertet wurde und keiner ihrer Befunde unterwegs
+  // aus der Rückgabe gefallen ist (Kontextgrenze) — davon hängt die Nachfrage der App im Loop ab.
+  const known = new Set(read.items.map(i => i.relPath.toLowerCase()))
+  const fileOf = (ref: string): string => known.has(ref.toLowerCase()) ? ref.toLowerCase() : ref.toLowerCase().replace(/#\d+$/, '')
+  const shown = new Set(body.split('\n'))
+  const lost = new Set(refsInFindings([...findingsByGroup.values()].flat().filter(line => !shown.has(line))).map(fileOf))
+  const coveredFiles = coverage.files.filter(f => (f.status === 'ausgewertet' || f.status === 'abschnitte') && !lost.has(f.relPath.toLowerCase())).map(f => f.relPath)
+  return { ok: true, content, coverageLine: coverageLineOf(), coveredFiles, complete: coveredFiles.length === read.items.length && !coverage.incomplete }
 }

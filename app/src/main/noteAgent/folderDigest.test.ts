@@ -16,6 +16,7 @@ import { registerContextFolder, clearContextAttachments } from './contextFiles'
 import { assertSameRoute, parseDigestArgs, runFolderDigest, type FolderDigestArgs } from './folderDigest'
 import { estimateTokens } from '../../shared/contextBudget'
 import type { AgentRun } from './runRegistry'
+import { createNoteAgentRegistry } from './skills'
 
 const mockChat = chatWithTools as unknown as ReturnType<typeof vi.fn>
 const SENDER = 951_001
@@ -247,6 +248,91 @@ describe('folder_digest', () => {
     expect(res.ok).toBe(true)
     expect(res.content).toContain('[2026/01/2026-01-01.md]')
     expect(res.content).toContain('10 Dateien gefunden — 10 vollständig ausgewertet')
+  })
+
+  // Codex F01 (ordner-pakete-agy-codex.md): eine einzige gültige Zeile ersetzte das ganze Bündel.
+  it('eine zu knappe Zusammenfassung verdrängt keinen Befund einer anderen Datei', async () => {
+    const run = await setup(await journal(['01'], 10))
+    mockChat.mockImplementation(async (messages: Array<{ content: string }>) => messages[1].content.includes('Fundstelle:')
+      ? answerWithRefs()(messages)
+      : { text: '- Nur einer [2026/01/2026-01-01.md]', toolCalls: [], promptTokens: 5_000 })
+    const res = await runFolderDigest(args(), deps(run, { maxResultTokens: () => 700 }))
+    for (let d = 2; d <= 10; d++) {
+      const file = `2026/01/2026-01-${String(d).padStart(2, '0')}.md`
+      // Entweder steht der Befund da, oder die Datei gilt nicht als abgedeckt und die Lücke ist genannt.
+      if (!res.content.includes(`[${file}]`)) {
+        expect(res.coveredFiles).not.toContain(file)
+        expect(res.content).toContain('weitere Befunde nicht gezeigt')
+      }
+    }
+    expect(res.content).toContain('[2026/01/2026-01-02.md]')
+  })
+
+  it('sagt, wenn Befunde derselben Datei zusammengefasst wurden', async () => {
+    const run = await setup(await journal(['01'], 5))
+    mockChat.mockImplementation(async (messages: Array<{ content: string }>) => {
+      const r = (await answerWithRefs()(messages)) as { text: string }
+      if (messages[1].content.includes('Fundstelle:')) return { ...r, text: Array.from({ length: 4 }, (_, i) => r.text.replace(/Befund aus/g, `Befund ${i} mit einer längeren Beschreibung aus`)).join('\n') }
+      return { text: Array.from({ length: 5 }, (_, i) => `- Kurz [2026/01/2026-01-0${i + 1}.md]`).join('\n'), toolCalls: [], promptTokens: 5_000 }
+    })
+    const res = await runFolderDigest(args(), deps(run, { maxResultTokens: () => 700 }))
+    expect(res.content).toContain('ZUSAMMENGEFASST: 20 Befunde wurden auf 5 Zeilen gekürzt')
+    expect(res.coverageLine).toContain('Befunde zusammengefasst')
+  })
+
+  it('fällt am Platzende auch nur ein Befund einer Datei weg, gilt sie nicht als abgedeckt', async () => {
+    const run = await setup(await journal(['01'], 1))
+    const lines = Array.from({ length: 40 }, (_, i) => `- Befund ${i} mit einer längeren Beschreibung [2026/01/2026-01-01.md]`).join('\n')
+    mockChat.mockImplementation(async (messages: Array<{ content: string }>) => {
+      if (!messages[1].content.includes('Fundstelle:')) throw new Error('Netz weg')
+      return { text: lines, toolCalls: [], promptTokens: 5_000 }
+    })
+    const res = await runFolderDigest(args(), deps(run, { maxResultTokens: () => 600 }))
+    expect(res.content).toContain('Befund 0 ')
+    expect(res.content).toContain('weitere Befunde nicht gezeigt')
+    expect(res).toMatchObject({ coveredFiles: [], complete: false })
+  })
+
+  // Codex F02: leere und widersprüchliche Antworten galten als „vollständig ausgewertet“.
+  it('leere Antwort: einmal wiederholt, dann als nicht verwertbar gemeldet', async () => {
+    const run = await setup(await journal(['01'], 4))
+    mockChat.mockImplementation(async () => ({ text: '', toolCalls: [], promptTokens: 5_000 }))
+    const res = await runFolderDigest(args(), deps(run))
+    expect(mockChat).toHaveBeenCalledTimes(2)
+    expect(res.content).toContain('4 Dateien gefunden — 0 vollständig ausgewertet')
+    expect(res.content).toContain('4 × Antwort des Modells nicht verwertbar')
+    expect(res).toMatchObject({ coveredFiles: [], complete: false })
+  })
+
+  it('Treffer nach „KEINE BEFUNDE“ gehen nicht verloren, die reine Leermeldung bleibt gültig', async () => {
+    const run = await setup(await journal(['01'], 2))
+    mockChat.mockImplementation(async () => ({ text: 'KEINE BEFUNDE\n- Doch einer [2026/01/2026-01-01.md]', toolCalls: [], promptTokens: 5_000 }))
+    expect((await runFolderDigest(args(), deps(run))).content).toContain('- Doch einer [2026/01/2026-01-01.md]')
+    mockChat.mockReset()
+    mockChat.mockImplementation(async () => ({ text: '- **Keine Befunde.**', toolCalls: [], promptTokens: 5_000 }))
+    const res = await runFolderDigest(args(), deps(run))
+    expect(mockChat).toHaveBeenCalledTimes(1)
+    expect(res).toMatchObject({ complete: true })
+    expect(res.content).toContain('2 Dateien gefunden — 2 vollständig ausgewertet')
+  })
+
+  it('Wiederholungen nehmen wartenden Paketen keinen Aufruf weg', async () => {
+    const run = await setup(await journal(['01', '02', '03', '04', '05', '06', '07', '08', '09', '10', '11', '12'], 3))
+    mockChat.mockImplementation(async () => ({ text: '', toolCalls: [], promptTokens: 5_000 }))
+    const res = await runFolderDigest(args({ groupBy: 'week' }), deps(run))
+    expect(mockChat.mock.calls.length).toBeLessThanOrEqual(50)
+    expect(res.content).not.toContain('Aufrufgrenze')
+  })
+
+  it('das Werkzeug merkt einen Ordner nur als erledigt, wenn er abgedeckt ist', async () => {
+    const run = await setup(await journal(['01'], 3))
+    const tool = createNoteAgentRegistry().get('folder_digest')!
+    const call = (over: Record<string, unknown>) => tool.run({ folder: 'Journal', question: 'Was war wichtig?', group_by: 'month' }, deps(run, over) as never)
+    mockChat.mockImplementation(answerWithRefs())
+    await call({ overCostLimit: async () => true })
+    expect(run.digestedFolders?.has('Journal') ?? false).toBe(false)
+    await call({})
+    expect(run.digestedFolders?.has('Journal')).toBe(true)
   })
 
   it('lehnt ein zu kleines Kontextfenster mit Hinweis ab', async () => {

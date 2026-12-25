@@ -826,7 +826,13 @@ export function createNoteAgentRegistry(): ToolRegistry<NoteAgentContext> {
         // Nur ein Durchgang über den GANZEN Ordner deckt ihn für die Lese-Abdeckung ab — nicht ein
         // Teil (subfolder), ein Zeitraum oder ausgewählte Dateiarten.
         if (!parsed.subfolder && !parsed.from && !parsed.to && !parsed.kinds?.length) {
-          try { (ctx.run.digestedFolders ??= new Set()).add(resolveFolderName(ctx.senderId, ctx.run.attachmentIds, parsed.folder)) } catch { /* Name nicht auflösbar: zählt nicht */ }
+          // Und auch dann zählen nur die wirklich abgedeckten Dateien: nach einem Kostenstopp vor dem
+          // ersten Paket galt sonst der ganze Ordner als erledigt (Codex F02).
+          try {
+            const folder = resolveFolderName(ctx.senderId, ctx.run.attachmentIds, parsed.folder)
+            if (res.complete) (ctx.run.digestedFolders ??= new Set()).add(folder)
+            else for (const f of res.coveredFiles ?? []) recordFolderFileRead(ctx.run, folder, f)
+          } catch { /* Name nicht auflösbar: zählt nicht */ }
         }
         if (res.coverageLine) ctx.run.sources.add(res.coverageLine)
         return { ok: true, content: res.content, display: `folder_digest: ${parsed.folder}` }

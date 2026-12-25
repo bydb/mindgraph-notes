@@ -208,6 +208,14 @@ export function splitLongLine(line: string, maxTokens: number): string[] {
 
 export const NO_FINDINGS = 'KEINE BEFUNDE'
 
+/**
+ * Nur die Leermeldung selbst (Satzzeichen, Aufzählungsstrich, Hervorhebung erlaubt) ist eine gültige
+ * Negativantwort. „KEINE BEFUNDE“ gefolgt von Treffern übersprang vorher das ganze Paket (Codex F02).
+ */
+export function isNoFindingsAnswer(text: string): boolean {
+  return text.replace(/[-*•_`"'„“.!\s]+/g, ' ').trim().toUpperCase() === NO_FINDINGS
+}
+
 export interface ValidatedFindings {
   kept: string[]
   /** Befunde ohne oder mit fremder Fundstelle — verworfen und gezählt (F14). */
@@ -242,6 +250,15 @@ export function refsInFindings(lines: string[]): string[] {
   return lines.flatMap(l => Array.from(l.matchAll(/\[([^\]\n]+)\]/g), m => m[1].trim()))
 }
 
+/**
+ * Befunde des Bündels, deren Fundstelle die Zusammenfassung nicht mehr nennt. Sie bleiben im Original
+ * stehen: eine einzige gültige Zeile ersetzte vorher das ganze Bündel (Codex F01).
+ */
+export function findingsMissingAfterMerge(chunk: string[], merged: string[]): string[] {
+  const named = new Set(refsInFindings(merged).map(r => r.toLowerCase()))
+  return chunk.filter(line => refsInFindings([line]).some(r => !named.has(r.toLowerCase())))
+}
+
 /** Befunde in Bündel teilen, die jeweils in `maxTokens` passen (für das Zusammenführen). */
 export function chunkByTokens(lines: string[], maxTokens: number): string[][] {
   const chunks: string[][] = []
@@ -270,6 +287,8 @@ export interface DigestCoverage {
   /** Einträge im Ordner, die gar nicht als lesbare Datei zählen (andere Formate, versteckt, Verknüpfung). */
   notReadable?: { otherFormats: number; hidden: number; symlinks: number }
   droppedFindings: number
+  /** Das Modell hat Befunde zusammengefasst. Je Fundstelle blieb eine Zeile, Einzelangaben können fehlen. */
+  condensed?: { from: number; to: number }
   /** Gesetzt, wenn die Auswertung nicht alle Gruppen geschafft hat. */
   incomplete?: string
 }
@@ -308,6 +327,7 @@ export function formatCoverage(c: DigestCoverage, maxListed = 20): string {
     if (notFull.length > maxListed) lines.push(`- … ${notFull.length - maxListed} weitere`)
   }
   if (c.droppedFindings) lines.push(`${c.droppedFindings} Befunde ohne gültige Fundstelle wurden verworfen.`)
+  if (c.condensed) lines.push(`ZUSAMMENGEFASST: ${c.condensed.from} Befunde wurden auf ${c.condensed.to} Zeilen gekürzt, dabei können Einzelangaben fehlen. Verlangt der Auftrag eine vollständige Liste, werte den Ordner in Teilen aus (subfolder, from/to oder kinds) oder nenne diese Einschränkung.`)
   if (c.incomplete) lines.push(`UNVOLLSTÄNDIG: ${c.incomplete}`)
   return lines.join('\n')
 }
