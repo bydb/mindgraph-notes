@@ -19,6 +19,7 @@ import { useNotesStore } from '../../stores/notesStore'
 import { useTabStore } from '../../stores/tabStore'
 import { usePetrolChatStore } from '../../stores/petrolChatStore'
 import type { PetrolConvListItem } from '../../../shared/petrolChat'
+import { CHAT_SEARCH_MIN_CHARS } from '../../../shared/petrolChatSearch'
 import { archivedCount, CHAT_SEARCH_FROM, groupConversations, nextMidnight, type ChatGroupKey } from '../../utils/petrolChatGroups'
 
 function openSettingsAt(tab: 'ai', anchor: string) {
@@ -64,6 +65,8 @@ export function PetrolChatHistory({ noVault = false }: { noVault?: boolean }) {
   const [error, setError] = useState<string | null>(null)
   const [view, setViewRaw] = useState<'list' | 'archive'>('list')
   const [query, setQuery] = useState('')
+  // Volltexttreffer: Gesprächs-ID → Textstelle. Gehört immer zu genau der Eingabe in `hits.query`.
+  const [hits, setHits] = useState<{ query: string; byId: ReadonlyMap<string, string>; failed?: boolean } | null>(null)
   // Ansicht wechseln leert die Suche — sonst filterte ein unsichtbarer Begriff die andere Ansicht (Design F15).
   const setView = (v: 'list' | 'archive') => { setViewRaw(v); setQuery('') }
   // Tageswechsel: um Mitternacht neu gruppieren (Design F16).
@@ -128,7 +131,22 @@ export function PetrolChatHistory({ noVault = false }: { noVault?: boolean }) {
   // Laufende Listenanfragen des alten Vaults verwerfen (Design F17): ihre Antwort darf nie mehr landen.
   useEffect(() => { loadSeq.current++; setItems(null); setMode(null); setConfirm(null); setRenaming(null); setViewRaw('list'); setQuery('') }, [vaultPath])
 
-  const rows = useMemo(() => groupConversations(items ?? [], now, { archived: view === 'archive', query }), [items, view, query, now])
+  // Kurz warten, bis die Eingabe steht; eine überholte Antwort (neue Eingabe, anderer Vault) verfällt.
+  useEffect(() => {
+    const q = query.trim()
+    if (noVault || !visible || !open || q.length < CHAT_SEARCH_MIN_CHARS) { setHits(null); return }
+    let stale = false
+    const timer = window.setTimeout(() => {
+      window.electronAPI.petrolConvSearch(vaultPath, q)
+        .then(r => { if (!stale) setHits({ query: q, byId: new Map(r.ok ? r.hits.map(h => [h.id, h.snippet]) : []), failed: !r.ok }) })
+        .catch(() => { if (!stale) setHits({ query: q, byId: new Map(), failed: true }) })
+    }, 250)
+    return () => { stale = true; window.clearTimeout(timer) }
+  }, [query, vaultPath, noVault, visible, open, items])
+
+  const textHits = hits && hits.query === query.trim() ? hits.byId : undefined
+  const searching = query.trim().length >= CHAT_SEARCH_MIN_CHARS && !textHits
+  const rows = useMemo(() => groupConversations(items ?? [], now, { archived: view === 'archive', query, textHits }), [items, view, query, textHits, now])
   const activeCount = (items ?? []).filter(it => !it.archived).length
   const archived = archivedCount(items ?? [])
 
@@ -267,7 +285,7 @@ export function PetrolChatHistory({ noVault = false }: { noVault?: boolean }) {
     }
   }
 
-  const showSearch = !noVault && (view === 'list' ? activeCount : archived) >= CHAT_SEARCH_FROM
+  const showSearch = !noVault && (view === 'list' ? activeCount : archived) >= CHAT_SEARCH_FROM || (!noVault && query !== '')
 
   return (
     <div ref={rootRef} className={`petrol-history ${open ? 'is-open' : ''}`} role="region" aria-labelledby={PETROL_HISTORY_HEAD_ID}>
@@ -324,7 +342,7 @@ export function PetrolChatHistory({ noVault = false }: { noVault?: boolean }) {
             <div className="petrol-history-empty" role="status">{t('petrolChat.historyLoading')}</div>
           ) : rows.length === 0 ? (
             <div className="petrol-history-empty" role="status">
-              {query ? t('petrolChat.historyNoMatch') : view === 'archive' ? t('petrolChat.historyArchivedEmpty') : mode === 'on' ? t('petrolChat.historyEmptyHint') : null}
+              {searching ? t('petrolChat.historySearching') : query && hits?.failed ? t('petrolChat.historySearchFailed') : query ? t('petrolChat.historyNoMatch') : view === 'archive' ? t('petrolChat.historyArchivedEmpty') : mode === 'on' ? t('petrolChat.historyEmptyHint') : null}
             </div>
           ) : (
             <div className="petrol-history-list" onScroll={() => { hideHover(); if (menu) setMenu(null) }}>
@@ -376,7 +394,10 @@ export function PetrolChatHistory({ noVault = false }: { noVault?: boolean }) {
                                 onFocus={e => { if (e.currentTarget.matches(':focus-visible')) showHover(it, e.currentTarget.parentElement!, 0) }}
                                 onBlur={hideHover}
                               >
-                                <span className="petrol-history-item-title">{label(it)}</span>
+                                <span className="petrol-history-item-text">
+                                  <span className="petrol-history-item-title">{label(it)}</span>
+                                  {query && textHits?.get(it.id) && <span className="petrol-history-item-snippet">{textHits.get(it.id)}</span>}
+                                </span>
                               </button>
                               {/* Dauerhafte Beschreibung für Bildschirmleser; die Karte ist nur visuell (Design F19). */}
                               <span id={`petrol-hd-${it.id}`} className="petrol-sr-only">{describe(it)}</span>

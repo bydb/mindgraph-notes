@@ -12,8 +12,8 @@ export interface ChatGroup {
   items: PetrolConvListItem[]
 }
 
-/** Ab so vielen Gesprächen erscheint die Suche nach Titel. */
-export const CHAT_SEARCH_FROM = 15
+/** Ab so vielen Gesprächen erscheint die Suche (seit der Volltextsuche 25.12.2026 früh, vorher 15). */
+export const CHAT_SEARCH_FROM = 3
 
 /**
  * Lokale Mitternacht `daysBack` Kalendertage vor `t` — über das Kalenderdatum, nicht über feste
@@ -33,16 +33,16 @@ export function nextMidnight(t: number): number {
   return d.getTime()
 }
 
-/** Passt der Eintrag zur Suche? Nicht lesbare haben keinen Titel und passen nur ohne Suche. */
-export function matchesChatQuery(item: PetrolConvListItem, query: string): boolean {
+/** Passt der Eintrag zur Suche — im Titel oder als Volltexttreffer (`textHits`)? Nicht lesbare haben keinen Titel und passen nur ohne Suche. */
+export function matchesChatQuery(item: PetrolConvListItem, query: string, textHits?: ReadonlyMap<string, string>): boolean {
   const q = query.trim().toLocaleLowerCase()
   if (!q) return true
   if (item.unreadable) return false
-  return item.title.toLocaleLowerCase().includes(q)
+  return item.title.toLocaleLowerCase().includes(q) || !!textHits?.has(item.id)
 }
 
-export function groupConversations(items: readonly PetrolConvListItem[], now: number, opts: { archived?: boolean; query?: string } = {}): ChatGroup[] {
-  const byNewest = [...items].sort((a, b) => b.updatedAt - a.updatedAt).filter(it => matchesChatQuery(it, opts.query ?? ''))
+export function groupConversations(items: readonly PetrolConvListItem[], now: number, opts: { archived?: boolean; query?: string; textHits?: ReadonlyMap<string, string> } = {}): ChatGroup[] {
+  const byNewest = [...items].sort((a, b) => b.updatedAt - a.updatedAt).filter(it => matchesChatQuery(it, opts.query ?? '', opts.textHits))
   if (opts.archived) {
     const archived = byNewest.filter(it => it.archived)
     return archived.length ? [{ key: 'archived', items: archived }] : []

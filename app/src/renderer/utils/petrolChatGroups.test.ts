@@ -65,3 +65,9 @@ describe('Zeitumstellung und Tageswechsel (Design F16)', () => {
     expect(new Date(nextMidnight(new Date(2026, 9, 24, 23, 59).getTime())).getDate()).toBe(25)
   })
 })
+
+it('Volltexttreffer erscheinen auch ohne Treffer im Titel', () => {
+  const t = new Date(2026, 10, 5, 12).getTime()
+  const g = groupConversations([item('a', t), item('b', t)], t, { query: 'zzz', textHits: new Map([['b', '… zzz …']]) })
+  expect(g.flatMap(x => x.items.map(i => i.id))).toEqual(['b'])
+})

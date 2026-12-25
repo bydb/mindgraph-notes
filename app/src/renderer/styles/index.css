@@ -23531,7 +23531,9 @@ body.presentation-mode *::after {
   border: none; background: none; text-align: left; font: inherit; color: inherit; cursor: pointer; border-radius: 7px;
 }
 .petrol-history-open:disabled { cursor: default; }
-.petrol-history-item-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: var(--text-primary); }
+.petrol-history-item-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.petrol-history-item-snippet { min-width: 0; font-size: 11.5px; line-height: 1.35; color: var(--text-secondary); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.petrol-history-item-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: var(--text-primary); }
 .petrol-history-item.is-current .petrol-history-item-title { font-weight: 600; }
 .petrol-history-item.is-unreadable .petrol-history-item-title { color: var(--text-secondary); font-style: italic; }
 /* Knöpfe liegen über dem Titelende (mit Verlauf), damit nichts springt (Codex F07). */

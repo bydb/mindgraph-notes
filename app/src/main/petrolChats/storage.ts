@@ -23,6 +23,7 @@
 import { createHash, randomBytes } from 'crypto'
 import { promises as fs } from 'fs'
 import path from 'path'
+import { chatSearchWords, searchChat, type ChatSearchHit } from '../../shared/petrolChatSearch'
 import { base64ToBytes, CHAT_IMAGE_MAX_BYTES, inspectJpeg } from '../../shared/chatImages'
 import {
   CHAT_ID_RE,
@@ -166,6 +167,19 @@ export class PetrolChatStorage {
     }
     const at = (e: ChatListEntry) => (e.kind === 'chat' ? e.header.updatedAt : e.modifiedAt)
     return out.sort((a, b) => at(b) - at(a))
+  }
+
+  /** Gespräche, in deren Titel oder Text alle Suchwörter vorkommen. Entschlüsselt wird nur im Speicher. */
+  async search(vaultPath: string, query: string): Promise<ChatSearchHit[]> {
+    if (chatSearchWords(query).length === 0) return []
+    const hits: ChatSearchHit[] = []
+    for (const id of await readdirSafe(this.vaultDir(vaultPath))) {
+      if (!CHAT_ID_RE.test(id)) continue
+      const r = await this.readChat(vaultPath, id)
+      const hit = r.kind === 'chat' ? searchChat(r.chat, query) : null
+      if (hit) hits.push({ id, snippet: hit.snippet })
+    }
+    return hits
   }
 
   /** Gespräch samt Bildbytes. Ein fehlendes, kaputtes oder unpassendes Bild fehlt in `images` (F63, F74). */

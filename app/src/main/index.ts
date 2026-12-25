@@ -152,6 +152,7 @@ import { WEB_CHAT_ANSWER_TOKENS, WEB_CHAT_CHARS_PER_TOKEN, freezeWebSourcesToFit
 import { webAnswerWithoutThinking } from '../shared/chatModels'
 import { WebSnapshotStore, sanitizeScopeId, sanitizeSnapshotId } from './llm/petrolWebSnapshots'
 import { PetrolConversations, parseSendRequest, withoutImageBytes, type RouteRunInput, type RouteRunResult, type TurnTap, type VaultRunInput, type VaultRunResult, type WebProgressEvent } from './petrolChats/conversation'
+import { registerPetrolSearchIpc } from './petrolChats/searchIpc'
 import { runVaultTurn, sendVaultToCloud } from './petrolChats/vaultTurn'
 import { resolveQuestionTime, type VaultTimeDeps } from './rag/vaultTimeFilter'
 import { overviewBudgetFor, readOverviewHits } from './rag/overviewHits'
@@ -6607,6 +6608,8 @@ ipcMain.handle('petrol-conv-list', async (event, vaultPath: unknown) => {
       : { id: e.id, title: '', updatedAt: e.modifiedAt, unreadable: true })
   }
 })
+
+registerPetrolSearchIpc({ isTrustedSender, resolveVault: petrolChatVault, storage: petrolChatStorage })
 
 /** Bildbytes eines Bildes im offenen Gespräch dieses Fensters (Rev. 9 Punkt 29). */
 ipcMain.handle('petrol-conv-image', async (event, vaultPath: unknown, id: unknown, imageId: unknown) => {

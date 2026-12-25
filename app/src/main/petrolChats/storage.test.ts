@@ -361,3 +361,22 @@ describe('Design F14: angeheftet UND archiviert (alte Datei) läuft ab', () => {
     expect((await store.cleanup(VAULT, 90)).expired).toBe(1)
   })
 })
+
+describe('search', () => {
+  it('findet Text aus Fragen und Antworten, ohne Klartext auf die Platte zu schreiben', async () => {
+    await store.save(VAULT, chat(1, turn('Beamer flackert', now)), {})
+    await store.save(VAULT, chat(2, turn('Drucker klemmt', now)), {})
+    const before = (await allFiles(base)).sort()
+    const hits = await store.search(VAULT, 'antwort drucker')
+    expect(hits.map(h => h.id)).toEqual([id(2)])
+    expect(hits[0].snippet).toContain('Drucker klemmt')
+    expect((await allFiles(base)).sort()).toEqual(before)
+    expect(await store.search('/Users/x/Anderer', 'drucker')).toEqual([])
+  })
+  it('überspringt nicht lesbare Gespräche und leere Eingaben', async () => {
+    await store.save(VAULT, chat(1, turn('Beamer', now)), {})
+    expect(await store.search(VAULT, ' ')).toEqual([])
+    crypto.reason = 'no-keychain' as never
+    expect(await store.search(VAULT, 'beamer')).toEqual([])
+  })
+})

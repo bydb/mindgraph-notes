@@ -1189,6 +1189,7 @@ export interface ElectronAPI {
   /** Schalter „Notizen“: ist der Vault-Index dieses Vaults abfragbar? Nur Anzeige, der Main prüft je Frage erneut. */
   petrolVaultReady: (vaultPath: string | null) => Promise<boolean>;
   petrolConvClose: (id: string) => Promise<boolean>;
+  petrolConvSearch: (vaultPath: string | null, query: string) => Promise<import('./petrolChatSearch').PetrolConvSearchResult>;
   petrolConvList: (vaultPath: string | null) => Promise<import('./petrolChat').PetrolConvListResult>;
   petrolConvImage: (vaultPath: string | null, id: string, imageId: string) => Promise<string | null>;
   petrolConvUpdate: (vaultPath: string | null, id: string, patch: { title?: string; pinned?: boolean; archived?: boolean }) => Promise<{ ok: true; storage: import('./petrolChat').PetrolChatStorageState } | { ok: false; error: string }>;
