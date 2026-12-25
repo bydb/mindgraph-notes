@@ -97,7 +97,8 @@ export interface NoteAgentLoopParams {
   // Folgelauf („Antworten und weitermachen“): Verlauf des Vorgängers (ohne dessen
   // Systemprompt, der wird für diesen Lauf frisch gebaut) plus die Antwort des Nutzers.
   // `priorTokens`: Budgetstand des Vorgängers zum übernommenen Verlauf (siehe AgentRun.transcriptTokens).
-  continuation?: { priorMessages: ChatMessage[]; answer: string; priorTokens?: number }
+  // `priorToolTokens`: Anteil der Werkzeugbeschreibungen, der in `priorTokens` schon steckt.
+  continuation?: { priorMessages: ChatMessage[]; answer: string; priorTokens?: number; priorToolTokens?: number }
   // Kostengrenze dieses Laufs in USD (shared/agentCostLimit.ts); 0/fehlend = aus. Nur Cloud-Läufe
   // haben Kosten. Zählt ab dem Start DIESES Laufs — eine Fortsetzung beginnt bei null.
   costLimitUsd?: number
@@ -596,11 +597,18 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
   setRunReasoning()
   ctx.contextWindowTokens = contextWindow.tokens
   const budget = createContextBudget(contextWindow.tokens, budgetOutputReserve(chatOptions.maxTokens))
+  // Welche Werkzeugbeschreibungen der Budgetstand enthält: anfangs alle, nach einer Messung die des Aufrufs.
+  const toolTokens = (list: typeof tools): number => list.length ? estimateTokens(JSON.stringify(list)) : 0
+  let budgetTools: typeof tools = tools
   const priorTokens = params.continuation?.priorTokens
   if (typeof priorTokens === 'number' && priorTokens > 0) {
     // Folgelauf: mit dem Stand des Vorgängers weiterrechnen (enthält Systemprompt und
     // Werkzeug-Schemata schon), nur die neue Nachricht kommt als Schätzung dazu.
     budget.tokensSinceReport = priorTokens
+    // Nach „Erst abstimmen“ (oder „nur noch schreiben“) kommen Werkzeuge zurück, die der übernommene
+    // Stand nicht kennt. Ohne diesen Zuschlag galt der Platz als frei, obwohl er belegt war (Codex F01).
+    const priorToolTokens = params.continuation?.priorToolTokens
+    if (typeof priorToolTokens === 'number') budget.tokensSinceReport += Math.max(0, toolTokens(tools) - priorToolTokens)
     addToBudget(budget, messages[messages.length - 1].content ?? '')
   } else {
     addToBudget(budget, messages.map(m => m.content ?? '').join('\n'))
@@ -730,7 +738,7 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
       messages[messages.indexOf(cutFragment)] = { role: 'assistant', content: CUT_FRAGMENT_PLACEHOLDER }
       cutFragment = null
     }
-    run.transcript = messages.slice(); run.transcriptTokens = Math.max(0, usedTokens(budget) - ghostTokens)
+    run.transcript = messages.slice(); run.transcriptTokens = Math.max(0, usedTokens(budget) - ghostTokens); run.transcriptToolTokens = toolTokens(budgetTools)
   }
 
   const stopAtCostLimit = async (): Promise<NoteAgentLoopResult | null> => {
@@ -896,7 +904,8 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
     const usagesBeforeCompaction = callUsages.length
     // Nach „nur noch schreiben“ kommen alle Werkzeuge zurück: ihre Beschreibungen fehlen im letzten Messwert.
     if (previousTools === resultTools && nextTools() === tools) {
-      budget.tokensSinceReport += Math.max(0, estimateTokens(JSON.stringify(tools)) - estimateTokens(JSON.stringify(resultTools)))
+      budget.tokensSinceReport += Math.max(0, toolTokens(tools) - toolTokens(budgetTools))
+      budgetTools = tools
       previousTools = null
     }
     if (isReadLocked(budget)) dropThinking()
@@ -1010,6 +1019,7 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
     }
     if (typeof result.promptTokens === 'number') previousPromptTokens = result.promptTokens
     recordServerPromptTokens(budget, result.promptTokens)
+    if (typeof result.promptTokens === 'number' && result.promptTokens > 0) budgetTools = callTools
 
     lastText = result.text
     messages.push(result.assistantMessage)
@@ -1046,7 +1056,7 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
             messages[messages.length - 1] = { role: 'assistant', content: CUT_FRAGMENT_PLACEHOLDER }
           }
           // Das Bruchstück wurde oben schon gebucht; der Folgelauf soll es nicht mitzählen (F16).
-          run.transcript = messages.slice(); run.transcriptTokens = Math.max(0, usedTokens(budget) - ghostTokens)
+          run.transcript = messages.slice(); run.transcriptTokens = Math.max(0, usedTokens(budget) - ghostTokens); run.transcriptToolTokens = toolTokens(budgetTools)
           return { text: withFormatHint(cutAfterResultNote(outputCuts)), hitMaxIterations: false, cost: await costOfCalls(callUsages, chatOptions) }
         }
         // Cloud: die Meldung nennt das von der App angeforderte max_tokens als Obergrenze.
@@ -1143,7 +1153,7 @@ GROSSES KONTEXTFENSTER (${contextWindow.tokens.toLocaleString('de-DE')} Token, v
         })
         continue
       }
-      run.transcript = messages.slice(); run.transcriptTokens = usedTokens(budget)
+      run.transcript = messages.slice(); run.transcriptTokens = usedTokens(budget); run.transcriptToolTokens = toolTokens(budgetTools)
       return { text: withFormatHint(result.text), hitMaxIterations: false, cost: await costOfCalls(callUsages, chatOptions) }
     }
 

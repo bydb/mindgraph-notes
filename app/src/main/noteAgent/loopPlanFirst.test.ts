@@ -12,7 +12,7 @@ vi.mock('../llm/chatClient', async (orig) => ({
 
 import { chatWithTools, type ChatMessage } from '../llm/chatClient'
 import { runNoteAgentLoop } from './loop'
-import type { AgentRun } from './runRegistry'
+import { finishRun, peekContinuation, type AgentRun } from './runRegistry'
 
 const mockChat = chatWithTools as unknown as ReturnType<typeof vi.fn>
 let vault: string
@@ -49,6 +49,13 @@ afterEach(async () => { await fs.rm(vault, { recursive: true, force: true }) })
 
 const loop = (run: AgentRun, continuation?: { priorMessages: ChatMessage[]; answer: string }) =>
   runNoteAgentLoop({ run, noteContent: '', agentMemory: '', chatOptions: { backend: 'ollama' } as never, onStep: vi.fn(), continuation })
+
+/** Lauf erfolgreich beenden — legt den Stand zum Fortsetzen ab, wie in der App. */
+function endRun(run: AgentRun): void {
+  run.skillsUsed ??= []
+  run.status = 'done'
+  finishRun(run, 'done')
+}
 
 const QUESTION = 'ENTWURF: sechs Folien.\n\nFRAGEN: Soll ich mit einer Frage einsteigen?'
 
@@ -105,5 +112,40 @@ describe('Erst abstimmen', () => {
     await loop(makeRun({ planFirst: true, mcp } as never))
     expect(calls[0].tools).toContain('mcp__erp__lesen')
     expect(calls[0].tools).not.toContain('mcp__erp__anlegen')
+  })
+
+  // Codex F01 (25.12.2026): Beim Abstimmen fehlen die Schreibwerkzeuge im gemessenen Prompt. Der Folgelauf
+  // übernahm die Messung, ohne die zurückkehrenden Beschreibungen mitzurechnen.
+  it('rechnet im Folgelauf die zurückkehrenden Schreibwerkzeuge mit', async () => {
+    const MEASURED = 26_000
+    const planned = makeRun({ planFirst: true })
+    mockChat.mockImplementationOnce(async () => ({ text: QUESTION, toolCalls: [], promptTokens: MEASURED, assistantMessage: { role: 'assistant', content: QUESTION } }))
+    await loop(planned)
+    endRun(planned)
+    const prev = peekContinuation(planned.senderId, planned.runId)!
+
+    replies({ text: 'Gebaut.' })
+    const followUp = runNoteAgentLoop({
+      run: makeRun(), noteContent: '', agentMemory: '', chatOptions: { backend: 'ollama' } as never, onStep: vi.fn(),
+      continuation: { priorMessages: prev.transcript, answer: 'Passt so.', priorTokens: prev.transcriptTokens, priorToolTokens: prev.transcriptToolTokens }
+    })
+    // 26 000 gemessen + Schreibwerkzeuge passen nicht mehr in 32 768: laut stoppen statt überlaufen.
+    await expect(followUp).rejects.toThrow(/Arbeitsspeicher des Modells/)
+    expect(mockChat).toHaveBeenCalledTimes(1)
+  })
+
+  it('zählt im Folgelauf nichts doppelt, wenn die Werkzeuge gleich geblieben sind', async () => {
+    const first = makeRun()
+    mockChat.mockImplementationOnce(async () => ({ text: 'Fertig.', toolCalls: [], promptTokens: 26_000, assistantMessage: { role: 'assistant', content: 'Fertig.' } }))
+    await loop(first)
+    endRun(first)
+    const prev = peekContinuation(first.senderId, first.runId)!
+    replies({ text: 'Ergänzt.' })
+    const res = await runNoteAgentLoop({
+      run: makeRun(), noteContent: '', agentMemory: '', chatOptions: { backend: 'ollama' } as never, onStep: vi.fn(),
+      continuation: { priorMessages: prev.transcript, answer: 'Mehr.', priorTokens: prev.transcriptTokens, priorToolTokens: prev.transcriptToolTokens }
+    })
+    expect(res.text).toContain('Ergänzt.')
+    expect(mockChat).toHaveBeenCalledTimes(2)
   })
 })

@@ -194,6 +194,8 @@ export interface AgentRun {
   // damit weiter, statt den ganzen Verlauf neu zu schätzen — die Schätzung liegt bis zu 71 %
   // zu hoch und lehnte Folgeaufträge nach längeren Läufen als „Kontext voll“ ab (gemessen 12.11.2026).
   transcriptTokens?: number
+  /** Anteil der Werkzeugbeschreibungen in `transcriptTokens` — der Folgelauf kann andere Werkzeuge haben. */
+  transcriptToolTokens?: number
   // Externe Werkzeuge (MCP) dieses Laufs — Verbindungen und Werkzeugansicht, beim Start im Main
   // gebaut (docs/codex-collab/mcp-anbindung.md, E7′). Nie aus Renderer-Angaben.
   mcp?: McpRunState
@@ -367,6 +369,7 @@ export function finishRun(run: AgentRun, status: Exclude<AgentRunStatus, 'runnin
       instruction: run.instruction,
       transcript: run.transcript,
       transcriptTokens: run.transcriptTokens,
+      transcriptToolTokens: run.transcriptToolTokens,
       datasets: new Map(run.datasets),
       ...(run.noteSets?.size ? { noteSets: new Map(run.noteSets) } : {}),
       folderReads: new Map(run.folderReads),
@@ -391,6 +394,7 @@ export function finishRun(run: AgentRun, status: Exclude<AgentRunStatus, 'runnin
   }
   run.transcript = undefined
   run.transcriptTokens = undefined
+  run.transcriptToolTokens = undefined
 }
 
 export interface RunContinuation {
@@ -408,6 +412,7 @@ export interface RunContinuation {
   instruction: string
   transcript: ChatMessage[]
   transcriptTokens?: number
+  transcriptToolTokens?: number
   datasets: Map<string, CollectedTable>
   noteSets?: Map<string, NoteSet>
   folderReads: Map<string, number>

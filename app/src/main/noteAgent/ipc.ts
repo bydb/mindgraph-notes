@@ -461,7 +461,7 @@ export function registerNoteAgentIpc(deps: NoteAgentIpcDeps): void {
       // Folgelauf: Verlauf und Datensätze des Vorgängers JETZT sichern — startRun entfernt einen
       // beendeten Vorgänger ohne offene Karten sofort. Nur derselbe Absender, derselbe Vault,
       // ein erfolgreich beendeter Lauf, keine Webrecherche (dort gilt „genau ein Ergebnis“).
-      let continuation: { priorMessages: ChatMessage[]; answer: string; priorTokens?: number; prev: RunContinuation } | undefined
+      let continuation: { priorMessages: ChatMessage[]; answer: string; priorTokens?: number; priorToolTokens?: number; prev: RunContinuation } | undefined
       if (typeof params.continueFromRunId === 'string') {
         if (params.webResearch?.enabled) {
           return { success: false, error: 'Läufe mit Webrecherche lassen sich nicht fortsetzen — starte den Auftrag neu.' }
@@ -470,7 +470,7 @@ export function registerNoteAgentIpc(deps: NoteAgentIpcDeps): void {
         if (!prev || prev.vaultPath !== params.vaultPath) {
           return { success: false, error: 'Dieser Lauf lässt sich nicht mehr fortsetzen — starte den Auftrag neu.' }
         }
-        continuation = { priorMessages: prev.transcript, answer: params.instruction.trim(), priorTokens: prev.transcriptTokens, prev }
+        continuation = { priorMessages: prev.transcript, answer: params.instruction.trim(), priorTokens: prev.transcriptTokens, priorToolTokens: prev.transcriptToolTokens, prev }
       }
       if (params.shellAccess === true) {
         // Zweistufiges Opt-in wie bei der Webrecherche, HIER durchgesetzt und nicht nur im
@@ -913,7 +913,7 @@ export function registerNoteAgentIpc(deps: NoteAgentIpcDeps): void {
             contextNote: contextNote ?? undefined,
             serverContextAllowance,
             costLimitUsd,
-            continuation: continuation ? { priorMessages: continuation.priorMessages, answer: continuation.answer, priorTokens: continuation.priorTokens } : undefined,
+            continuation: continuation ? { priorMessages: continuation.priorMessages, answer: continuation.answer, priorTokens: continuation.priorTokens, priorToolTokens: continuation.priorToolTokens } : undefined,
             onStep: (seq, skill, summary) => {
               if (!sender.isDestroyed()) sender.send('note-agent-progress', { runId: run.runId, seq, skill, summary })
             },
