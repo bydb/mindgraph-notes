@@ -15,8 +15,8 @@ import { looksTruncated } from '../../shared/contextGuard'
 import { estimateTokens, resolveContextWindow, MIN_OUTPUT_RESERVE, CLOUD_SIDE_CALL_TIMEOUT_MS, CLOUD_SIDE_CALL_REASONING_TOKENS } from '../../shared/contextBudget'
 import {
   chunkByTokens, dateOfFile, formatCoverage, groupOf, inDateRange, refsInFindings, validateFindings,
-  DIGEST_GROUP_BY, NO_DATE_GROUP, NO_FINDINGS, findingsMissingAfterMerge, isNoFindingsAnswer, buildPackages, buildPackagesWithTarget,
-  type DigestCoverage, type DigestFileStatus, type DigestGroupBy, type DigestPackage, type DigestSource
+  DIGEST_GROUP_BY, NO_DATE_GROUP, NO_FINDINGS, findingsMissingAfterMerge, isNoFindingsAnswer, layoutFindings, buildPackages, buildPackagesWithTarget,
+  type DigestCoverage, type DigestFileStatus, type DigestGroupBy, type DigestPackage, type DigestSource, type FindingRow
 } from '../../shared/folderDigest'
 import { contextKindFromFilename, readFolderSourcesForDigest, type ContextFileKind } from './contextFiles'
 import type { AgentRun } from './runRegistry'
@@ -386,18 +386,21 @@ export async function runFolderDigest(args: FolderDigestArgs, deps: FolderDigest
   // 4. Zusammenführen (Reduce), bis der GANZE Rückgabetext ins Budget passt (F43) —
   //    Gruppen bleiben Überschriften.
   const header = `ORDNER-AUSWERTUNG "${read.folderName}"${args.subfolder ? ` / ${args.subfolder}` : ''} — Frage: ${args.question}`
-  const intro = 'Befunde je Gruppe (Fundstellen in eckigen Klammern = Pfad relativ zum Ordner). Die Befunde stammen aus den Dateien; Fundstellen sind geprüft, der Inhalt nicht — übernimm nichts, was hier nicht steht.'
+  const intro = 'Befunde je Gruppe (Fundstellen in eckigen Klammern = Pfad relativ zum Ordner; als Überschrift „### […]“ gilt sie für alle Zeilen darunter). Die Befunde stammen aus den Dateien; Fundstellen sind geprüft, der Inhalt nicht — übernimm nichts, was hier nicht steht.'
   const outro = 'Schreibe jetzt das Ergebnis aus diesen Befunden. Nenne im Ergebnis die Abdeckung (wie viele Dateien ausgewertet, was fehlt).'
   const assemble = (body: string, cov: string): string => [header, intro, body, cov, outro].join('\n\n')
-  const render = (): string => {
-    const parts: string[] = []
+  const rows = (): FindingRow[] => {
+    const out: FindingRow[] = []
     const groups = [...groupOrder].sort((a, b) => (a === NO_DATE_GROUP ? 1 : b === NO_DATE_GROUP ? -1 : a.localeCompare(b, 'de')))
     for (const g of groups) {
       const lines = findingsByGroup.get(g) ?? []
-      parts.push(`## ${g}\n${lines.length ? lines.join('\n') : '(keine Befunde zur Frage)'}`)
+      if (out.length) out.push({ text: '' })
+      out.push({ text: `## ${g}` }, ...(lines.length ? layoutFindings(lines) : [{ text: '(keine Befunde zur Frage)' }]))
     }
-    return parts.join('\n\n')
+    return out
   }
+  const textOf = (r: FindingRow[]): string => r.map(x => x.text).join('\n')
+  const render = (): string => textOf(rows())
   const available = (): number => Math.max(0, deps.maxResultTokens())
   const bodyLimit = (): number => available() - estimateTokens(assemble('', finish()))
 
@@ -409,7 +412,13 @@ export async function runFolderDigest(args: FolderDigestArgs, deps: FolderDigest
     if (!group || !lines || lines.length <= 3) break
     deps.onStep?.(`Führe Befunde zu „${group}“ zusammen (${lines.length} Zeilen)`)
     const merged: string[] = []
-    for (const chunk of chunkByTokens(lines, packageTokens)) {
+    // Kleine Bündel, und Schluss, sobald alles passt: Fehlen wenige Zeilen Platz, wird nicht die ganze
+    // Liste halbiert. Die halbierte Antwort muss außerdem unter die Ausgabegrenze passen — vorher wurde
+    // sie bei großen Listen abgeschnitten und verworfen.
+    const chunks = chunkByTokens(lines, Math.min(packageTokens, Math.floor(outputTokens * 1.5)))
+    for (const [i, chunk] of chunks.entries()) {
+      findingsByGroup.set(group, [...merged, ...chunks.slice(i).flat()])
+      if (merged.length && estimateTokens(render()) <= bodyLimit()) { merged.push(...chunks.slice(i).flat()); break }
       if (!costStopped && await deps.overCostLimit?.()) costStopped = true
       if (costStopped || calls >= MAX_DIGEST_TOTAL_CALLS) { merged.push(...chunk); continue }
       calls++
@@ -437,22 +446,24 @@ export async function runFolderDigest(args: FolderDigestArgs, deps: FolderDigest
       // Und fehlt eine Fundstelle in der Zusammenfassung, bleibt ihr Befund im Original stehen.
       merged.push(...(v.kept.length ? [...v.kept, ...findingsMissingAfterMerge(chunk, v.kept)] : chunk))
     }
-    if (merged.length >= lines.length) break
     findingsByGroup.set(group, merged)
+    if (merged.length >= lines.length) break
   }
 
   const lineCount = [...findingsByGroup.values()].reduce((n, l) => n + l.length, 0)
   if (lineCount < allFindings.length) coverage.condensed = { from: allFindings.length, to: lineCount }
 
-  let body = render()
+  let shownRows = rows()
+  let body = textOf(shownRows)
   if (estimateTokens(body) > bodyLimit()) {
     // Letzter Ausweg: sichtbar abschneiden, nie still.
     coverage.incomplete = coverage.incomplete ?? 'Nicht alle Befunde passten in den verbleibenden Kontext.'
     const marker = '[weitere Befunde nicht gezeigt — zu viele für den verbleibenden Kontext; grenze die Auswertung mit subfolder/from/to ein]'
     const lim = bodyLimit() - estimateTokens(marker) - 2
-    const kept = body.split('\n')
-    while (kept.length > 0 && estimateTokens(kept.join('\n')) > lim) kept.pop()
-    body = kept.length ? `${kept.join('\n')}\n\n${marker}` : marker
+    while (shownRows.length > 0 && estimateTokens(textOf(shownRows)) > lim) shownRows.pop()
+    // Keine Überschrift ohne Befunde am Ende stehen lassen — sie sähe nach „nichts gefunden“ aus.
+    while (shownRows.length > 0 && /^(#|$)/.test(shownRows[shownRows.length - 1].text)) shownRows.pop()
+    body = shownRows.length ? `${textOf(shownRows)}\n\n${marker}` : marker
   }
 
   // Ganzer Rückgabetext gegen das Budget — notfalls mit kürzerer Liste und zuletzt kompakt.
@@ -461,14 +472,14 @@ export async function runFolderDigest(args: FolderDigestArgs, deps: FolderDigest
   if (estimateTokens(content) > available()) {
     coverage.incomplete = coverage.incomplete ?? 'Die Befunde passten nicht mehr in den verbleibenden Kontext.'
     const covHead = finish(0).split('\n')[0]
-    body = ''
+    shownRows = []
     content = `${header}\n\nDer Kontext reicht nicht mehr für die Befunde. ${covHead}\nSchreibe das Ergebnis aus dem, was du schon hast, und nenne diese Lücke — oder grenze die Auswertung mit subfolder/from/to ein.`
   }
   // Abgedeckt ist eine Datei nur, wenn sie ganz ausgewertet wurde und keiner ihrer Befunde unterwegs
   // aus der Rückgabe gefallen ist (Kontextgrenze) — davon hängt die Nachfrage der App im Loop ab.
   const known = new Set(read.items.map(i => i.relPath.toLowerCase()))
   const fileOf = (ref: string): string => known.has(ref.toLowerCase()) ? ref.toLowerCase() : ref.toLowerCase().replace(/#\d+$/, '')
-  const shown = new Set(body.split('\n'))
+  const shown = new Set(shownRows.map(x => x.finding))
   const lost = new Set(refsInFindings([...findingsByGroup.values()].flat().filter(line => !shown.has(line))).map(fileOf))
   const coveredFiles = coverage.files.filter(f => (f.status === 'ausgewertet' || f.status === 'abschnitte') && !lost.has(f.relPath.toLowerCase())).map(f => f.relPath)
   return { ok: true, content, coverageLine: coverageLineOf(), coveredFiles, complete: coveredFiles.length === read.items.length && !coverage.incomplete }

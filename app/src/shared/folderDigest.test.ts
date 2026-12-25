@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  layoutFindings,
   buildPackages, buildPackagesWithTarget, chunkByTokens, dateOfFile, formatCoverage, groupOf, inDateRange, refsInFindings, splitLongLine, validateFindings, NO_DATE_GROUP
 } from './folderDigest'
 
@@ -173,5 +174,20 @@ describe('buildPackagesWithTarget', () => {
   })
   it('zu viele Gruppen bleiben wie ohne Ziel', () => {
     expect(buildPackagesWithTarget(tiny(41, 41), 12_000, 8, 40)).toHaveLength(buildPackages(tiny(41, 41), 12_000).length)
+  })
+})
+
+describe('layoutFindings', () => {
+  const lines = ['- Note 2 [a/1.md]', '- Raum B-214 [Nr. 1] gesperrt [a/2.md]', '- Beide wünschen mehr Zeit [a/1.md] [a/2.md]', '- Beamer defekt [a/1.md].', '- Nur einmal [a/3.md]', '- Raum zu klein [A/1.md]']
+  it('verliert keinen Befund und rechnet jeden der richtigen Datei zu', () => {
+    const rows = layoutFindings(lines)
+    expect(rows.flatMap(r => r.finding ?? []).sort()).toEqual([...lines].sort())
+    let heading = ''
+    for (const r of rows) {
+      if (!r.finding) { heading = refsInFindings([r.text])[0]; continue }
+      if (r.text !== r.finding) expect(refsInFindings([r.finding])[0].toLowerCase()).toBe(heading.toLowerCase())
+      else expect(heading).toBe('')
+    }
+    expect(rows.filter(r => !r.finding).map(r => r.text)).toEqual(['### [a/1.md]'])
   })
 })

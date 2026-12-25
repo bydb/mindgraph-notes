@@ -296,6 +296,39 @@ describe('folder_digest', () => {
     expect(res.coverageLine).toContain('Befunde zusammengefasst')
   })
 
+  it('passt alles nach Datei gruppiert, wird nicht zusammengeführt', async () => {
+    const run = await setup(await journal(['01'], 4))
+    const texts = Array.from({ length: 24 }, (_, i) => `- Befund ${i} mit einer längeren Beschreibung [2026/01/2026-01-0${i % 4 + 1}.md]`)
+    mockChat.mockImplementation(async () => ({ text: texts.join('\n'), toolCalls: [], promptTokens: 5_000 }))
+    const res = await runFolderDigest(args(), deps(run, { maxResultTokens: () => 900 }))
+    // Mit dem Namen hinter jeder Zeile hätte es nicht gereicht.
+    expect(estimateTokens(texts.join('\n'))).toBeGreaterThan(900 - 250)
+    expect(mockChat).toHaveBeenCalledTimes(1)
+    for (let i = 0; i < 24; i++) expect(res.content).toContain(`- Befund ${i} mit`)
+    expect(res.content.match(/### \[2026\/01\/2026-01-01\.md\]/g)).toHaveLength(1)
+    expect(res).toMatchObject({ complete: true })
+    expect(res.content).not.toContain('ZUSAMMENGEFASST')
+  })
+
+  it('kürzt nur so viele Bündel, wie Platz fehlt', async () => {
+    const run = await setup(await journal(['01'], 8))
+    const texts = Array.from({ length: 200 }, (_, i) => `- Befund ${i} mit einer längeren Beschreibung des Sachverhalts aus dieser Datei [2026/01/2026-01-0${i % 8 + 1}.md]`)
+    mockChat.mockImplementation(async (messages: Array<{ content: string }>) => {
+      const user = messages[1].content
+      if (user.includes('Fundstelle:')) return { text: texts.join('\n'), toolCalls: [], promptTokens: 5_000 }
+      const part = user.split('\n').filter(l => l.startsWith('- '))
+      return { text: part.slice(0, Math.ceil(part.length / 2)).join('\n'), toolCalls: [], promptTokens: 5_000 }
+    })
+    const full = await runFolderDigest(args(), deps(run, { maxResultTokens: () => 100_000 }))
+    mockChat.mockClear()
+    const res = await runFolderDigest(args(), deps(run, { maxResultTokens: () => estimateTokens(full.content) - 100 }))
+    expect(mockChat).toHaveBeenCalledTimes(2)
+    expect(res.content).toContain('- Befund 199 mit')
+    const kept = Number(res.content.match(/ZUSAMMENGEFASST: 200 Befunde wurden auf (\d+) Zeilen/)![1])
+    expect(kept).toBeGreaterThan(100)
+    expect(kept).toBeLessThan(200)
+  })
+
   it('fällt am Platzende auch nur ein Befund einer Datei weg, gilt sie nicht als abgedeckt', async () => {
     const run = await setup(await journal(['01'], 1))
     const lines = Array.from({ length: 40 }, (_, i) => `- Befund ${i} mit einer längeren Beschreibung [2026/01/2026-01-01.md]`).join('\n')

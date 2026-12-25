@@ -273,6 +273,35 @@ export function findingsMissingAfterMerge(chunk: string[], merged: string[]): st
   return chunk.filter(line => refsInFindings([line]).some(r => !named.has(r.toLowerCase())))
 }
 
+/** Eine Zeile der Rückgabe; `finding` ist der Befund dahinter, bei Überschriften leer. */
+export interface FindingRow { text: string; finding?: string }
+
+/**
+ * Befunde platzsparend anordnen, ohne etwas wegzulassen: Hat eine Datei mehrere Befunde, steht ihre
+ * Fundstelle einmal als Überschrift statt hinter jeder Zeile. Befunde mit mehreren Fundstellen und
+ * einzelne Befunde behalten ihre eigene und stehen VOR den Überschriften, damit sie keiner falschen
+ * Datei zugerechnet werden.
+ */
+export function layoutFindings(lines: string[]): FindingRow[] {
+  const byRef = new Map<string, { ref: string; rows: FindingRow[] }>()
+  const single: FindingRow[] = []
+  for (const line of lines) {
+    const refs = refsInFindings([line])
+    const m = refs.length === 1 ? line.match(/^(- .*\S)\s*\[[^\]\n]+\]\.?$/) : null
+    if (!m) { single.push({ text: line, finding: line }); continue }
+    const key = refs[0].toLowerCase()
+    const entry = byRef.get(key) ?? { ref: refs[0], rows: [] }
+    entry.rows.push({ text: m[1], finding: line })
+    byRef.set(key, entry)
+  }
+  const grouped: FindingRow[] = []
+  for (const { ref, rows } of byRef.values()) {
+    if (rows.length === 1) single.push({ text: rows[0].finding!, finding: rows[0].finding })
+    else grouped.push({ text: `### [${ref}]` }, ...rows)
+  }
+  return [...single, ...grouped]
+}
+
 /** Befunde in Bündel teilen, die jeweils in `maxTokens` passen (für das Zusammenführen). */
 export function chunkByTokens(lines: string[], maxTokens: number): string[][] {
   const chunks: string[][] = []
