@@ -987,6 +987,8 @@ export interface ElectronAPI {
     /** Folgelauf: `instruction` ist die Antwort auf die letzte Nachricht dieses Laufs. */
     continueFromRunId?: string;
     planFirst?: boolean;
+    /** Ergebnis nur als Notiz, Word oder Excel (shared/agentOfficeOnly.ts). */
+    officeOnly?: boolean;
     /** Externe Werkzeuge (MCP): nur Server-Kennungen, alles andere liest der Main selbst. */
     mcpServers?: string[];
   }) => Promise<{ success: boolean; runId?: string; error?: string; code?: 'optin' | 'consent'; route?: import('./agentRoute').AgentRoute }>;

@@ -30,6 +30,7 @@ import { createNoteAgentRegistry, type NoteAgentContext } from './skills'
 import { AGENT_IMAGE_VIEW_BUDGET, markImageViewCut, probeImageView } from './describeImage'
 import { isMcpAgentToolName } from '../../shared/mcp'
 import { mcpPromptBlock } from '../mcp/agentTools'
+import { OFFICE_ONLY_BLOCKED, OFFICE_ONLY_HINT, OFFICE_ONLY_PROMPT_BLOCK } from '../../shared/agentOfficeOnly'
 import { interjectionsClosed, MAX_REPLACEMENTS, nextSeq, recordToolUse, snapshotSkillUse, forgetFolderFileRead, type AgentRun } from './runRegistry'
 import { chatContextBlock } from './chatContext'
 import { costLimitMessage, costLimitReached, knownRunCostUsd } from '../../shared/agentCostLimit'
@@ -133,6 +134,9 @@ export function imageReadingLine(run: Pick<AgentRun, 'ocr' | 'imageView' | 'web'
   if (view) return `Texterkennung ist nicht eingerichtet, read_attachment liefert für Bilder deshalb nichts. Aber: ${viewPart}.${webPart}`
   return 'kannst du in diesem Lauf NICHT lesen (Texterkennung nicht eingerichtet: Einstellungen → Integrationen → Vision OCR; das Modell dieses Laufs kann Bilder auch nicht ansehen). Sag das dem Nutzer, statt den Inhalt zu raten.'
 }
+
+/** Nur Notiz, Word, Excel gewählt? Im Recherche-Lauf gilt dessen eigene Formatauswahl. */
+const isOfficeOnly = (run: AgentRun): boolean => run.officeOnly === true && !run.web
 
 export function buildSystemPrompt(run: AgentRun, noteContent: string, senderId: number, agentMemory: string, shellAttachments: string): string {
   const attachments = getContextAttachmentInfos(senderId, run.attachmentIds)
@@ -257,7 +261,7 @@ BILD-GENERIERUNG (für diesen Lauf verfügbar):
 WAS DU MIT DEN DATEI-WERKZEUGEN LESEN KANNST${run.shell ? ' (zusätzlich steht die freigegebene Shell zur Verfügung)' : ' (vollständige Liste — kein anderer Weg)'}:
 - Vom Nutzer angehängte Dateien und Ordner: Excel, Word, PowerPoint, PDF, Markdown, Text, CSV, HTML${folders.length ? ' (Ordner über list_context_folder und read_context_file)' : ''}.
 - Bilder (JPEG, PNG) in Anhängen und Ordnern: ${imageReadingLine(run)}
-- Eine angehängte HTML-Seite kommt als Artikel-Inhalt zurück — genau in der Form, die write_html als body_html erwartet. So korrigierst du eine früher erzeugte Seite: anhängen, lesen, verbessert erneut mit write_html schreiben.
+- Eine angehängte HTML-Seite kommt als Artikel-Inhalt zurück${isOfficeOnly(run) ? '.' : ' — genau in der Form, die write_html als body_html erwartet. So korrigierst du eine früher erzeugte Seite: anhängen, lesen, verbessert erneut mit write_html schreiben.'}
 - Notizen im Vault über ${run.vaultSearch ? 'vault_search (Suche nach Bedeutung), ' : ''}note_search und note_read — note_read liest ausschließlich .md.
 Fehlt dir eine Datei, dann sage dem Nutzer, dass er sie als Kontext anhängen muss. Behaupte NIE, ein Format sei grundsätzlich nicht lesbar.
 
@@ -267,7 +271,7 @@ ARBEITSWEISE (strikt einhalten):
    - Angehängte Einzeldateien via read_attachment (exakte Bezeichnung aus der Liste unten; bei Vault-Dateien kann sie den relativen Pfad enthalten).
    - Fehlen dir Informationen für den Auftrag (Fakten, Zuordnungen, frühere Ereignisse), DURCHSUCHE den Vault: ${run.vaultSearch ? 'zuerst vault_search mit der Frage in eigenen Worten (findet auch Notizen ohne die genauen Wörter), ergänzend ' : ''}note_search mit 1-3 Stichworten aus dem Auftrag, dann note_read auf die relevanten Treffer. Die Suche umfasst ALLE Notizen des Nutzers, auch sein Tagesgedächtnis (Brain-Ordner mit Tageszusammenfassungen). Rate keine Fakten, die du per note_search nachschlagen kannst.
    - Den Zielordner via list_target_folder (Namenskollisionen, vorhandene Vorlagen) — er ist die Ablage für deine Ergebnisse, nicht die Datenquelle.
-2. SCHREIBE danach das Ergebnis (write_xlsx, write_docx, write_note; write_html für wissenschaftliche HTML-Seiten mit Formeln und Grafiken — oder fill_docx_form, wenn eine Skill eine Formular-Vorlage mit Feld→Zeilen-Zuordnung vorgibt). Gibt eine Skill eine Briefkopf- oder Dokumentvorlage (.docx mit {{INHALT}}) vor, nutzt du write_docx MIT dem Parameter template und füllst die genannten Platzhalter über fields — nie ein Dokument ohne die Vorlage bauen. Höchstens ZWEI Dateien und jedes Format nur EINMAL — üblich ist eine Tabelle plus eine begleitende Notiz, wenn der Auftrag beides verlangt. Kein Schreib-Lese-Pingpong, keine Wiederholung bereits erzeugter Dateien.
+2. SCHREIBE danach das Ergebnis (write_xlsx, write_docx, write_note${isOfficeOnly(run) ? '' : '; write_html für wissenschaftliche HTML-Seiten mit Formeln und Grafiken'} — oder fill_docx_form, wenn eine Skill eine Formular-Vorlage mit Feld→Zeilen-Zuordnung vorgibt). Gibt eine Skill eine Briefkopf- oder Dokumentvorlage (.docx mit {{INHALT}}) vor, nutzt du write_docx MIT dem Parameter template und füllst die genannten Platzhalter über fields — nie ein Dokument ohne die Vorlage bauen. Höchstens ZWEI Dateien und jedes Format nur EINMAL — üblich ist eine Tabelle plus eine begleitende Notiz, wenn der Auftrag beides verlangt. Kein Schreib-Lese-Pingpong, keine Wiederholung bereits erzeugter Dateien.
 3. ANTWORTE zum Schluss mit 1-3 Sätzen, was du erzeugt hast und worauf der Nutzer achten sollte. Keine Rückfragen — triff sinnvolle Annahmen und benenne sie. Für Personendaten gilt das NICHT: dort wird nichts angenommen (siehe REGELN), sondern die Lücke genannt.
 
 REGELN:
@@ -400,6 +404,8 @@ export async function runNoteAgentLoop(params: NoteAgentLoopParams): Promise<Not
     allowed.add('web_search')
     allowed.add('web_fetch')
   }
+  // Vom Nutzer festgelegtes Ergebnis: die übrigen Formate fehlen ganz, Beschreibung wie Erlaubnis.
+  if (isOfficeOnly(run)) for (const name of OFFICE_ONLY_BLOCKED) allowed.delete(name)
   // Externe Werkzeuge (MCP, E7′): eine Werkzeugansicht je Lauf, beim Start im Main gebaut und
   // danach unveränderlich. Sie leben nicht im gemeinsamen Register, gelten aber an allen drei
   // Stellen — Definitionen für das Modell, Aufruf, Neulesen beim Folgeauftrag (Codex F06).
@@ -444,7 +450,9 @@ export async function runNoteAgentLoop(params: NoteAgentLoopParams): Promise<Not
   const pptxHint = (): string => {
     if (!run.expectedPptxSkill) return ''
     if (Array.from(run.results.values()).some(r => r.kind === 'pptx')) return ''
-    const why = !allowed.has('write_pptx')
+    const why = isOfficeOnly(run)
+      ? OFFICE_ONLY_HINT
+      : !allowed.has('write_pptx')
       ? 'In diesem Lauf stand das PowerPoint-Werkzeug nicht zur Verfügung.'
       : endedByOutputCut
         // Mit anderem Ergebnis ist offen, ob die Präsentation noch kommen sollte (agy F01).
@@ -473,6 +481,8 @@ export async function runNoteAgentLoop(params: NoteAgentLoopParams): Promise<Not
       : 'Der Auftrag verlangt eine Zeichnung (Mindmap, Begriffsnetz, Vier-Felder-Matrix oder Schaubild), es ist aber keine Excalidraw-Datei entstanden.'
     const why = run.web
       ? 'Mit eingeschalteter Webrecherche gibt es das Zeichenwerkzeug nicht, weil eine Zeichnung keinen Platz für die Quellenangaben hat. Starte den Auftrag ohne Web. Wenn du Inhalte aus dem Netz brauchst: erst mit Web eine Notiz recherchieren lassen, dann daraus ohne Web die Zeichnung.'
+      : isOfficeOnly(run)
+        ? OFFICE_ONLY_HINT
       : !allowed.has('write_excalidraw')
         ? 'In diesem Lauf stand das Zeichenwerkzeug nicht zur Verfügung.'
         : endedByOutputCut
@@ -504,7 +514,7 @@ export async function runNoteAgentLoop(params: NoteAgentLoopParams): Promise<Not
   }
 
   const shellAttachments = run.shell ? JSON.stringify(await getShellAttachmentPaths(run.senderId, run.attachmentIds)) : ''
-  const systemMessage: ChatMessage = { role: 'system', content: buildSystemPrompt(run, params.noteContent, run.senderId, params.agentMemory, shellAttachments) + (run.rules ? rulesPromptBlock(run.rules.folder, run.rules.entries, run.rules.cut) : '') + (planFirst ? PLAN_FIRST_PROMPT_BLOCK : '') }
+  const systemMessage: ChatMessage = { role: 'system', content: buildSystemPrompt(run, params.noteContent, run.senderId, params.agentMemory, shellAttachments) + (run.rules ? rulesPromptBlock(run.rules.folder, run.rules.entries, run.rules.cut) : '') + (isOfficeOnly(run) ? OFFICE_ONLY_PROMPT_BLOCK : '') + (planFirst ? PLAN_FIRST_PROMPT_BLOCK : '') }
   // Endet der gespeicherte Verlauf auf einer `user`-Nachricht (interner Schubs direkt vor einem
   // Halt an der Kostengrenze), stünden mit der Antwort zwei `user`-Nachrichten in Folge — strenge
   // Modellvorlagen lehnen das ab (agy F24, wie F16). Der Schubs entfällt: die Antwort des Nutzers

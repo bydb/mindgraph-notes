@@ -592,6 +592,8 @@ export function AgentView({ tabId }: Props) {
   const [tried, setTried] = useState(false)
   // „Erst abstimmen“: Entwurf und Fragen vor dem Bauen. Nicht mit Webrecherche (nicht fortsetzbar).
   const [planFirst, setPlanFirst] = useState(false)
+  // Ergebnisformat: „Notiz, Word, Excel“ lässt die übrigen Werkzeugbeschreibungen weg (schnellerer Start).
+  const [officeOnly, setOfficeOnly] = useState(false)
   const settingsWrapRef = useRef<HTMLDivElement>(null)
   // Beispiele nur auf Wunsch: offen wirkte die leere Karte überfrachtet (Nutzerbefund 24.11.2026).
   const [showExamples, setShowExamples] = useState(false)
@@ -632,6 +634,7 @@ export function AgentView({ tabId }: Props) {
       cloudLabel,
       webResearch: webOn && !mcpOn,
       planFirst: planFirst && !(webOn && !mcpOn),
+      officeOnly: officeOnly && !(webOn && !mcpOn),
       shellAccess,
       computerAccess,
       instructionMs: compose.take(),
@@ -955,6 +958,13 @@ export function AgentView({ tabId }: Props) {
                 iconOnly
               />
             </div>
+            <label className={`agent-card-result-format ${webOn && !mcpOn ? 'is-off' : ''}`} title={t(webOn && !mcpOn ? 'agentCard.resultFormatWebTitle' : 'agentCard.resultFormatTitle')}>
+              {t('agentCard.resultFormat')}
+              <select value={officeOnly && !(webOn && !mcpOn) ? 'office' : 'all'} disabled={busy || (webOn && !mcpOn)} onChange={e => setOfficeOnly(e.target.value === 'office')}>
+                <option value="all">{t('agentCard.resultFormatAll')}</option>
+                <option value="office">{t('agentCard.resultFormatOffice')}</option>
+              </select>
+            </label>
             <label className={`agent-card-plan-first ${webOn && !mcpOn ? 'is-off' : ''}`} title={t(webOn && !mcpOn ? 'agentCard.planFirstWebTitle' : 'agentCard.planFirstTitle')}>
               <input type="checkbox" checked={planFirst && !(webOn && !mcpOn)} disabled={busy || (webOn && !mcpOn)} onChange={e => setPlanFirst(e.target.checked)} />
               {t('agentCard.planFirst')}

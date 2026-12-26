@@ -24211,6 +24211,10 @@ body.presentation-mode *::after {
 /* Leiste in der Karte: Anhängen links, Start rechts. */
 .agent-card-bar { display: flex; align-items: flex-end; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 6px 20px 14px; }
 .agent-card-bar-docs { flex: 1; min-width: 0; }
+.agent-card-result-format { display: inline-flex; align-items: center; gap: 6px; padding: 5px 4px; font-size: 13px; color: var(--text-secondary); white-space: nowrap; }
+.agent-card-result-format select { font: inherit; color: var(--text-primary); background: var(--bg-secondary); border: 1px solid var(--border-subtle); border-radius: 6px; padding: 3px 6px; }
+.agent-card-result-format select:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--focus-ring); }
+.agent-card-result-format.is-off { opacity: .5; }
 .agent-card-plan-first { display: inline-flex; align-items: center; gap: 6px; padding: 9px 4px; font-size: 13px; color: var(--text-secondary); cursor: pointer; white-space: nowrap; }
 .agent-card-plan-first input { accent-color: var(--accent-color); margin: 0; }
 .agent-card-plan-first.is-off { opacity: .5; cursor: default; }

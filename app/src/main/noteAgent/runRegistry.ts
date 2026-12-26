@@ -120,6 +120,8 @@ export interface AgentRun {
   // „Erst abstimmen“ (shared/agentPlanFirst.ts): erster Durchgang ohne Schreibwerkzeuge, endet mit
   // Entwurf und Fragen. Nie im Folgelauf und nie im Recherche-Lauf gesetzt.
   planFirst?: boolean
+  // Ergebnis nur als Notiz, Word oder Excel (shared/agentOfficeOnly.ts). Gilt auch im Folgelauf, nie im Recherche-Lauf.
+  officeOnly?: boolean
   // Ordner, die folder_digest ganz ausgewertet hat — nur DIESE gelten für die Lese-Abdeckung als erledigt (Codex F12).
   digestedFolders?: Set<string>
   // Ordner, für die collect_table bereits gelaufen ist — danach sind gezielte

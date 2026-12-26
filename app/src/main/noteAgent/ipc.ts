@@ -313,6 +313,8 @@ export function registerNoteAgentIpc(deps: NoteAgentIpcDeps): void {
     continueFromRunId?: string
     /** „Erst abstimmen“: erster Durchgang ohne Schreibwerkzeuge (shared/agentPlanFirst.ts). */
     planFirst?: boolean
+    /** Ergebnis nur als Notiz, Word oder Excel (shared/agentOfficeOnly.ts). */
+    officeOnly?: boolean
     // Externe Werkzeuge (MCP) für diesen Lauf — nur Server-Kennungen. Programm, Adresse,
     // Freigaben und Geheimnisse liest der Main aus seiner eigenen Ablage (E4).
     mcpServers?: string[]
@@ -801,6 +803,7 @@ export function registerNoteAgentIpc(deps: NoteAgentIpcDeps): void {
       // Nur im ersten Durchgang und nie im Recherche-Lauf (der lässt sich nicht fortsetzen).
       // Bilder entstehen dort ebenfalls nicht — der Bildabschnitt im Prompt entfällt mit (agy F02).
       if (params.planFirst === true && !continuation && !web) { run.planFirst = true; run.imageGen = false }
+      if (params.officeOnly === true && !web) run.officeOnly = true
       if (loadedRules.notice) run.rulesNotice = loadedRules.notice
       // Abbrechen schließt die Verbindungen sofort (ein laufender Aufruf endet damit).
       if (mcp) run.abort.signal.addEventListener('abort', () => { void closeMcpForRun(mcp) }, { once: true })

@@ -222,6 +222,8 @@ export interface AgentStartParams {
   continueFromRunId?: string
   /** „Erst abstimmen“: erst Entwurf und Fragen, gebaut wird nach der Antwort. */
   planFirst?: boolean
+  /** Ergebnis nur als Notiz, Word oder Excel; gilt auch für Antworten auf diesen Lauf. */
+  officeOnly?: boolean
   /** Externe Server (MCP). Fehlt die Angabe, gilt die Auswahl des Bereichs (prefs.mcpServers). */
   mcpServers?: string[]
 }
@@ -508,6 +510,7 @@ export const useNoteAgentStore = create<NoteAgentStoreState>((set, get) => ({
       comparisonCaseId: params.comparisonCaseId,
       continueFromRunId: params.continueFromRunId,
       ...(params.planFirst && !params.continueFromRunId && !params.webResearch ? { planFirst: true } : {}),
+      ...(params.officeOnly && !params.webResearch ? { officeOnly: true } : {}),
       ...(mcpServers.length ? { mcpServers } : {})
     })
     if (!res.success || !res.runId) {

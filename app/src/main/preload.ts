@@ -257,6 +257,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     /** Folgelauf: `instruction` ist die Antwort auf die letzte Nachricht dieses Laufs. */
     continueFromRunId?: string
     planFirst?: boolean
+    officeOnly?: boolean
     /** Externe Werkzeuge (MCP): nur Server-Kennungen. */
     mcpServers?: string[]
   }) => ipcRenderer.invoke('note-agent-run', params),
