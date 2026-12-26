@@ -30,3 +30,18 @@ export function bucketForTask(
   if (days <= lead) return 'soon'
   return 'later'
 }
+
+interface UndatedTask {
+  noteTitle: string
+  isCritical?: boolean
+  noteModifiedAt?: Date
+}
+
+/**
+ * Reihenfolge der Aufgaben ohne Frist, gleich in Aufgabenfenster und Dashboard: kritische zuerst,
+ * dann die zuletzt geänderte Notiz. Sonst verdrängen alte Checklisten neue Mail-Aufgaben aus der Vorschau.
+ */
+export function compareUndatedTasks(a: UndatedTask, b: UndatedTask): number {
+  const time = (t: UndatedTask): number => (t.noteModifiedAt ? new Date(t.noteModifiedAt).getTime() : 0) || 0
+  return Number(b.isCritical ?? false) - Number(a.isCritical ?? false) || time(b) - time(a) || a.noteTitle.localeCompare(b.noteTitle)
+}

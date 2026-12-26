@@ -1,7 +1,7 @@
 import type { EmailMessage, EdooboxOfferDashboard, EdooboxBooking, CalendarEvent, Note } from '../../shared/types'
 import { extractTasks, type ExtractedTask } from './linkExtractor'
 import { getContextMemorySummary, type ContextMemorySummary } from './contextMemory'
-import { bucketForTask } from './taskBuckets'
+import { bucketForTask, compareUndatedTasks } from './taskBuckets'
 import { isTaskPathExcluded } from '../../shared/taskFolderFilter'
 import type { TaskLeadTime } from '../stores/uiStore'
 
@@ -9,6 +9,7 @@ export interface DashboardTask extends ExtractedTask {
   noteId: string
   noteTitle: string
   notePath: string
+  noteModifiedAt?: Date
 }
 
 export interface TaskBuckets {
@@ -107,7 +108,7 @@ export async function collectTasks(
     const { tasks } = extractTasks(content)
     for (const task of tasks) {
       if (task.completed) continue
-      const dashboardTask = { ...task, noteId: note.id, noteTitle: note.title, notePath: note.path }
+      const dashboardTask = { ...task, noteId: note.id, noteTitle: note.title, notePath: note.path, noteModifiedAt: note.modifiedAt }
       if (!task.dueDate) {
         noDate.push(dashboardTask)
       } else {
@@ -132,10 +133,7 @@ export async function collectTasks(
   buckets.today.sort(byDue)
   buckets.soon.sort(byDue)
   buckets.later.sort(byDue)
-  // Ohne Fälligkeit gibt es kein Datum zum Sortieren: kritische zuerst, dann nach Notiz
-  buckets.noDate.sort((a, b) =>
-    Number(b.isCritical) - Number(a.isCritical) || a.noteTitle.localeCompare(b.noteTitle)
-  )
+  buckets.noDate.sort(compareUndatedTasks)
   return buckets
 }
 

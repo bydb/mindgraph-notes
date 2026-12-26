@@ -4,6 +4,7 @@ import { useNotesStore } from '../../stores/notesStore'
 import { useUIStore } from '../../stores/uiStore'
 import { useTranslation } from '../../utils/translations'
 import { extractTasks, buildTaskLine, type ExtractedTask } from '../../utils/linkExtractor'
+import { compareUndatedTasks } from '../../utils/taskBuckets'
 import { trackContextEvent } from '../../utils/contextMemory'
 import { PanelHeader, PanelHeaderIconButton } from '../Shared/PanelHeader'
 import { IconClock, IconPlus, IconCalendar, IconSparkle } from '../Shared/Icons'
@@ -16,6 +17,7 @@ interface TaskEntry extends ExtractedTask {
   noteId: string
   noteTitle: string
   notePath: string
+  noteModifiedAt?: Date
 }
 
 interface OverduePanelProps {
@@ -411,6 +413,9 @@ const QuickAdd: React.FC<{
   )
 }
 
+/** So viele Aufgaben ohne Frist zeigt das Fenster, bevor „Alle anzeigen“ kommt. */
+const UNDATED_PREVIEW = 10
+
 // ============ MAIN PANEL ============
 export const OverduePanel: React.FC<OverduePanelProps> = ({ onClose }) => {
   const { t } = useTranslation()
@@ -420,6 +425,7 @@ export const OverduePanel: React.FC<OverduePanelProps> = ({ onClose }) => {
   const [allTasks, setAllTasks] = useState<TaskEntry[]>([])
   const [isLoading, setIsLoading] = useState(true)
   const [reloadTick, setReloadTick] = useState(0)
+  const [showAllUndated, setShowAllUndated] = useState(false)
   const [quickAddOpen, setQuickAddOpen] = useState(false)
   const [errorBanner, setErrorBanner] = useState<string | null>(null)
   // KI-Tag-Befüllung (läuft lokal über Ollama, nutzer-ausgelöst, sequenziell, abbrechbar)
@@ -510,7 +516,8 @@ export const OverduePanel: React.FC<OverduePanelProps> = ({ onClose }) => {
               ...task,
               noteId: note.id,
               noteTitle: note.title,
-              notePath: note.path
+              notePath: note.path,
+              noteModifiedAt: note.modifiedAt
             })
           }
         }
@@ -537,8 +544,10 @@ export const OverduePanel: React.FC<OverduePanelProps> = ({ onClose }) => {
   const overdueTasks = allTasks.filter(t => t.dueDate && t.dueDate < today)
   const todayTasks = allTasks.filter(t => t.dueDate && t.dueDate >= today && t.dueDate < tomorrow)
   const futureTasks = allTasks.filter(t => t.dueDate && t.dueDate >= tomorrow)
-  // Aufgaben ohne Fälligkeitsdatum werden bewusst nicht im Panel gezeigt.
-  const hasDatedTasks = overdueTasks.length > 0 || todayTasks.length > 0 || futureTasks.length > 0
+  // Aufgaben ohne Frist stehen ganz unten in einem eigenen Abschnitt: seit Mail-Aufgaben keine
+  // erfundene Frist mehr bekommen, wären sie sonst nirgends im Fenster zu sehen. Reihenfolge wie im Dashboard.
+  const undatedTasks = allTasks.filter(t => !t.dueDate).sort(compareUndatedTasks)
+  const shownUndated = showAllUndated ? undatedTasks : undatedTasks.slice(0, UNDATED_PREVIEW)
 
   // „Geplant" feiner untergliedern: Diese Woche / Nächste Woche / Später.
   // Wochengrenze = nächster Montag 00:00 (DE-Woche beginnt montags).
@@ -689,8 +698,8 @@ export const OverduePanel: React.FC<OverduePanelProps> = ({ onClose }) => {
       setTimeout(() => setErrorBanner(null), 5000)
       return
     }
-    // Nur sichtbare (datierte) Aufgaben taggen — die ausgeblendeten undatierten
-    // bleiben außen vor (sonst liefe der Batch über zig unsichtbare Tasks).
+    // Nur Aufgaben mit Frist taggen — ohne Frist können es sehr viele sein; dort gibt es
+    // den Knopf an der einzelnen Aufgabe.
     const targets = allTasks.filter(tk => tk.dueDate && tk.tags.length === 0)
     if (targets.length === 0) return
     setTaggingBusy(true)
@@ -724,14 +733,14 @@ export const OverduePanel: React.FC<OverduePanelProps> = ({ onClose }) => {
     }
   }, [taggingBusy, taggingModel, allTasks, requestTagsForTask, handleSaveTask, vaultPath, updateNote, t])
 
-  const renderSection = (title: string, tasks: TaskEntry[], type: UrgencyVariant, showDateOverride?: boolean) => {
+  const renderSection = (title: string, tasks: TaskEntry[], type: UrgencyVariant, showDateOverride?: boolean, total = tasks.length) => {
     const showDate = showDateOverride ?? (type === 'future')
     return (
       <div className={`overdue-section ${type}`}>
         <div className="overdue-section-header">
           <span className="overdue-section-title">{title}</span>
           {tasks.length > 0 && (
-            <span className={`overdue-section-count ${type}`}>{tasks.length}</span>
+            <span className={`overdue-section-count ${type}`}>{total}</span>
           )}
         </div>
         {tasks.length === 0 ? (
@@ -829,7 +838,7 @@ export const OverduePanel: React.FC<OverduePanelProps> = ({ onClose }) => {
             <div className="overdue-spinner"></div>
             <p>{t('overdue.loading')}</p>
           </div>
-        ) : !hasDatedTasks ? (
+        ) : allTasks.length === 0 ? (
           <div className="overdue-empty">
             <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
               <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/>
@@ -845,6 +854,12 @@ export const OverduePanel: React.FC<OverduePanelProps> = ({ onClose }) => {
             {thisWeekTasks.length > 0 && renderSection(t('overdue.thisWeek'), thisWeekTasks, 'future', false)}
             {nextWeekTasks.length > 0 && renderSection(t('overdue.nextWeek'), nextWeekTasks, 'future', false)}
             {laterTasks.length > 0 && renderSection(t('overdue.later'), laterTasks, 'future', true)}
+            {undatedTasks.length > 0 && renderSection(t('overdue.undated'), shownUndated, 'undated', false, undatedTasks.length)}
+            {undatedTasks.length > UNDATED_PREVIEW && (
+              <button className="overdue-show-all" onClick={() => setShowAllUndated(v => !v)}>
+                {showAllUndated ? t('overdue.showLess') : t('overdue.showAll', { count: undatedTasks.length })}
+              </button>
+            )}
           </>
         )}
       </div>

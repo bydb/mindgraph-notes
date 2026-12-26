@@ -11610,6 +11610,22 @@ details.callout[open] > summary.callout-title .callout-fold-indicator::after {
   color: var(--text-muted);
 }
 
+.overdue-show-all {
+  display: block;
+  margin: 8px 0 0;
+  padding: 4px 8px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--accent-color);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.overdue-show-all:hover {
+  background: var(--bg-tertiary);
+}
+
 .overdue-btn.active.has-overdue svg {
   stroke: var(--color-danger);
 }
