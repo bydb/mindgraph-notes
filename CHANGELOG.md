@@ -2,6 +2,21 @@
 
 Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert.
 
+## [1.4.47] - 2026-12-26
+
+**Der Agent wertet Ordner mit vielen Dateien auf deinem Rechner deutlich schneller aus und lässt keine Befunde mehr stillschweigend weg.** Brauchst du nur eine Notiz, ein Word-Dokument oder eine Excel-Tabelle, startet ein lokales Modell auf Wunsch schneller. Und frühere Gespräche im Petrol-Chat kannst du jetzt im Volltext durchsuchen.
+
+### Hintergrund
+
+- **Auslöser:** Bei einem Ordner mit zwanzig Rückmeldungen brauchte der Agent im Test rund 21 Minuten. Viele Dateien wurden doppelt gelesen, und beim Zusammenfassen konnten einzelne Befunde verloren gehen, ohne dass es auffiel.
+- **Ordner auswerten:** Lokale Modelle bekommen jetzt weniger Dateien auf einmal, und die Befunde sind nach Datei geordnet. Derselbe Auftrag dauerte danach rund 8 Minuten.
+- **Nichts verschwindet still:** Fehlt beim Kürzen ein Befund, bleibt er im Original stehen. Liefert das Modell für Dateien keine brauchbare Antwort, versucht es der Agent noch einmal und nennt danach die Dateien, die nicht ausgewertet sind.
+- **Ergebnis eingrenzen:** Neben „Erst abstimmen“ steht jetzt die Auswahl „Ergebnis“. Mit „Notiz, Word, Excel“ liest das Modell eine kürzere Anleitung: im Test 51 statt 93 Sekunden bis zum ersten Schritt. Präsentationen, Zeichnungen, Pinnwände und HTML-Seiten gibt es in diesem Auftrag dann nicht. Voreingestellt bleibt „Alle Formate“.
+- **Gespräche durchsuchen:** Die Suche im Verlauf des Petrol-Chats findet auch Text aus den Gesprächen und zeigt die passende Stelle. Sie läuft auf deinem Rechner und legt keinen lesbaren Suchindex an.
+- **Behoben:** Nach „Erst abstimmen“ rechnet der Agent den freien Platz richtig. Passt die Anleitung eines Skills nicht mehr hinein, gilt er nicht länger als benutzt. Word-Formulare lassen sich auch im letzten Schritt noch ausfüllen.
+- **Grenzen:** Die Zeiten stammen aus je drei Läufen mit Muse Glimmer auf einem Mac mit 32 GB. Andere Modelle und langsamere Rechner sind nicht gemessen. Prüfe wichtige Ergebnisse weiterhin selbst.
+- **Noch nicht auf 1.4.45?** Diese Version enthält auch deren Sicherheitskorrekturen und den verbesserten Sync. Wenn du den Sync nutzt, aktualisiere bitte zuerst alle Geräte.
+
 ## [1.4.46] - 2026-12-24
 
 **Der Agent arbeitet mit Muse Glimmer deutlich schneller und verliert bei großen Aufträgen keine fertigen Ergebnisse mehr.** Wird der Platz zum Lesen knapp, schreibt er sein Ergebnis jetzt zu Ende. Du musst dafür nichts einstellen.
