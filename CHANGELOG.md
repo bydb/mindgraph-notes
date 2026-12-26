@@ -17,6 +17,8 @@ Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert.
 - **Grenzen:** Die Zeiten stammen aus je drei Läufen mit Muse Glimmer auf einem Mac mit 32 GB. Andere Modelle und langsamere Rechner sind nicht gemessen. Prüfe wichtige Ergebnisse weiterhin selbst.
 - **Noch nicht auf 1.4.45?** Diese Version enthält auch deren Sicherheitskorrekturen und den verbesserten Sync. Wenn du den Sync nutzt, aktualisiere bitte zuerst alle Geräte.
 
+Sicherheitsupdate: ja
+
 ## [1.4.46] - 2026-12-24
 
 **Der Agent arbeitet mit Muse Glimmer deutlich schneller und verliert bei großen Aufträgen keine fertigen Ergebnisse mehr.** Wird der Platz zum Lesen knapp, schreibt er sein Ergebnis jetzt zu Ende. Du musst dafür nichts einstellen.
