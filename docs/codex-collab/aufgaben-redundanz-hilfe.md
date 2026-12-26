@@ -78,6 +78,28 @@ Bekannt: Messung nur mit qwen3.5:4b an 16 erfundenen Mails; eine Rechnung ergab 
 Anmeldefrist“ fehlte der Termin selbst. `#dringend` gilt weiter für alle Aufgaben der Mail. Zwei Geräte können vor dem Sync
 weiter zwei Notizen anlegen. Altbestand unverändert. Verlaufsgruppierung und schnelle Hilfe sind Schritt 2 und 3.
 
+## Runde 3: Prüfung der Umsetzung von Schritt 2 (26.12.2026)
+
+Stand: Commit abf590d8 (Schritt 1, abgenommen) plus nicht committete Änderungen. Zu prüfen ist der CODE:
+- `app/src/shared/emailThreads.ts` und `emailThreads.test.ts` (Verlauf zuordnen, Aufgaben gruppieren; `readEmailId` ist aus
+  `main/email/mailNoteIndex.ts` hierher gezogen)
+- `git diff HEAD -- app/src .claude/rules/email.md`, vor allem `renderer/components/OverduePanel/OverduePanel.tsx`
+
+Gewollt: reine Anzeige, keine Notiz wird durch das Gruppieren geändert, nichts wird zusammengelegt oder mit abgehakt.
+Gruppen nur innerhalb eines Abschnitts, Verbindung nur über `id`/`inReplyTo`/`references`, nie über den Betreff.
+
+Prüffragen:
+1. **Verdeckt eine Gruppe etwas, das der Nutzer sehen muss?** Frühere Frist, dringende Aufgabe, fremde Aufgabe, Zähler, Vorschau.
+2. **Falsche oder fehlende Verbindungen:** mehrere Konten, fremde oder kaputte Referenzen, sehr große Verläufe, Kreise,
+   Mails, die nicht (mehr) im Bestand liegen, ausgeschalteter Mailclient, Ersatz-Kennungen.
+3. **Bedienung:** Aufklappzustand nach Abhaken, Verschieben der Frist, Nachladen, Abschnittswechsel; React-Schlüssel, Eingaben, die
+   beim Neuzeichnen verloren gehen; Tastatur und Vorlesehilfe; Sammelverschlagwortung bei zugeklappten Aufgaben.
+4. Tempo bei vielen Mails, Notizen und Aufgaben; unnötiges Neuzeichnen durch den Mail-Store.
+5. Rückschritte gegenüber Schritt 1, Tests, die etwas nur scheinbar belegen.
+
+Bekannt: Am Bestand 111 Aufgaben mit Frist → 43 Einträge, größte Gruppe 20. Das Dashboard gruppiert nicht. Beim Antworten wird nur
+die letzte Mail als `references` mitgegeben (`emailStore.ts`), das ist bewusst nicht Teil dieses Schritts. Schritt 3 ist nicht begonnen.
+
 ## Codex-Findings
 
 ### F01 — Ein gleicher Dateiname kann die falsche Quellmail verknüpfen
@@ -298,16 +320,108 @@ Status: [OFFEN]
 
 Vorschlag: Vor der Abnahme die Verlustfälle, unbelegten Fristen und falschen Notizzuordnungen beheben und die Gegenbeispiele vom Analyseergebnis bis zur erneut geparsten Notiz absichern. Die reinen Funktionen habe ich mit synthetischen Eingaben ausgeführt, die Dateiabläufe und das Fenster statisch geprüft.
 
+### Runde 3
+
+#### S01 — Die sichtbare Karte verschweigt die früheste Frist
+Schwere: hoch  
+Fundstelle: `app/src/shared/emailThreads.ts:64–81`, `app/src/shared/emailThreads.test.ts:35–38`, `app/src/renderer/components/OverduePanel/OverduePanel.tsx:536–542`, `app/src/renderer/components/OverduePanel/OverduePanel.tsx:777–798`  
+Status: [OFFEN]
+
+Ausgeführt mit drei heutigen Aufgaben um 08:00, 11:00 und 17:00. Die erste und letzte gehören zusammen, nur die letzte ist kritisch. Zu erwarten ist, dass 08:00 als nächste Frist erkennbar bleibt. Tatsächlich erscheinen zugeklappt 17:00 und danach 11:00. Der Knopf verrät nur die Zahl der weiteren Aufgaben. Bei zwei kritischen Aufgaben ist ebenfalls nur eine als kritisch erkennbar. Der Test schreibt die Bevorzugung der kritischen Karte fest, prüft aber keine Frist.
+
+Vorschlag: Die früheste Aufgabe sichtbar lassen und am Gruppenkopf zusätzlich die Zahl kritischer Aufgaben anzeigen. Bei abweichender kritischer Frist auch diese nennen. Für den Test die sichtbaren Zeiten zweier Gruppen vergleichen.
+
+#### S02 — Eine fremde Referenz verbindet unabhängige Aufgaben über Kontogrenzen
+Schwere: hoch  
+Fundstelle: `app/src/shared/emailThreads.ts:7–16`, `app/src/shared/emailThreads.ts:42–53`, `app/src/shared/emailThreads.ts:71–76`, `app/src/main/email/ipc.ts:1183–1186`, `app/src/main/email/ipc.ts:1258–1263`, `app/src/shared/emailThreads.test.ts:10–19`  
+Status: [OFFEN]
+
+Im Funktionstest genügten zwei verschiedene Konten mit demselben kaputten Antwortbezug `-` für eine Gruppe. Eine dritte Mail ohne eigene Aufgabe, die drei bisher unabhängige Kennungen referenziert, machte aus drei sichtbaren Karten eine. Sogar ohne Mailbestand landen die Notizkennungen `<>` und ein Leerzeichen gemeinsam unter dem leeren Schlüssel. Erwartet sind in diesen zweifelhaften Fällen getrennte Karten. Die Ersatzkennung aus Konto und UID wird genau wie eine fremd referenzierbare Nachrichtenkennung behandelt.
+
+Vorschlag: Leere und missgebildete Kennungen einzeln lassen. Lokale Ersatzkennungen nur exakt derselben Quelle zuordnen. Bezüge je Konto prüfen und bei nicht eindeutig zuordenbaren Notizen oder widersprüchlichen Verbindungen auf automatisches Zuklappen verzichten. Fehlende, aber plausible gemeinsame Vorfahren gesondert testen.
+
+#### S03 — Nach dem Ausschalten kann der vorige Mailbestand weiter gruppieren
+Schwere: hoch  
+Fundstelle: `app/src/renderer/App.tsx:523–553`, `app/src/renderer/stores/emailStore.ts:346–391`, `app/src/renderer/components/OverduePanel/OverduePanel.tsx:426–436`, `app/src/renderer/components/OverduePanel/OverduePanel.tsx:492–549`  
+Status: [OFFEN]
+
+Beispiel aus dem Ladeablauf: Zwei verschiedene Kennungen sind im geladenen Bestand verbunden. Mail ausschalten und das Aufgabenfenster erneut öffnen. Laut Regel sollen jetzt nur gleiche Kennungen verbinden. Tatsächlich beendet die App die Timer, das Fenster liest weiter das gefüllte Array. Bei einem Vault-Wechsel ohne neues erfolgreiches Laden kann damit sogar der alte Vault die Gruppierung bestimmen. Auch eine verspätete Antwort von `readFilesBatch` darf die neuere Aufgabenliste überschreiben.
+
+Vorschlag: Den geladenen Bestand an den Vault binden und nur bei aktiver Mailfunktion und übereinstimmendem Vault verwenden. Veraltete Ladeantworten verwerfen. Vorschau und offene Gruppen beim Vault-Wechsel zurücksetzen. Ausschalten nach erfolgreichem Laden und Wechsel bei noch laufender Anfrage testen.
+
+#### S04 — Nachgeladene Referenzen schließen offene Gruppen und verwerfen Eingaben
+Schwere: hoch  
+Fundstelle: `app/src/shared/emailThreads.ts:48–53`, `app/src/renderer/components/OverduePanel/OverduePanel.tsx:71–82`, `app/src/renderer/components/OverduePanel/OverduePanel.tsx:168–180`, `app/src/renderer/components/OverduePanel/OverduePanel.tsx:752–755`, `app/src/renderer/components/OverduePanel/OverduePanel.tsx:777–798`  
+Status: [OFFEN]
+
+Ausgeführt mit B und D als verbundenen Kennungen. Nach dem Nachladen eines alphabetisch früheren Vorfahren A wechselt der Gruppenschlüssel von B auf A, obwohl dieselben Aufgaben sichtbar bleiben sollen. React ersetzt damit die offene Gruppe durch eine geschlossene. Ein noch nicht bestätigter Text-, Datums- oder Tagentwurf liegt nur in der entfernten Karte. Auch beim Abhaken der ersten von zwei Aufgaben wechselt die zweite vom Gruppeninhalt zur Einzelkarte. Beim Verschieben in eine bestehende geschlossene Zielgruppe verschwindet sie aus dem Blick.
+
+Vorschlag: Entwürfe und Fokus unabhängig vom Kartenstandort je Aufgabe halten. Offene Gruppen über verbleibende Mitglieder wiedererkennen und feste Abschnittskennungen statt übersetzter Titel verwenden. Nach einer Friständerung die Zielaufgabe sichtbar machen. Nachladen während der Eingabe und Abhaken per Tastatur als Bedienfälle testen.
+
+#### S05 — Die lokale Kopie einer eigenen Antwort unterbricht den Verlauf
+Schwere: mittel  
+Fundstelle: `app/src/renderer/stores/emailStore.ts:188–190`, `app/src/renderer/stores/emailStore.ts:1058–1085`, `app/src/main/email/ipc.ts:1183–1187`, `app/src/main/email/ipc.ts:1204–1206`, `app/src/shared/emailThreads.ts:42–51`  
+Status: [OFFEN]
+
+Eingang A, eigene Antwort B, Eingang C mit einzigem Bezug auf B. Schon der bekannte direkte Bezug B auf A würde für eine Gruppe aus A und C genügen. Die lokale gesendete Kopie speichert aber weder diesen Bezug noch die Referenzen. Beim Abruf wird eine schon bekannte Kennung vor dem Auslesen der Kopfzeilen übersprungen. Mit der gespeicherten Form ergab der Funktionstest zwei Gruppen, mit dem direkten Bezug eine. Dafür ist keine vollständige ausgehende Referenzkette nötig.
+
+Vorschlag: Den bereits vorhandenen direkten Antwortbezug in der lokalen Kopie erhalten und beim Abgleich bekannter Mails fehlende Kopfdaten ergänzen. Den Dreischritt mit der tatsächlich gespeicherten Struktur testen.
+
+#### S06 — Eine manuell ergänzte Aufgabe wird versteckt und kann mitverschlagwortet werden
+Schwere: mittel  
+Fundstelle: `app/src/main/email/ipc.ts:2106`, `app/src/main/email/ipc.ts:2159`, `app/src/renderer/components/OverduePanel/OverduePanel.tsx:519–531`, `app/src/renderer/components/OverduePanel/OverduePanel.tsx:712–729`, `app/src/renderer/components/OverduePanel/OverduePanel.tsx:823–827`, `app/src/renderer/utils/translations.ts:1500`  
+Status: [OFFEN]
+
+Eine Mailnotiz enthält eine erzeugte Aufgabe und unter einer eigenen weiteren Überschrift eine unabhängige manuelle Aufgabe. Beide sind heute fällig und ohne Tags. Erwartet sind zwei erkennbare Aufgaben. Der gesamte Notizinhalt erbt dieselbe Mailkennung, die zweite Karte verschwindet unter der ersten. Der Sammelknopf verarbeitet trotzdem beide und kann bei gelieferten Tags beide Zeilen ändern. Das Gruppieren allein schreibt nichts. Der Knopf lässt den Umfang vor dem Start offen.
+
+Vorschlag: Aufgaben außerhalb des erzeugten Aufgabenbereichs standardmäßig einzeln zeigen. Bei unklarer Herkunft keine sichere Zuordnung behaupten. Vor der Sammelaktion die Zahl der betroffenen und davon eingeklappten Aufgaben mit Frist nennen.
+
+#### S07 — „Alle 110 anzeigen“ zeigt elf Karten
+Schwere: mittel  
+Fundstelle: `app/src/renderer/components/OverduePanel/OverduePanel.tsx:420–421`, `app/src/renderer/components/OverduePanel/OverduePanel.tsx:767–798`, `app/src/renderer/components/OverduePanel/OverduePanel.tsx:896–900`, `app/src/renderer/utils/translations.ts:1476–1478`  
+Status: [OFFEN]
+
+110 undatierte Aufgaben in elf gleich großen Verläufen ergaben elf Gruppen. Anfangs sieht man zehn Karten. „Alle 110 anzeigen“ verspricht 110 sichtbare Aufgaben, gibt aber nur eine weitere Karte frei. Der Abschnittszähler 110 stimmt. In der Knopfliste einer Vorlesehilfe heißen alle elf Schalter gleich, auch geöffnet nennen sie weiterhin neun weitere Aufgaben. Die nativen Knöpfe sind per Tastatur bedienbar, der jeweilige Bezug fehlt.
+
+Vorschlag: Den Vorschauknopf nach den tatsächlich freigegebenen Einträgen beschriften oder wirklich alle Aufgaben aufklappen. Die Gruppenschalter mit ihrer jeweiligen Leitkarte verknüpfen, das Ziel über `aria-controls` zuordnen und geöffnet „Einklappen“ anbieten.
+
+#### S08 — An der Zeitumstellung kann morgen unter heute verschwinden
+Schwere: mittel  
+Fundstelle: `app/src/renderer/components/OverduePanel/OverduePanel.tsx:48–50`, `app/src/renderer/components/OverduePanel/OverduePanel.tsx:551–571`, `app/src/renderer/components/OverduePanel/OverduePanel.tsx:891–896`  
+Status: [OFFEN]
+
+Für den 28.03.2027 in der Zeitzone Europe/Berlin ergab die verwendete Rechnung für morgen den 29.03. um 01:00. Zwei Aufgaben desselben Verlaufs am Sonntagmittag und am Montag ohne Uhrzeit gehören in verschiedene Abschnitte. Tatsächlich fallen beide unter „Heute“, die Montagsaufgabe kann zugeklappt werden. Der Grenzfehler bestand schon vorher, das Verbergen kommt neu hinzu.
+
+Vorschlag: Tages- und Wochenanfänge über lokale Kalenderdaten bilden. Beide Zeitumstellungen mit Aufgaben um Mitternacht und gleichen Verlaufskennungen testen.
+
+#### S09 — Eine reine Flagänderung baut alle Verläufe neu auf
+Schwere: mittel  
+Fundstelle: `app/src/renderer/stores/emailStore.ts:1224–1232`, `app/src/renderer/components/OverduePanel/OverduePanel.tsx:434–435`, `app/src/renderer/components/OverduePanel/OverduePanel.tsx:559`, `app/src/renderer/components/OverduePanel/OverduePanel.tsx:683`, `app/src/renderer/components/OverduePanel/OverduePanel.tsx:751`, `app/src/renderer/components/OverduePanel/OverduePanel.tsx:798`, `app/src/shared/emailThreads.test.ts:21–25`  
+Status: [OFFEN]
+
+Bei 20 000 Mails ändert das Gelesen-Flag einer einzigen Mail keine Verbindung. Trotzdem ersetzt der Store das Array und löst den vollständigen Neuaufbau aus. Undatierte Aufgaben werden pro Darstellung zweimal gruppiert. Ein synthetischer Kreis aus 20 000 Kennungen ergab eine Gruppe mit 19 999 weiteren Aufgaben. Aufklappen erzeugt alle Karten auf einmal. Der Test „bleibt … schnell“ prüft nur die Gleichheit zweier Schlüssel, weder Aufwand noch Darstellung.
+
+Vorschlag: Die Zuordnung nur bei Änderungen der relevanten Kopfdaten erneuern. Dieselben berechneten Gruppen für Vorschau und Ausgabe verwenden. Große Gruppen abschnittsweise anzeigen. Bei unveränderten Kopfdaten die Zahl der Neuaufbauten und beim Öffnen die Zahl gleichzeitig erzeugter Karten prüfen.
+
+#### S10 — Gesamturteil
+Schwere: hoch  
+Fundstelle: `app/src/shared/emailThreads.ts:42–53`, `app/src/shared/emailThreads.ts:78–81`, `app/src/renderer/components/OverduePanel/OverduePanel.tsx:777–798`  
+Status: [OFFEN]
+
+**Nachbessern.** Im ausgeführten Gegenbeispiel bleibt von 08:00 und 17:00 nur die spätere Frist sichtbar. Ein einzelner zusätzlicher Bezug kann mehrere unabhängige Karten verbergen oder eine offene Gruppe schließen.
+
+Vorschlag: Vor der Abnahme die früheste Frist sichtbar halten, unsichere Verbindungen getrennt lassen und laufende Eingaben beim Umgruppieren schützen. Die reinen Funktionen habe ich mit erfundenen Daten ausgeführt, die Bedienung und die Ladeabläufe am Code geprüft.
+
 ## Claude-Antwort
 
 Umgesetzt ist Schritt 1 (26.12.2026, Freigabe durch den Nutzer).
 
 - F01 [ADRESSIERT] Kennung nur aus dem Frontmatter, Suche im ganzen Vault, eigener Name bei Namensgleichheit (`main/email/mailNoteIndex.ts`). Nachgemessen: 7 Mails zeigten auf eine fremde Notiz; der Altbestand ist nicht korrigiert.
-- F02 [OFFEN] gehört zu Schritt 2 (nur Anzeige-Gruppierung).
+- F02 [ADRESSIERT] Schritt 2: reine Anzeige, aufklappbar, nur über Kopfdaten, je Abschnitt. Nicht je Konto getrennt.
 - F03 [ADRESSIERT, teilweise] Zitate gehen nicht mehr mit, wortgleiche Vorschläge werden zusammengeführt, vergangene Termine fallen weg. Relevanzschwelle und Buchungsbestätigungen unverändert.
 - F04 [ADRESSIERT] `shared/emailTasks.ts`, Ortszeit, Sendetag als Bezug, gültige Kalenderwerte. Offen: `#dringend` gilt weiter für alle Aufgaben der Mail.
 - F05 [ADRESSIERT] `neutralizeTaskSyntax`, Rundtest mit `extractTasks`.
-- F06 [OFFEN] Schritt 2.
+- F06 [OFFEN] Nicht Teil der Anzeige-Gruppierung: es wird nichts ersetzt oder abgehakt.
 - F07 [OFFEN] vor Schritt 3 (Cloud-Wechsel im Assistenten).
 - F08 [ADRESSIERT] Abschnitt „Ohne feste Frist“ samt Zähler und Leerzustand; Sammelverschlagwortung bleibt bei Aufgaben mit Frist.
 - F09 [ADRESSIERT] Altbestand nicht angefasst.
@@ -331,7 +445,22 @@ Nachgebessert am 26.12.2026 nach Freigabe durch den Nutzer. Jedes ausgeführte G
 - R10 [OFFEN] Gemessen 1,6 s kalt, 2 ms warm; kein Handlungsdruck.
 - R11 [ADRESSIERT, teilweise] Gleiche Reihenfolge in Fenster und Dashboard. Hinweis auf unlesbare Notizen offen (bestand schon vorher).
 
+### Runde 3
+
+Nachgebessert am 26.12.2026 nach Freigabe durch den Nutzer. Rechenbeispiele als Tests (vorher rot), Bedienung in der App mit erfundenen Mails geprüft.
+
+- S01 [ADRESSIERT] Früheste Frist vorn, Knopf nennt weitere dringende.
+- S02 [ADRESSIERT, teilweise] Leere und missgebildete Kennungen verbinden nicht, mehrteilige Felder werden zerlegt. [ABGELEHNT] Trennung nach Konto: 38 Verläufe im Bestand laufen über mehrere Konten, es ist dasselbe Gespräch.
+- S03 [ADRESSIERT] Bestand an den Vault gebunden, verspätete Ladeantworten verworfen, Zustand beim Vault-Wechsel zurückgesetzt.
+- S04 [ADRESSIERT, teilweise] Eingaben und offene Gruppen überstehen das Umgruppieren. Offen: Nach einer Friständerung kann die Aufgabe in einer zugeklappten Zielgruppe liegen.
+- S05 [OFFEN] Eigene kleine Änderung zusammen mit der `references`-Kette beim Antworten.
+- S06 [OFFEN] Kein Fall im Bestand; Hinweis zur Sammelverschlagwortung offen.
+- S07 [ADRESSIERT] Knopf zählt Einträge, Schalter nennen ihre Aufgabe und „einklappen“. Ohne `aria-controls`, weil es keinen eigenen Container mehr gibt.
+- S08 [ADRESSIERT] `splitTaskSections` rechnet in Kalendertagen.
+- S09 [ADRESSIERT, teilweise] Neuaufbau nur bei geänderten Bezügen, Gruppen einmal je Stand. Große Gruppen erscheinen beim Aufklappen weiter vollständig.
+
 ## Status
 
 Schritt 1 am 26.12.2026 vom Nutzer abgenommen und committet. Gemessen mit 16 erfundenen Testmails, je zwei Läufe:
-qwen3.5:4b 15 und 14 richtig, qwen3.8:27b-mlx beide Male alle. Cloud-Modell nicht gemessen. Schritte 2 und 3 offen und nicht freigegeben.
+qwen3.5:4b 15 und 14 richtig, qwen3.8:27b-mlx beide Male alle. Cloud-Modell nicht gemessen. 
+Schritt 2 (Anzeige nach Mailverlauf) umgesetzt und nach Runde 3 nachgebessert, wartet auf Abnahme. Schritt 3 offen und nicht freigegeben.

@@ -2,7 +2,8 @@ import { afterEach, beforeEach, expect, it } from 'vitest'
 import * as fs from 'fs/promises'
 import * as os from 'os'
 import * as path from 'path'
-import { findNoteForEmail, readEmailId, rememberMailNote, resetMailNoteIndex, withMailNoteLock } from './mailNoteIndex'
+import { findNoteForEmail, rememberMailNote, resetMailNoteIndex, withMailNoteLock } from './mailNoteIndex'
+import { readEmailId } from '../../shared/emailThreads'
 
 let vault: string
 const put = async (rel: string, id: string, body = ''): Promise<void> => {

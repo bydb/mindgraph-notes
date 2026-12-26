@@ -2,14 +2,18 @@ import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { useNotesStore } from '../../stores/notesStore'
 import { useUIStore } from '../../stores/uiStore'
+import { useEmailStore } from '../../stores/emailStore'
+import { useVaultSettingsStore } from '../../stores/vaultSettingsStore'
 import { useTranslation } from '../../utils/translations'
 import { extractTasks, buildTaskLine, type ExtractedTask } from '../../utils/linkExtractor'
-import { compareUndatedTasks } from '../../utils/taskBuckets'
+import { splitTaskSections } from '../../utils/taskBuckets'
 import { trackContextEvent } from '../../utils/contextMemory'
 import { PanelHeader, PanelHeaderIconButton } from '../Shared/PanelHeader'
 import { IconClock, IconPlus, IconCalendar, IconSparkle } from '../Shared/Icons'
 import { cloudProviderForSentinel } from '../../../shared/llmBackend'
 import { isTaskPathExcluded } from '../../../shared/taskFolderFilter'
+import type { EmailMessage } from '../../../shared/types'
+import { buildThreadLookup, groupTasksByThread, isThreadOpen, readEmailId, setThreadOpen, threadSignature, type TaskGroup } from '../../../shared/emailThreads'
 import { taskDisplayText } from '../../../shared/taskExtractor'
 import { effectiveModuleModel } from '../../../shared/localServer'
 
@@ -18,6 +22,8 @@ interface TaskEntry extends ExtractedTask {
   noteTitle: string
   notePath: string
   noteModifiedAt?: Date
+  /** Kennung der Mail, wenn die Aufgabe aus einer Mail-Notiz stammt. */
+  emailId?: string
 }
 
 interface OverduePanelProps {
@@ -72,10 +78,11 @@ const TaskCard: React.FC<{
   const [dateDraft, setDateDraft] = useState(toDatetimeLocal(task.dueDate))
   const [saving, setSaving] = useState(false)
 
-  useEffect(() => {
-    setTextDraft(task.text)
-    setDateDraft(toDatetimeLocal(task.dueDate))
-  }, [task.text, task.dueDate])
+  // Als Zahl vergleichen: jedes Nachladen erzeugt ein neues Date-Objekt und setzte sonst eine
+  // angefangene Eingabe zurück, obwohl sich an der Aufgabe nichts geändert hat.
+  const dueMs = task.dueDate?.getTime()
+  useEffect(() => { setTextDraft(task.text) }, [task.text])
+  useEffect(() => { setDateDraft(toDatetimeLocal(dueMs === undefined ? undefined : new Date(dueMs))) }, [dueMs])
 
   const tagSuggestions = useMemo(() => {
     if (!tagDraft) return []
@@ -413,8 +420,16 @@ const QuickAdd: React.FC<{
   )
 }
 
-/** So viele Aufgaben ohne Frist zeigt das Fenster, bevor „Alle anzeigen“ kommt. */
+/** So viele Einträge ohne Frist (ein Mailverlauf zählt einmal) zeigt das Fenster, bevor „Alle anzeigen“ kommt. */
 const UNDATED_PREVIEW = 10
+
+// Der Store meldet jede Änderung; die Signatur je Mailbestand nur einmal berechnen.
+const linksCache = new WeakMap<EmailMessage[], string>()
+function linksOf(emails: EmailMessage[]): string {
+  let links = linksCache.get(emails)
+  if (links === undefined) linksCache.set(emails, links = threadSignature(emails))
+  return links
+}
 
 // ============ MAIN PANEL ============
 export const OverduePanel: React.FC<OverduePanelProps> = ({ onClose }) => {
@@ -426,6 +441,16 @@ export const OverduePanel: React.FC<OverduePanelProps> = ({ onClose }) => {
   const [isLoading, setIsLoading] = useState(true)
   const [reloadTick, setReloadTick] = useState(0)
   const [showAllUndated, setShowAllUndated] = useState(false)
+  // Mails nur für die Zuordnung zum Verlauf. Ohne Mailclient gruppiert die Mail-Kennung allein.
+  // Der Bestand muss zu DIESEM Vault gehören; die Signatur ändert sich nur mit den Bezügen,
+  // „gelesen“ oder eine Analyse zeichnet das Fenster nicht neu.
+  const mailActive = useVaultSettingsStore(state => state.features.email) && email.enabled
+  const threadLinks = useEmailStore(state =>
+    mailActive && state.emailsVaultPath === vaultPath ? linksOf(state.emails) : '')
+  const threadOf = useMemo(() => buildThreadLookup(threadLinks ? useEmailStore.getState().emails : []), [threadLinks])
+  const [openThreads, setOpenThreads] = useState<ReadonlySet<string>>(new Set())
+  const [editingKey, setEditingKey] = useState<string | null>(null)
+  useEffect(() => { setOpenThreads(new Set()); setShowAllUndated(false) }, [vaultPath])
   const [quickAddOpen, setQuickAddOpen] = useState(false)
   const [errorBanner, setErrorBanner] = useState<string | null>(null)
   // KI-Tag-Befüllung (läuft lokal über Ollama, nutzer-ausgelöst, sequenziell, abbrechbar)
@@ -483,6 +508,8 @@ export const OverduePanel: React.FC<OverduePanelProps> = ({ onClose }) => {
 
   // Tasks laden
   useEffect(() => {
+    // Eine verspätete Antwort (Vault gewechselt, Notizen neu geladen) darf die neuere Liste nicht ersetzen.
+    let stale = false
     const loadTasks = async () => {
       if (!vaultPath) { setIsLoading(false); return }
 
@@ -509,6 +536,7 @@ export const OverduePanel: React.FC<OverduePanelProps> = ({ onClose }) => {
         if (!content) continue
 
         const taskSummary = extractTasks(content)
+        const emailId = readEmailId(content) ?? undefined
         for (const task of taskSummary.tasks) {
           // Alle unerledigten (auch ohne Datum — Inbox-artige Tasks sollen sichtbar sein)
           if (!task.completed) {
@@ -517,7 +545,8 @@ export const OverduePanel: React.FC<OverduePanelProps> = ({ onClose }) => {
               noteId: note.id,
               noteTitle: note.title,
               notePath: note.path,
-              noteModifiedAt: note.modifiedAt
+              noteModifiedAt: note.modifiedAt,
+              emailId
             })
           }
         }
@@ -531,35 +560,25 @@ export const OverduePanel: React.FC<OverduePanelProps> = ({ onClose }) => {
         return a.dueDate.getTime() - b.dueDate.getTime()
       })
 
+      if (stale) return
       setAllTasks(tasks)
       setIsLoading(false)
     }
 
     loadTasks()
+    return () => { stale = true }
   }, [notes, vaultPath, taskExcludedFolders, taskIncludedFolders, reloadTick])
 
-  const today = getTodayStart()
-  const tomorrow = new Date(today.getTime() + 24 * 60 * 60 * 1000)
-
-  const overdueTasks = allTasks.filter(t => t.dueDate && t.dueDate < today)
-  const todayTasks = allTasks.filter(t => t.dueDate && t.dueDate >= today && t.dueDate < tomorrow)
-  const futureTasks = allTasks.filter(t => t.dueDate && t.dueDate >= tomorrow)
-  // Aufgaben ohne Frist stehen ganz unten in einem eigenen Abschnitt: seit Mail-Aufgaben keine
-  // erfundene Frist mehr bekommen, wären sie sonst nirgends im Fenster zu sehen. Reihenfolge wie im Dashboard.
-  const undatedTasks = allTasks.filter(t => !t.dueDate).sort(compareUndatedTasks)
-  const shownUndated = showAllUndated ? undatedTasks : undatedTasks.slice(0, UNDATED_PREVIEW)
-
-  // „Geplant" feiner untergliedern: Diese Woche / Nächste Woche / Später.
-  // Wochengrenze = nächster Montag 00:00 (DE-Woche beginnt montags).
-  const DAY_MS = 24 * 60 * 60 * 1000
-  const dow = today.getDay() // 0=So .. 6=Sa
-  const daysUntilNextMonday = ((8 - dow) % 7) || 7
-  const startOfNextWeek = new Date(today.getTime() + daysUntilNextMonday * DAY_MS)
-  const startOfWeekAfterNext = new Date(startOfNextWeek.getTime() + 7 * DAY_MS)
-
-  const thisWeekTasks = futureTasks.filter(t => t.dueDate! < startOfNextWeek)
-  const nextWeekTasks = futureTasks.filter(t => t.dueDate! >= startOfNextWeek && t.dueDate! < startOfWeekAfterNext)
-  const laterTasks = futureTasks.filter(t => t.dueDate! >= startOfWeekAfterNext)
+  // Einmal je Aufgabenstand, Verlaufsstand und Kalendertag — nicht bei jedem Klick im Fenster.
+  const dayKey = getTodayStart().getTime()
+  const sections = useMemo(() => {
+    const split = splitTaskSections(allTasks, new Date(dayKey))
+    // Je Abschnitt gruppieren, nicht darüber hinweg: eine Aufgabe von heute darf nicht in der
+    // zugeklappten Gruppe eines überfälligen Verlaufs verschwinden.
+    const groups = {} as Record<keyof typeof split, TaskGroup<TaskEntry>[]>
+    for (const id of Object.keys(split) as (keyof typeof split)[]) groups[id] = groupTasksByThread(split[id], threadOf)
+    return groups
+  }, [allTasks, threadOf, dayKey])
 
   const handleSaveTask = useCallback(async (task: TaskEntry, updates: Partial<ExtractedTask>, opts?: { skipReload?: boolean }): Promise<boolean> => {
     if (!vaultPath) return false
@@ -733,35 +752,68 @@ export const OverduePanel: React.FC<OverduePanelProps> = ({ onClose }) => {
     }
   }, [taggingBusy, taggingModel, allTasks, requestTagsForTask, handleSaveTask, vaultPath, updateNote, t])
 
-  const renderSection = (title: string, tasks: TaskEntry[], type: UrgencyVariant, showDateOverride?: boolean, total = tasks.length) => {
-    const showDate = showDateOverride ?? (type === 'future')
+  const renderSection = (id: keyof typeof sections, title: string, type: UrgencyVariant, showDate: boolean, maxGroups = Infinity) => {
+    const groups = sections[id]
+    if (groups.length === 0) return null
+    const count = groups.reduce((n, g) => n + 1 + g.rest.length, 0)
+    const cardKey = (task: TaskEntry): string => `${task.noteId}-${task.line}`
+    // Alle Karten liegen als Geschwister in EINER Liste, auch die eingerückten: wandert eine Karte in eine
+    // Gruppe hinein oder heraus, baut React sie sonst neu auf und eine angefangene Eingabe ist weg.
+    const renderCard = (task: TaskEntry, nested: boolean) => (
+      <div
+        key={cardKey(task)}
+        className={nested ? 'overdue-card overdue-card--nested' : 'overdue-card'}
+        onFocus={e => { if (e.target instanceof HTMLInputElement) setEditingKey(cardKey(task)) }}
+        onBlur={() => setEditingKey(null)}
+      >
+        <TaskCard
+          task={task}
+          showDate={showDate}
+          variant={type}
+          onSave={handleSaveTask}
+          onOpenNote={handleOpenNote}
+          onTag={handleTagSingle}
+          tagging={taggingBusy || singleTaggingKey === cardKey(task)}
+          availableTags={availableTags}
+        />
+      </div>
+    )
     return (
       <div className={`overdue-section ${type}`}>
         <div className="overdue-section-header">
           <span className="overdue-section-title">{title}</span>
-          {tasks.length > 0 && (
-            <span className={`overdue-section-count ${type}`}>{total}</span>
-          )}
+          <span className={`overdue-section-count ${type}`}>{count}</span>
         </div>
-        {tasks.length === 0 ? (
-          <div className="overdue-section-empty">{t('overdue.noAppointments')}</div>
-        ) : (
-          <div className="overdue-section-list">
-            {tasks.map(task => (
-              <TaskCard
-                key={`${task.noteId}-${task.line}`}
-                task={task}
-                showDate={showDate}
-                variant={type}
-                onSave={handleSaveTask}
-                onOpenNote={handleOpenNote}
-                onTag={handleTagSingle}
-                tagging={taggingBusy || singleTaggingKey === `${task.noteId}-${task.line}`}
-                availableTags={availableTags}
-              />
-            ))}
-          </div>
-        )}
+        <div className="overdue-section-list">
+          {groups.flatMap((group, i) => {
+            // Eine Karte, in der gerade getippt wird, bleibt sichtbar, auch wenn ihre Gruppe zu ist.
+            const editing = (task: TaskEntry): boolean => cardKey(task) === editingKey
+            if (i >= maxGroups && ![group.lead, ...group.rest].some(editing)) return []
+            const lead = renderCard(group.lead, false)
+            if (group.rest.length === 0) return [lead]
+            const open = isThreadOpen(openThreads, id, group)
+            const more = t(group.rest.length === 1 ? 'overdue.threadMoreOne' : 'overdue.threadMore', { count: group.rest.length })
+            const label = open ? t('overdue.threadCollapse')
+              : group.hiddenCritical > 0 ? `${more}, ${t('overdue.threadCritical', { count: group.hiddenCritical })}` : more
+            return [
+              lead,
+              <button
+                key={`toggle-${cardKey(group.lead)}`}
+                type="button"
+                className="overdue-thread-toggle"
+                aria-expanded={open}
+                aria-label={`${label}: ${taskDisplayText(group.lead.text)}`}
+                onClick={() => setOpenThreads(prev => setThreadOpen(prev, id, group, !open))}
+              >
+                <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <polyline points="9 6 15 12 9 18"/>
+                </svg>
+                {label}
+              </button>,
+              ...group.rest.filter(task => open || editing(task)).map(task => renderCard(task, true))
+            ]
+          })}
+        </div>
       </div>
     )
   }
@@ -849,15 +901,15 @@ export const OverduePanel: React.FC<OverduePanelProps> = ({ onClose }) => {
           </div>
         ) : (
           <>
-            {overdueTasks.length > 0 && renderSection(t('overdue.overdue'), overdueTasks, 'overdue')}
-            {todayTasks.length > 0 && renderSection(t('overdue.today'), todayTasks, 'today')}
-            {thisWeekTasks.length > 0 && renderSection(t('overdue.thisWeek'), thisWeekTasks, 'future', false)}
-            {nextWeekTasks.length > 0 && renderSection(t('overdue.nextWeek'), nextWeekTasks, 'future', false)}
-            {laterTasks.length > 0 && renderSection(t('overdue.later'), laterTasks, 'future', true)}
-            {undatedTasks.length > 0 && renderSection(t('overdue.undated'), shownUndated, 'undated', false, undatedTasks.length)}
-            {undatedTasks.length > UNDATED_PREVIEW && (
+            {renderSection('overdue', t('overdue.overdue'), 'overdue', false)}
+            {renderSection('today', t('overdue.today'), 'today', false)}
+            {renderSection('thisWeek', t('overdue.thisWeek'), 'future', false)}
+            {renderSection('nextWeek', t('overdue.nextWeek'), 'future', false)}
+            {renderSection('later', t('overdue.later'), 'future', true)}
+            {renderSection('undated', t('overdue.undated'), 'undated', false, showAllUndated ? Infinity : UNDATED_PREVIEW)}
+            {sections.undated.length > UNDATED_PREVIEW && (
               <button className="overdue-show-all" onClick={() => setShowAllUndated(v => !v)}>
-                {showAllUndated ? t('overdue.showLess') : t('overdue.showAll', { count: undatedTasks.length })}
+                {showAllUndated ? t('overdue.showLess') : t('overdue.showAll', { count: sections.undated.length })}
               </button>
             )}
           </>

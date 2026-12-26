@@ -78,6 +78,28 @@ Bekannt: Messung nur mit qwen3.5:4b an 16 erfundenen Mails; eine Rechnung ergab 
 Anmeldefrist“ fehlte der Termin selbst. `#dringend` gilt weiter für alle Aufgaben der Mail. Zwei Geräte können vor dem Sync
 weiter zwei Notizen anlegen. Altbestand unverändert. Verlaufsgruppierung und schnelle Hilfe sind Schritt 2 und 3.
 
+## Runde 3: Prüfung der Umsetzung von Schritt 2 (26.12.2026)
+
+Stand: Commit abf590d8 (Schritt 1, abgenommen) plus nicht committete Änderungen. Zu prüfen ist der CODE:
+- `app/src/shared/emailThreads.ts` und `emailThreads.test.ts` (Verlauf zuordnen, Aufgaben gruppieren; `readEmailId` ist aus
+  `main/email/mailNoteIndex.ts` hierher gezogen)
+- `git diff HEAD -- app/src .claude/rules/email.md`, vor allem `renderer/components/OverduePanel/OverduePanel.tsx`
+
+Gewollt: reine Anzeige, keine Notiz wird durch das Gruppieren geändert, nichts wird zusammengelegt oder mit abgehakt.
+Gruppen nur innerhalb eines Abschnitts, Verbindung nur über `id`/`inReplyTo`/`references`, nie über den Betreff.
+
+Prüffragen:
+1. **Verdeckt eine Gruppe etwas, das der Nutzer sehen muss?** Frühere Frist, dringende Aufgabe, fremde Aufgabe, Zähler, Vorschau.
+2. **Falsche oder fehlende Verbindungen:** mehrere Konten, fremde oder kaputte Referenzen, sehr große Verläufe, Kreise,
+   Mails, die nicht (mehr) im Bestand liegen, ausgeschalteter Mailclient, Ersatz-Kennungen.
+3. **Bedienung:** Aufklappzustand nach Abhaken, Verschieben der Frist, Nachladen, Abschnittswechsel; React-Schlüssel, Eingaben, die
+   beim Neuzeichnen verloren gehen; Tastatur und Vorlesehilfe; Sammelverschlagwortung bei zugeklappten Aufgaben.
+4. Tempo bei vielen Mails, Notizen und Aufgaben; unnötiges Neuzeichnen durch den Mail-Store.
+5. Rückschritte gegenüber Schritt 1, Tests, die etwas nur scheinbar belegen.
+
+Bekannt: Am Bestand 111 Aufgaben mit Frist → 43 Einträge, größte Gruppe 20. Das Dashboard gruppiert nicht. Beim Antworten wird nur
+die letzte Mail als `references` mitgegeben (`emailStore.ts`), das ist bewusst nicht Teil dieses Schritts. Schritt 3 ist nicht begonnen.
+
 ## Codex-Findings
 
 ### F01 — Ursachenanalyse übersieht vier zentrale Code-Treiber für Redundanz und falsche Fristen (Prüffrage 1)
@@ -321,14 +343,118 @@ weiter zwei Notizen anlegen. Altbestand unverändert. Verlaufsgruppierung und sc
 - **Status:** [OFFEN]
 - **Urteil: Nachbessern** (nicht abnehmen, aber auch nicht zurückbauen). Die Modul-Aufteilung (`emailQuote.ts`, `emailTasks.ts`, `analysisPrompt.ts`, `mailNoteIndex.ts`) und die Grundidee von Schritt 1 sind sauber, aber mehrere belegte Fehler müssen vor einem Commit behoben werden: (1) `neutralizeTaskSyntax` bis zum Fixpunkt härten und auch auf `subject`, `from`, `cc` und `categories` anwenden (`R01`), (2) `dropUnsupportedDates` nur gegen `fresh` statt das Zitat laufen lassen sowie Grußformeln/Wochentag-Komposita und `isDateSupported`/`isTimeSupported`-Lücken beheben (`R02`, `R04`), (3) `splitMailBody` gegen falsche Schnitte in Kopf-ähnlichem Text, Berichtssätzen und `>`-Hervorhebungen absichern (`R03`), (4) `dropPastAppointments`, `dedupeTasks`-Reihenfolge/`#101`-Normalisierung, `mailNoteIndex`-Lock/Archiv/`EEXIST` und die `undatedTasks`-Sortierung im `OverduePanel` korrigieren (`R05`–`R07`). Erst danach Schritt 1 committen und Schritt 2 angehen.
 
+### Runde 3
+
+#### S01 — Frühere Frist verschwindet hinter späterer kritischer Aufgabe; weitere kritische Aufgaben bleiben unsichtbar (Prüffrage 1)
+- **Schwere:** hoch
+- **Stelle:** `app/src/shared/emailThreads.ts:75-81`, `app/src/renderer/components/OverduePanel/OverduePanel.tsx:751`, `app/src/renderer/components/OverduePanel/OverduePanel.tsx:783-799`
+- **Status:** [OFFEN]
+- **Begründung:**
+  1. **Frühere Frist wird zugeklappt und Datumsreihenfolge springt rückwärts:** `groupTasksByThread` wählt `const lead = members.find(m => m.isCritical) ?? members[0]` (`emailThreads.ts:79`), belässt die Gruppe aber an der Position ihres ersten Mitglieds.
+     - *Konkretes Beispiel (per Ausführung gegen `emailThreads.ts` geprüft):* Im Abschnitt „Später“ (oder „Diese Woche“ / „Überfällig“) liegen drei nach Fälligkeit sortierte Aufgaben:
+       1. `early-normal` (Frist `2026-12-27`, `isCritical: false`, `emailId: "<a@example.test>"`)
+       2. `other-normal` (Frist `2026-12-28`, `isCritical: false`, `emailId: "<x@example.test>"`)
+       3. `late-critical` (Frist `2026-12-31`, `isCritical: true`, `emailId: "<b@example.test>"`, `inReplyTo: "<a@example.test>"`).
+     - *Erwartet:* Die frühere Frist (`2026-12-27`) bleibt sichtbar oder ist zumindest am Aufklapp-Knopf als früheres Datum markiert; die sichtbare Datumsreihenfolge im Abschnitt bleibt monoton.
+     - *Tatsächlich:* `groupTasksByThread` liefert als erste Gruppe `lead: late-critical (2026-12-31)` mit `rest: [early-normal (2026-12-27)]`, gefolgt von `other-normal (2026-12-28)`. Die frühere Aufgabe vom `2026-12-27` ist komplett zugeklappt und im Abschnitt „Später“ steht `2026-12-31` sichtbar **vor** `2026-12-28`. Im Abschnitt „Überfällig“ verdeckt eine kritische Aufgabe von gestern genauso eine seit Wochen überfällige Aufgabe desselben Verlaufs.
+  2. **Zweite kritische Aufgabe unsichtbar:** Enthält ein Verlauf zwei Aufgaben mit `#dringend` (`[crit-1, crit-2]`), steht nur `crit-1` oben und `crit-2` verschwindet in `rest`. Der Aufklapp-Knopf (`OverduePanel.tsx:796`) zeigt neutral `1 weitere Aufgabe aus diesem Mailverlauf` ohne Hinweis, dass darin noch eine kritische Aufgabe (oder eine frühere Frist) steckt.
+- **Vorschlag:** Entweder in datierten Abschnitten die früheste Frist (`members[0]`) als Leitkarte behalten und am Knopf/Badge deutlich ausweisen, wenn in `rest` kritische Aufgaben liegen (z. B. `davon 1 dringend`), oder beim Hochziehen einer späteren kritischen Leitkarte wenigstens die früheste Frist aus `rest` und die Anzahl weiterer kritischer Aufgaben direkt im Aufklapp-Knopf anzeigen — und bei mehreren kritischen Aufgaben in derselben Gruppe die übrigen kritischen nicht zuklappen.
+
+#### S02 — Zähler und „Alle X anzeigen“-Knopf im Abschnitt „Ohne feste Frist“ widersprechen der Gruppenvorschau (Prüffrage 1)
+- **Schwere:** mittel
+- **Stelle:** `app/src/renderer/components/OverduePanel/OverduePanel.tsx:421`, `app/src/renderer/components/OverduePanel/OverduePanel.tsx:683`, `app/src/renderer/components/OverduePanel/OverduePanel.tsx:769-770`, `app/src/renderer/components/OverduePanel/OverduePanel.tsx:896-901`
+- **Status:** [OFFEN]
+- **Begründung:** `UNDATED_PREVIEW = 10` begrenzt die sichtbaren **Gruppen** (`groups.slice(0, maxGroups)` in Zeile 777), die Beschriftungen zählen aber weiterhin **Einzelaufgaben** (`tasks.length` im Kopf, `undatedTasks.length` im Knopf `Alle {count} anzeigen` in Zeile 899).
+  - *Konkretes Beispiel:* Im Abschnitt „Ohne feste Frist“ liegen 25 Aufgaben in 11 Mailverläufen (10 Verläufe à 2 Aufgaben, 1 Verlauf à 5 Aufgaben).
+  - *Erwartet:* Der Knopf sagt klar, was sich durch den Klick öffnet (z. B. `1 weiteren Verlauf anzeigen` bzw. `Alle 11 Einträge anzeigen`), oder die Vorschau zählt konsistent.
+  - *Tatsächlich:* Der Kopf zeigt `25`, darunter stehen 10 Leitkarten (mit je eigenem Aufklapp-Knopf) und der Knopf sagt `Alle 25 anzeigen` — nach dem Klick erscheint aber nur **eine** zusätzliche Leitkarte, während die übrigen Aufgaben der ersten 10 Gruppen weiter zugeklappt bleiben. Umgekehrt zeigen 25 Aufgaben in 5 Verläufen im Kopf `25`, darunter nur 5 Leitkarten und gar keinen Hinweis auf die verbleibenden 20 Aufgaben außer den kleinen Unterzeilen.
+- **Vorschlag:** Im „Alle anzeigen“-Knopf die tatsächliche Zahl der ausgeblendeten Gruppen/Einträge (oder `undatedGroupCount`) nennen statt `undatedTasks.length`, und ggf. im Abschnittskopf bei gruppierten Listen `tasks.length` beibehalten, aber den Vorschau-Knopf klar auf die verborgenen Einträge beziehen (z. B. `{count} weitere anzeigen`).
+
+#### S03 — Defekte oder mehrteilige `In-Reply-To`/`References`-Header und Ordner-Kollisionen bei Ersatz-Kennungen (Prüffrage 2)
+- **Schwere:** hoch
+- **Stelle:** `app/src/shared/emailThreads.ts:14-16`, `app/src/shared/emailThreads.ts:45-47`, `app/src/main/email/ipc.ts:1144`, `app/src/main/email/ipc.ts:1183`, `app/src/main/email/ipc.ts:1204-1207`
+- **Status:** [OFFEN]
+- **Begründung:** `normalizeMessageId` prüft das Format einer Message-ID nicht und zerlegt Mehrfach-IDs nicht; außerdem kollidiert das UID-Fallback über Ordner hinweg.
+  1. **Falsche Zusammenführung durch Platzhalter-Referenzen:** `normalizeMessageId` entfernt nur `<`/`>` am Rand und akzeptiert sonst jeden beliebigen String.
+     - *Konkretes Beispiel (geprüft):* Zwei völlig fremde Mails `{ id: "<m1@x>", inReplyTo: "none" }` und `{ id: "<m2@y>", inReplyTo: "none" }` (oder `references: ["null"]` / `"-"` aus defekten Mail-Gateways).
+     - *Erwartet:* Ungültige Referenzen ohne `@` (keine RFC-5322-Message-ID) werden ignoriert; beide Mails bleiben getrennt.
+     - *Tatsächlich:* `threadOf("<m1@x>") === threadOf("<m2@y>") === "m1@x"` — fremde Mails werden zwangsweise in eine Gruppe zusammengelegt.
+  2. **Fehlende Verbindung bei mehrteiligem `In-Reply-To` / ungesplittetem `References`:** RFC 5322 erlaubt mehrere leerzeichengetrennte Message-IDs in `In-Reply-To` (und `ipc.ts:1206` verpackt einen einzelnen String-Header aus `parsed.references` als `[parsed.references]` ohne Split).
+     - *Konkretes Beispiel (geprüft):* `{ id: "<a@x>" }`, `{ id: "<b@x>" }`, `{ id: "<c@x>", inReplyTo: "<a@x> <b@x>" }`.
+     - *Erwartet:* `<c@x>` wird mit `<a@x>` und `<b@x>` verbunden.
+     - *Tatsächlich:* `normalizeMessageId("<a@x> <b@x>")` liefert `"a@x> <b@x"`, und `threadOf("<c@x>")` bleibt isoliert bei `"a@x> <b@x"` statt `"a@x"`.
+  3. **Ersatz-Kennung `${account.id}-${msg.uid}` kollidiert zwischen Ordnern desselben Kontos (`ipc.ts:1144,1183`) und fehlende Konto-Trennung:** IMAP-UIDs sind nur pro `(Konto, Ordner)` eindeutig. Zwei Mails ohne `Message-ID` aus `INBOX` und `Sent`/`Archive` desselben Kontos mit identischer UID erzeugen beide die Kennung `acc1-42` und werden falsch zusammengefasst. Zusätzlich trennt `buildThreadLookup` nicht nach `accountId`: Wenn zwei verschiedene Konten dieselbe externe Mail (`<orig@vendor>`) erhalten und unabhängig beantworten, landen Aufgaben beider Konten in derselben Gruppe.
+- **Vorschlag:** Referenzen in `emailThreads.ts` vor dem Normalisieren an Whitespace / `<...>`-Grenzen auftrennen (analog RFC 5322) und nur gültige Message-IDs mit `@` (oder explizit erkannte Ersatz-Kennungen nur für `mail.id`, nicht als `inReplyTo`/`references`) in `union` aufnehmen. Die Ersatz-Kennung beim IMAP-Abruf um den Ordner ergänzen (nur für künftige Mails, bestehende kompatibel lassen) und dokumentieren oder über `accountId` absichern, ob kontoübergreifendes Gruppieren über dieselbe Message-ID gewollt ist.
+
+#### S04 — Nach Vault-Wechsel mit ausgeschaltetem Mailclient nutzt das Aufgabenfenster fremde Mails aus dem vorigen Vault (Prüffrage 2)
+- **Schwere:** mittel
+- **Stelle:** `app/src/renderer/components/OverduePanel/OverduePanel.tsx:434-435`, `app/src/renderer/App.tsx:524-532`, `app/src/renderer/stores/emailStore.ts:346-362`
+- **Status:** [OFFEN]
+- **Begründung:** `OverduePanel` liest `useEmailStore(state => state.emails)` direkt ohne Prüfung, ob der Mailclient im aktuellen Vault aktiv ist oder zu welchem Vault die geladenen Mails gehören.
+  - *Konkretes Beispiel:* Nutzer arbeitet zuerst in Vault A (Mailclient aktiv → `App.tsx:532` lädt Mails aus Vault A in `useEmailStore.emails`). Danach wechselt er in Vault B, in dem der Mailclient ausgeschaltet ist (`!vaultEmailActive`).
+  - *Erwartet:* In Vault B ist `emails` leer (oder wird ignoriert); nur identische `email-id` aus Vault B gruppieren.
+  - *Tatsächlich:* `App.tsx:525-526` beendet den Effect sofort (`if (!emailEnabled || !vaultPath) return; if (!vaultSettingsLoaded || !vaultEmailActive) return`), weder `App.tsx` noch `notesStore.ts` leeren `useEmailStore.emails`. Im `OverduePanel` von Vault B baut `buildThreadLookup(emails)` den Verlaufs-Index weiterhin über die **Mails aus Vault A** (ebenso kurzzeitig beim Wechsel zwischen zwei aktiven Mail-Vaults, bis `emailLoad(vaultB)` fertig ist).
+- **Vorschlag:** In `useEmailStore` den geladenen `emailsVaultPath` mitführen (oder `emails` beim Vault-Wechsel / deaktiviertem Mailclient explizit leeren) und in `OverduePanel` nur dann `emails` an `buildThreadLookup` übergeben, wenn `emailsVaultPath === vaultPath`.
+
+#### S05 — Aufgeklappte Gruppe schnappt beim Nachladen zu, und `TaskCard` verliert beim Wechsel 2→1 / 1→2 ihre Eingaben (Prüffrage 3)
+- **Schwere:** hoch
+- **Stelle:** `app/src/shared/emailThreads.ts:49-51`, `app/src/renderer/components/OverduePanel/OverduePanel.tsx:71-76`, `app/src/renderer/components/OverduePanel/OverduePanel.tsx:778-783`
+- **Status:** [OFFEN]
+- **Begründung:**
+  1. **React-Remount zerstört lokalen Zustand in `TaskCard`:** Bei `group.rest.length === 0` rendert `OverduePanel.tsx:778` `<TaskCard key="noteId-line" />` direkt als Kind von `.overdue-section-list`; ab 2 Aufgaben (`group.rest.length > 0`, Zeile 782) wickelt es dieselbe Leitkarte in `<div key={threadKey} className="overdue-thread">`.
+     - *Konkretes Beispiel:* Eine Gruppe enthält 2 Aufgaben (`lead` + 1 Aufgabe in `rest`). Der Nutzer beginnt in `lead` einen Text oder ein Datum zu bearbeiten (`editingText = true` / `showDateEdit = true` in `OverduePanel.tsx:71-76`) oder hakt die zweite Aufgabe ab (bzw. ein Hintergrund-Sync fügt einer Einzelaufgabe eine zweite Aufgabe desselben Verlaufs hinzu).
+     - *Erwartet:* Die Leitkarte bleibt gemountet und behält ihren Eingabezustand.
+     - *Tatsächlich:* Der Elementtyp an dieser Stelle im DOM wechselt zwischen `div` und `TaskCard` → React unmountet die bestehende `TaskCard` vollständig und mountet eine neue Instanz; ungesicherte Eingaben in `textDraft`, `tagDraft` oder `dateDraft` gehen sofort verloren.
+  2. **Instabiler `threadKey` klappt geöffnete Gruppen von selbst zu:**
+     - *Konkretes Beispiel (geprüft):* Nutzer öffnet eine Gruppe aus `<b@x>` und `<c@x>` (`inReplyTo: <b@x>`). `buildThreadLookup` vergibt `group.key = "mail:b@x"`, in `openThreads` steht `"Überfällig|mail:b@x"`. Beim nächsten Auto-Fetch (nach 15 s) oder manuellem Abruf kommt die ältere Mail `<a@x>` hinzu (`<b@x>` hat `inReplyTo: <a@x>`). Weil `union` (`emailThreads.ts:50`) immer die lexikografisch kleinere Kennung als Wurzel wählt (`a < b ? a : b`), ändert sich `group.key` auf `"mail:a@x"`. `openThreads.has("Überfällig|mail:a@x")` ist `false` → die Gruppe klappt mitten im Lesen zu.
+     - Dasselbe passiert beim Sprachwechsel DE ↔ EN, weil `threadKey` den übersetzten Abschnittstitel `title` (`OverduePanel.tsx:779`) statt einer stabilen Abschnitts-ID (`'overdue'`, `'today'`, `'thisWeek'`, …) verwendet.
+- **Vorschlag:** Jede Gruppe einheitlich im selben Wrapper-Element (oder `TaskCard` auf gleichbleibender Baumtiefe) rendern, damit 1↔2 kein Remount auslöst. Den Aufklapp-Schlüssel auf eine stabile Abschnitts-ID (`sectionId`) statt den übersetzten `title` stützen und bei `openThreads` entweder den aufgeklappten Zustand auf eine stabile Mitglieds-ID (z. B. `lead.emailId` / normalisierte ID-Menge der Gruppe) mappen oder nach Änderung von `threadOf` bekannte offene IDs auf die neue Wurzel umschreiben.
+
+#### S06 — Aufklapp-Knopf ohne Vorlesekontext/`aria-controls`; Sammelverschlagwortung bearbeitet zugeklappte Aufgaben unsichtbar (Prüffrage 3)
+- **Schwere:** mittel
+- **Stelle:** `app/src/renderer/components/OverduePanel/OverduePanel.tsx:705-745`, `app/src/renderer/components/OverduePanel/OverduePanel.tsx:784-798`
+- **Status:** [OFFEN]
+- **Begründung:**
+  1. **Tastatur und Vorlesehilfe (`OverduePanel.tsx:784-798`):** Der Knopf `<button className="overdue-thread-toggle" aria-expanded={open}>` setzt kein `type="button"`, kein `aria-controls` auf den zugehörigen Container `<div className="overdue-thread-rest">` (der keine `id` hat) und keinen Bezug zur zugehörigen Leitkarte (`aria-label`). Navigiert ein Nutzer per Screenreader durch die Knöpfe einer Liste mit 8 zugeklappten Verläufen, hört er achtmal identisch „2 weitere Aufgaben aus diesem Mailverlauf, zugeklappt“, ohne zu erfahren, zu welcher Aufgabe oder Notiz der Knopf gehört.
+  2. **Sammelverschlagwortung bei zugeklappten Aufgaben (`OverduePanel.tsx:714-730`):** `handleTagAll` iteriert über `allTasks.filter(tk => tk.dueDate && tk.tags.length === 0)` — also auch über alle eingeklappten Aufgaben in geschlossenen Gruppen.
+     - *Konkretes Beispiel:* Im Fenster sind 4 Leitkarten sichtbar, 6 weitere ungetaggte Aufgaben mit Frist liegen in zugeklappten Gruppen. Der Nutzer startet „Alle verschlagworten“.
+     - *Erwartet:* Dem Nutzer ist klar, dass auch zugeklappte Aufgaben bearbeitet werden (und idealerweise wo neue Tags gelandet sind).
+     - *Tatsächlich:* Der Fortschrittsbalken zählt `1 / 10` bis `10 / 10` hoch, während nur 4 Karten auf dem Bildschirm stehen; die 6 stillschweigend geänderten Aufgaben bleiben verborgen und lassen sich nur durch manuelles Aufklappen jeder Gruppe prüfen.
+- **Vorschlag:** Am Aufklapp-Knopf `type="button"`, `aria-controls={restId}` (mit passender `id` am `.overdue-thread-rest`) und ein kontextreiches `aria-label` (z. B. mit `group.lead.text` oder `group.lead.noteTitle`) ergänzen. Bei `handleTagAll` im Fortschritt oder Tooltip klar benennen, dass alle datierten Aufgaben (inkl. eingeklappter Verlaufsaufgaben) getaggt werden — oder betroffene Gruppen im Lauf/Ergebnis erkennbar markieren.
+
+#### S07 — Jede Mail-Store-Änderung und jede Panel-Interaktion baut Verlaufs-Index und alle 7 Gruppierungen unmemoized neu (Prüffrage 4)
+- **Schwere:** mittel
+- **Stelle:** `app/src/renderer/components/OverduePanel/OverduePanel.tsx:434-435`, `app/src/renderer/components/OverduePanel/OverduePanel.tsx:554-571`, `app/src/renderer/components/OverduePanel/OverduePanel.tsx:683`, `app/src/renderer/components/OverduePanel/OverduePanel.tsx:751`
+- **Status:** [OFFEN]
+- **Begründung:**
+  1. **Unnötige Re-Renders durch `useEmailStore(state => state.emails)` (`OverduePanel.tsx:434-435`):** Jede Statusänderung an irgendeiner Mail (als gelesen markieren, `replyHandled` setzen, Batch-Analyse speichert regelmäßig alle paar Mails, IMAP-Abruf) erzeugt ein neues `emails`-Array. Dadurch rendert `OverduePanel` jedes Mal vollständig neu und ruft `buildThreadLookup(emails)` über den gesamten Mailbestand (z. B. 1 684+ Einträge) erneut auf, obwohl sich an `id`/`inReplyTo`/`references` nichts geändert hat.
+  2. **Siebenfache unmemoisierte Gruppierung bei jedem Render (`OverduePanel.tsx:554-571,683,751`):** Weder die Abschnitts-Filterung (`overdueTasks` … `undatedTasks.sort(...)`) noch die `groupTasksByThread`-Aufrufe sind mit `useMemo` gepuffert. `undatedTasks` wird sogar **zweimal pro Render** gruppiert (Zeile 683 für `undatedGroupCount` und Zeile 751 in `renderSection`). Schon ein Klick auf einen Aufklapp-Knopf (`setOpenThreads`), das Öffnen von `QuickAdd` oder jeder einzelne Tick von `taggingProgress` filtert, sortiert und gruppiert alle Aufgaben komplett neu.
+- **Vorschlag:** Den Abschnittsschnitt + `groupTasksByThread` einmalig in einem `useMemo([allTasks, threadOf])` berechnen (und `undatedGroups.length` daraus wiederverwenden, statt `undatedTasks` doppelt zu gruppieren). Für den Mail-Store entweder eine revisions-/signaturbasierte Memoisierung (z. B. erst neu bauen, wenn sich die Anzahl oder die Verknüpfungs-Header-Revision im `emailStore` geändert hat) verwenden, sodass bloßes Gelesen-Markieren `OverduePanel` gar nicht erst neu rendert.
+
+#### S08 — Testabdeckung in `emailThreads.test.ts` verdeckt die Kernfehler (Prüffrage 5)
+- **Schwere:** niedrig
+- **Stelle:** `app/src/shared/emailThreads.test.ts:1-39`
+- **Status:** [OFFEN]
+- **Begründung:** Die 4 Tests (39 Zeilen) prüfen nur den Schönwetterfall und verschleiern sogar das Fristenproblem aus `S01`:
+  - Der Test in Zeile 27–33 (`'dringende Aufgabe wird Leitkarte, die Gruppe bleibt aber am Platz des Verlaufs'`) arbeitet ohne `dueDate` — im echten `OverduePanel` führt genau diese Regel aber dazu, dass eine frühere Frist hinter einer späteren kritischen Aufgabe verschwindet (`S01`).
+  - Es fehlen Tests für: (1) mehrere kritische Aufgaben im selben Verlauf, (2) mehrteilige `inReplyTo`/`references`-Strings (`"<a@x> <b@x>"`) und Platzhalter-Referenzen (`"none"`, `"null"`, `"<>"`), (3) Zyklen/Selbstreferenzen und große Ketten, (4) `group.key`-Verhalten bei nachgeladener älterer Wurzelmail, (5) `readEmailId` direkt in `emailThreads.test.ts` (steht weiter nur in `mailNoteIndex.test.ts`).
+  - *Rückschritt-Check zu Schritt 1:* Das Herausziehen von `readEmailId` aus `mailNoteIndex.ts` nach `shared/emailThreads.ts` ist funktional äquivalent; ein Test auf 220 KB ungeschlossenem `---`-Text zeigte kein Regex-Backtracking (`0 ms`).
+- **Vorschlag:** Nach Behebung von `S01`, `S03` und `S05` gezielte Regressionstests für alle genannten Fälle direkt in `emailThreads.test.ts` (sowie einen UI- oder Hilfsfunktionstest für stabile Gruppenschlüssel und Vorschauzähler) ergänzen.
+
+#### Gesamturteil
+- **Schwere:** hoch
+- **Stelle:** `app/src/shared/emailThreads.ts`, `app/src/renderer/components/OverduePanel/OverduePanel.tsx`, `app/src/main/email/ipc.ts`, `app/src/renderer/stores/emailStore.ts`
+- **Status:** [OFFEN]
+- **Urteil: Nachbessern** (nicht abnehmen, aber auch nicht zurückbauen). Die Grundarchitektur (reine Union-Find-Logik in `shared/emailThreads.ts`, Gruppierung strikt innerhalb der Zeitabschnitte, unveränderter Schritt-1-Pfad) ist schlank und gut nachvollziehbar, aber drei wesentliche Fehler verhindern die Abnahme: (1) Eine frühere Frist kann unmarkiert hinter einer späteren kritischen Aufgabe verschwinden und weitere kritische Aufgaben im Verlauf bleiben unsichtbar (`S01`), (2) fehlerhafte Platzhalter-Referenzen verschmelzen fremde Mails, während mehrteilige `In-Reply-To`/`References`-Header nicht verbunden werden und UID-Fallbacks über Ordner kollidieren (`S03`), und (3) `TaskCard` verliert beim Übergang 2↔1 durch React-Remount laufende Eingaben, während nachgeladene ältere Mails oder Sprachwechsel aufgeklappte Gruppen zuschnappen lassen (`S05`). Zusammen mit dem Cross-Vault-Leck bei abgeschaltetem Mailclient (`S04`), dem irreführenden Vorschau-Zähler (`S02`), den Barrierefreiheits-/Sammeltagging-Lücken (`S06`), der fehlenden Memoisierung (`S07`) und den fehlenden Tests (`S08`) sollte Schritt 2 vor dem Commit nachgebessert werden.
+
 ## Claude-Antwort
 
 Umgesetzt ist Schritt 1 (26.12.2026, Freigabe durch den Nutzer).
 
 - F01 [ADRESSIERT] Punkte 1, 2, 4 und 5. Punkt 3 (Reihenfolge) erst mit Schritt 2 relevant.
 - F02 [ADRESSIERT] Das Modell ersetzt oder erledigt nichts.
-- F03 [ADRESSIERT, teilweise] Zitat-Trennung und Zusammenführen in der Mail. Das Zitat geht gar nicht mehr mit, auch nicht als Kontext (Messung mit qwen3.5:4b). Verlauf, `references`-Kette und Hinweisliste: Schritt 2.
-- F04 [OFFEN] Schritt 2.
+- F03 [ADRESSIERT, teilweise] Zitat-Trennung und Zusammenführen in der Mail. Das Zitat geht gar nicht mehr mit, auch nicht als Kontext (Messung mit qwen3.5:4b). Verlaufsgruppen in Schritt 2 umgesetzt, ohne Betreff-Fallback. Offen: `references`-Kette beim Antworten, Hinweisliste ans Modell.
+- F04 [ADRESSIERT, teilweise] Altbestand wird gruppiert angezeigt, keine Notiz geändert. Kennzeichnung alter Rückfall-Fristen und Aufräum-Dialog offen.
 - F05, F06 [OFFEN] Schritt 3.
 - F07 [ADRESSIERT] Kalendertermine zurückgestellt.
 - F08 [ADRESSIERT] Reihenfolge übernommen.
@@ -347,7 +473,21 @@ Nachgebessert am 26.12.2026 nach Freigabe durch den Nutzer. Jedes ausgeführte G
 - R07 [ADRESSIERT] Reihenfolge nach Änderungsdatum, auch im Dashboard. Text des Leerzustands und Lage des Knopfs unverändert.
 - R08 [ADRESSIERT, teilweise] Rechnungen im Prompt getrennt nach „noch zu zahlen“ und „erledigt“; die Testrechnung ergibt wieder eine Aufgabe. Der Termin bei „Schulung mit Anmeldefrist“ fehlt mit qwen3.5:4b weiter, mit qwen3.8:27b-mlx nicht.
 
+### Runde 3
+
+Nachgebessert am 26.12.2026 nach Freigabe durch den Nutzer. Rechenbeispiele als Tests (vorher rot), Bedienung in der App mit erfundenen Mails geprüft.
+
+- S01 [ADRESSIERT] Früheste Frist vorn, Knopf nennt weitere dringende.
+- S02 [ADRESSIERT] Knopf zählt Einträge.
+- S03 [ADRESSIERT, teilweise] Punkte 1 und 2. [OFFEN] Ersatz-Kennung ohne Ordner: im Bestand kein Fall. [ABGELEHNT] Trennung nach Konto, gleiches Gespräch.
+- S04 [ADRESSIERT] `emailsVaultPath`.
+- S05 [ADRESSIERT] Alle Karten in einer Liste, offene Gruppen über ihre Mails gemerkt, feste Abschnittskennungen.
+- S06 [ADRESSIERT, teilweise] Schalter für Vorlesehilfen benannt. Hinweis zur Sammelverschlagwortung offen.
+- S07 [ADRESSIERT]
+- S08 [ADRESSIERT] Tests ergänzt. Kreise und lange Verläufe waren schon abgedeckt; der zitierte Testname kam in der Datei nicht vor.
+
 ## Status
 
 Schritt 1 am 26.12.2026 vom Nutzer abgenommen und committet. Gemessen mit 16 erfundenen Testmails, je zwei Läufe:
-qwen3.5:4b 15 und 14 richtig, qwen3.8:27b-mlx beide Male alle. Cloud-Modell nicht gemessen. Schritte 2 und 3 offen und nicht freigegeben.
+qwen3.5:4b 15 und 14 richtig, qwen3.8:27b-mlx beide Male alle. Cloud-Modell nicht gemessen. 
+Schritt 2 (Anzeige nach Mailverlauf) umgesetzt und nach Runde 3 nachgebessert, wartet auf Abnahme. Schritt 3 offen und nicht freigegeben.

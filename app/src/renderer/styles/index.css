@@ -11610,6 +11610,36 @@ details.callout[open] > summary.callout-title .callout-fold-indicator::after {
   color: var(--text-muted);
 }
 
+.overdue-thread-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  margin: -2px 0 0 12px;
+  padding: 4px 8px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.overdue-thread-toggle:hover {
+  background: var(--bg-tertiary);
+}
+
+.overdue-thread-toggle[aria-expanded="true"] svg {
+  transform: rotate(90deg);
+}
+
+/* Eingerückt mit Linie: gehört zur Karte darüber. */
+.overdue-card--nested {
+  margin-left: 16px;
+  padding-left: 10px;
+  border-left: 2px solid var(--border-color);
+}
+
 .overdue-show-all {
   display: block;
   margin: 8px 0 0;

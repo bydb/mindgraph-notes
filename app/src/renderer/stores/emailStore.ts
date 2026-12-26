@@ -50,6 +50,8 @@ function scheduleSave(vaultPath: string, run: () => Promise<void>): Promise<void
 
 interface EmailState {
   emails: EmailMessage[]
+  /** Vault, aus dem `emails` geladen wurde — nach einem Wechsel kann noch der alte Bestand liegen. */
+  emailsVaultPath: string | null
   lastFetchedAt: Record<string, string>
   isFetching: boolean
   isAnalyzing: boolean
@@ -316,6 +318,7 @@ async function discardStagedAttachments(compose: ComposeEmail | null | undefined
 
 export const useEmailStore = create<EmailState>()((set, get) => ({
   emails: [],
+  emailsVaultPath: null,
   lastFetchedAt: {},
   isFetching: false,
   isAnalyzing: false,
@@ -389,6 +392,7 @@ export const useEmailStore = create<EmailState>()((set, get) => ({
         }
         set({
           emails: data.emails || [],
+          emailsVaultPath: vaultPath,
           lastFetchedAt: data.lastFetchedAt || {},
           storeRevision: data.revision ?? null,
           // Frisch geladen heißt: Der Stand im Speicher ist wieder deckungsgleich

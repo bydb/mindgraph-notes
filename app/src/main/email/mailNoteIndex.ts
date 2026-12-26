@@ -5,6 +5,7 @@
 // eigenen Aufgaben (26.12.2026). Auch eine in einen Projektordner verschobene Notiz blieb unerkannt.
 import * as fs from 'fs/promises'
 import * as path from 'path'
+import { readEmailId } from '../../shared/emailThreads'
 
 const HEAD_BYTES = 4096
 /** Innerhalb eines Schwungs neuer Mails nicht jedes Mal den ganzen Vault ablaufen. */
@@ -33,16 +34,6 @@ export async function withMailNoteLock<T>(vaultPath: string, emailId: string, ru
   } finally {
     if (locks.get(key) === current) locks.delete(key)
   }
-}
-
-/** Kennung aus dem Frontmatter. Ein Treffer im Fließtext zählt nicht. */
-export function readEmailId(content: string): string | null {
-  const text = content.replace(/^\uFEFF/, '')
-  // `(?:…\r?\n)??` lässt auch den leeren Kopf zu; ohne schließendes „---“ ist es keiner.
-  const block = text.match(/^---\r?\n((?:[\s\S]*?\r?\n)??)---(?:\r?\n|$)/)
-  const line = block?.[1].match(/^email-id:[ \t]*(.+?)[ \t]*\r?$/m)?.[1]
-  if (!line) return null
-  return line.replace(/^(["'])([\s\S]*)\1$/, '$2') || null
 }
 
 async function readHead(file: string): Promise<string> {
