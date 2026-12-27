@@ -13,8 +13,11 @@ import { IconClock, IconPlus, IconCalendar, IconSparkle } from '../Shared/Icons'
 import { cloudProviderForSentinel } from '../../../shared/llmBackend'
 import { isTaskPathExcluded } from '../../../shared/taskFolderFilter'
 import type { EmailMessage } from '../../../shared/types'
-import { buildThreadLookup, groupTasksByThread, isThreadOpen, readEmailId, setThreadOpen, threadSignature, type TaskGroup } from '../../../shared/emailThreads'
+import { buildThreadLookup, groupTasksByThread, isThreadOpen, setThreadOpen, threadSignature, type TaskGroup } from '../../../shared/emailThreads'
 import { taskDisplayText } from '../../../shared/taskExtractor'
+import { buildReplyLookup, readTaskSource, type TaskReply, type TaskSource } from '../../../shared/taskReplies'
+import { collectOwnAddresses } from '../../../shared/emailReply'
+import { ReplyHint } from '../Shared/ReplyHint'
 import { effectiveModuleModel } from '../../../shared/localServer'
 
 interface TaskEntry extends ExtractedTask {
@@ -22,6 +25,7 @@ interface TaskEntry extends ExtractedTask {
   noteTitle: string
   notePath: string
   noteModifiedAt?: Date
+  source?: TaskSource
   /** Kennung der Mail, wenn die Aufgabe aus einer Mail-Notiz stammt. */
   emailId?: string
 }
@@ -68,7 +72,9 @@ const TaskCard: React.FC<{
   onTag?: (task: TaskEntry) => void
   tagging?: boolean
   availableTags: string[]
-}> = ({ task, showDate, variant, onSave, onOpenNote, onTag, tagging, availableTags }) => {
+  /** Jemand von uns hat nach der Mail dieser Aufgabe schon geantwortet. */
+  reply?: TaskReply
+}> = ({ task, showDate, variant, onSave, onOpenNote, onTag, tagging, availableTags, reply }) => {
   const { t } = useTranslation()
   const [editingText, setEditingText] = useState(false)
   const [textDraft, setTextDraft] = useState(task.text)
@@ -239,6 +245,8 @@ const TaskCard: React.FC<{
             {task.noteTitle}
           </button>
         </div>
+
+        {reply && <ReplyHint reply={reply} />}
 
         {/* Tags-Zeile */}
         <div className="overdue-item-tags">
@@ -536,7 +544,8 @@ export const OverduePanel: React.FC<OverduePanelProps> = ({ onClose }) => {
         if (!content) continue
 
         const taskSummary = extractTasks(content)
-        const emailId = readEmailId(content) ?? undefined
+        const source = readTaskSource(content)
+        const emailId = source?.emailId
         for (const task of taskSummary.tasks) {
           // Alle unerledigten (auch ohne Datum — Inbox-artige Tasks sollen sichtbar sein)
           if (!task.completed) {
@@ -546,7 +555,8 @@ export const OverduePanel: React.FC<OverduePanelProps> = ({ onClose }) => {
               noteTitle: note.title,
               notePath: note.path,
               noteModifiedAt: note.modifiedAt,
-              emailId
+              emailId,
+              source
             })
           }
         }
@@ -579,6 +589,10 @@ export const OverduePanel: React.FC<OverduePanelProps> = ({ onClose }) => {
     for (const id of Object.keys(split) as (keyof typeof split)[]) groups[id] = groupTasksByThread(split[id], threadOf)
     return groups
   }, [allTasks, threadOf, dayKey])
+
+  const { replyTo } = useMemo(
+    () => buildReplyLookup(threadLinks ? useEmailStore.getState().emails : [], collectOwnAddresses(email.accounts)),
+    [threadLinks, email.accounts])
 
   const handleSaveTask = useCallback(async (task: TaskEntry, updates: Partial<ExtractedTask>, opts?: { skipReload?: boolean }): Promise<boolean> => {
     if (!vaultPath) return false
@@ -767,6 +781,7 @@ export const OverduePanel: React.FC<OverduePanelProps> = ({ onClose }) => {
         onBlur={() => setEditingKey(null)}
       >
         <TaskCard
+          reply={task.source ? replyTo(task.source) : undefined}
           task={task}
           showDate={showDate}
           variant={type}

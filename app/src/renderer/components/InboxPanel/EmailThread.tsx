@@ -1,9 +1,13 @@
-import React, { useMemo, useState } from 'react'
+import React, { useCallback, useMemo, useState } from 'react'
 import { useTranslation } from '../../utils/translations'
 import { splitMailBody } from '../../../shared/emailQuote'
-import { mailsOfThread, normalizeMessageId, threadSignature } from '../../../shared/emailThreads'
+import { buildThreadLookup, mailsOfThread, normalizeMessageId, threadSignature } from '../../../shared/emailThreads'
 import { isSentMail } from '../../../shared/emailRelevance'
 import type { EmailMessage } from '../../../shared/types'
+import { buildReplyLookup, type TaskSource } from '../../../shared/taskReplies'
+import { collectOwnAddresses } from '../../../shared/emailReply'
+import { useUIStore } from '../../stores/uiStore'
+import { ThreadTasks } from './ThreadTasks'
 
 interface Props {
   mail: EmailMessage
@@ -24,6 +28,17 @@ export function EmailThread({ mail, emails, open, onToggle, renderText }: Props)
   const links = useMemo(() => threadSignature(emails), [emails])
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const thread = useMemo(() => mailsOfThread(emails, mail.id), [links, mail.id])
+  const mailDate = useCallback((emailId: string) =>
+    thread.find(m => normalizeMessageId(m.id) === normalizeMessageId(emailId))?.date ?? '', [thread])
+  const accounts = useUIStore(s => s.email.accounts)
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const replies = useMemo(() => buildReplyLookup(emails, collectOwnAddresses(accounts)), [links, accounts])
+  const inThread = useMemo(() => {
+    const threadOf = buildThreadLookup(emails)
+    const key = threadOf(mail.id)
+    return (source: TaskSource) => threadOf(source.emailId) === key || threadOf(replies.mailOf(source)) === key
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [replies, mail.id])
   const [shown, setShown] = useState<ReadonlySet<string>>(new Set())
   if (thread.length < 2) return null
 
@@ -42,6 +57,7 @@ export function EmailThread({ mail, emails, open, onToggle, renderText }: Props)
       <button type="button" className="inbox-thread-toggle" aria-expanded={open} onClick={onToggle}>
         <span aria-hidden="true">{open ? '▾' : '▸'}</span> {t('inbox.thread.count', { count: thread.length })}
       </button>
+      {open && <ThreadTasks inThread={inThread} mailDate={mailDate} replyTo={replies.replyTo} />}
       {open && (
         <ol>
           {thread.map(m => {

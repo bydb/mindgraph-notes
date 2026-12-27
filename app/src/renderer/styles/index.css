@@ -24433,6 +24433,12 @@ body.presentation-mode *::after {
 .inbox-thread button:hover { background: var(--bg-hover, color-mix(in srgb, var(--text-primary) 5%, transparent)); }
 .inbox-thread button:focus-visible { outline: 2px solid var(--accent-color); outline-offset: -2px; }
 .inbox-thread-toggle { padding: 9px 12px; font-weight: 600; }
+.inbox-thread-tasks { margin: 0; padding: 10px 12px; border-top: 1px solid var(--border-color); }
+.inbox-thread-tasks ul { margin: 6px 0 0; padding: 0; list-style: none; }
+.inbox-thread-tasks li button { padding: 5px 8px; border-radius: var(--radius-sm); overflow-wrap: anywhere; }
+.inbox-thread-tasks small { display: block; color: var(--text-secondary); font-size: 12px; }
+.inbox-thread-tasks .is-overdue { color: var(--color-danger); }
+.inbox-thread .inbox-thread-tasks li { border: none; }
 .inbox-thread ol { margin: 0; padding: 0; list-style: none; }
 .inbox-thread li { border-top: 1px solid var(--border-color); border-left: 3px solid transparent; }
 .inbox-thread li.own { border-left-color: var(--accent-color); }
@@ -24445,3 +24451,10 @@ body.presentation-mode *::after {
 .inbox-thread-text pre { margin: 0 0 8px; font: inherit; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 .inbox-thread-text summary { color: var(--text-secondary); cursor: pointer; }
 .inbox-thread-text p { margin: 6px 0 0; color: var(--text-secondary); }
+.reply-hint { margin: 4px 0; font-size: 12px; }
+.reply-hint button, .inbox-thread .reply-hint button { width: auto; padding: 3px 9px; border: 1px solid color-mix(in srgb, var(--color-success) 45%, transparent); border-radius: var(--radius-sm); background: color-mix(in srgb, var(--color-success) 10%, transparent); color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.reply-hint.from-quote button, .inbox-thread .reply-hint.from-quote button { border-style: dashed; background: none; }
+.reply-hint small { display: block; margin-top: 3px; color: var(--text-secondary); }
+.reply-hint pre { max-height: 220px; margin: 6px 0 0; padding: 8px 10px; overflow-y: auto; border-left: 3px solid var(--color-success); font: inherit; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.reply-hint pre.from-outside { border-left-color: var(--border-color); }
+.inbox-thread-tasks .reply-hint { margin-left: 8px; }
