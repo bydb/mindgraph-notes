@@ -2,6 +2,22 @@
 
 Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert.
 
+## [1.5.0] - 2026-12-27
+
+**„Jetzt wichtig“ zeigt dir oben in „Aufgaben & Termine“ die höchstens sieben Vorgänge, die als Nächstes dran sind.** Mails und Aufgaben zur selben Sache stehen dort in einer Zeile, mit Antworten, Später und Erledigt. In der geöffneten Mail siehst du den ganzen Verlauf und ob schon jemand geantwortet hat.
+
+### Hintergrund
+
+- **Auslöser:** Gehen Mails oft hin und her, entstanden zu einer Sache viele ähnliche Aufgaben, und der Überblick ging verloren.
+- **Jetzt wichtig:** Oben steht, was drängt, darunter, wer auf dich wartet. Alles Übrige bleibt hinter „weitere anzeigen“ erreichbar. Nach „Später“ kommt ein Vorgang zum genannten Tag wieder oder sobald eine neue Mail dazu eintrifft. Beides lässt sich zurücknehmen, solange das Fenster offen ist.
+- **Neues Aussehen:** Alle Aufgaben stehen als Karten mit Kalenderblatt da. Ein Klick klappt eine Karte auf; Text, Datum und Schlagwörter änderst du dort.
+- **Einteilen:** Wer viele offene Aufgaben hat, geht sie einzeln durch: jetzt dran, später oder erledigt.
+- **Mailverlauf:** Über einer Mail öffnet „Verlauf“ alle Mails dazu der Reihe nach, ohne die wiederholten Zitate. Darunter stehen die offenen Aufgaben des ganzen Verlaufs.
+- **Schon beantwortet?** Hat jemand aus deinem Haus geantwortet, steht das an der Aufgabe. Abgehakt wird nichts von selbst.
+- **Mailliste:** Kleine Symbole zeigen, ob eine Mail eine Antwort braucht, eine Aufgabe enthält oder beantwortet ist. „Nur relevante“ lässt auch Mails stehen, die noch nicht ausgewertet sind, eine Antwort brauchen oder eine laufende Frist nennen.
+- **Fristen:** Nennt eine Mail kein Datum, bekommt die Aufgabe auch keines mehr. Bisher setzte die App dann den nächsten Tag ein.
+- **Grenzen:** Welche Aufgaben und Fristen in einer Mail stecken, erkennt ein Sprachmodell, und es kann etwas übersehen. Schau bei wichtigen Mails weiter selbst hinein. „Später“ und „Einteilen“ gelten nur auf dem Gerät, auf dem du sie benutzt. Aufgaben ohne Frist zeigt eine ältere Version nicht im Aufgabenfenster; sie stehen weiter in der Notiz.
+
 ## [1.4.47] - 2026-12-26
 
 **Der Agent wertet Ordner mit vielen Dateien auf deinem Rechner deutlich schneller aus und lässt keine Befunde mehr stillschweigend weg.** Brauchst du nur eine Notiz, ein Word-Dokument oder eine Excel-Tabelle, startet ein lokales Modell auf Wunsch schneller. Und frühere Gespräche im Petrol-Chat kannst du jetzt im Volltext durchsuchen.
