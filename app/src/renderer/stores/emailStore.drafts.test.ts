@@ -54,6 +54,21 @@ afterEach(() => {
 })
 
 describe('Entwürfe im Store', () => {
+  it('die lokale Kopie einer eigenen Antwort behält den Bezug zum Verlauf', async () => {
+    const s = useEmailStore.getState()
+    await s.loadEmails('/A', true)
+    const mail = {
+      id: '<m1@example.org>', uid: 7, accountId: 'acc', folder: 'INBOX', from: { name: 'X', address: 'x@y.z' }, to: [],
+      subject: 'Bericht', date: '2026-09-11T08:00:00.000Z', snippet: '', bodyText: 'Text', flags: [], fetchedAt: '2026-09-11T08:00:00.000Z'
+    }
+    useEmailStore.setState({ emails: [mail] })
+    s.startReply(mail)
+    Object.assign(api, { emailSend: vi.fn(async () => ({ success: true, messageId: '<own@example.org>' })), emailSave: vi.fn(async () => ({ success: true })) })
+    await useEmailStore.getState().sendEmail('/A')
+    const own = useEmailStore.getState().emails.find(e => e.sent)
+    expect(own).toMatchObject({ inReplyTo: '<m1@example.org>', references: ['<m1@example.org>'] })
+  })
+
   it('F13: Vault-Wechsel innerhalb der Entprellung sichert den Entwurf unter dem ALTEN Vault', async () => {
     const s = useEmailStore.getState()
     await s.loadEmails('/A', true)

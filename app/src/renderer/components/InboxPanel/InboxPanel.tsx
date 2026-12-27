@@ -15,6 +15,7 @@ import { IconCalendar } from '../Shared/Icons'
 import { PanelHeader, PanelHeaderButton, PanelHeaderIconButton } from '../Shared/PanelHeader'
 import { avatarInitial } from '../../utils/avatarInitial'
 import type { EmailMessage } from '../../../shared/types'
+import { EmailThread } from './EmailThread'
 import { EventDraftCard } from './EventDraftCard'
 import { localDateString, localDateToAllDayIso, type CalendarEventDraft } from '../../../shared/calendarEvent'
 import { CLOUD_PROVIDER_META, cloudProviderForSentinel, isCloudProviderReady } from '../../../shared/llmBackend'
@@ -214,6 +215,8 @@ export const InboxPanel: React.FC<InboxPanelProps> = ({ onClose }) => {
   // (wer die Details aufklappt, will sie meist auch bei der nächsten Mail sehen).
   const [attachmentsExpanded, setAttachmentsExpanded] = useState(false)
   const [analysisExpanded, setAnalysisExpanded] = useState(false)
+  // Verlauf: zu, bis ihn jemand aufklappt; gilt dann wie die Analyse-Details für die Sitzung.
+  const [threadOpen, setThreadOpen] = useState(false)
 
   // Body-/Anhang-State bei Mailwechsel zurücksetzen (sonst Leak aus der vorherigen Mail).
   useEffect(() => {
@@ -1089,6 +1092,15 @@ export const InboxPanel: React.FC<InboxPanelProps> = ({ onClose }) => {
                 <div className="inbox-event-error" role="alert">{eventError}</div>
               )}
             </div>
+
+            <EmailThread
+              key={selectedEmail.id}
+              mail={selectedEmail}
+              emails={emails}
+              open={threadOpen}
+              onToggle={() => setThreadOpen(v => !v)}
+              renderText={text => linkifyText(text, openLink)}
+            />
 
             {selectedEmail.analysis && (() => {
               const criticalCategories = ['phishing', 'spam', 'scam', 'malware', 'betrug']

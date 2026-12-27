@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildThreadLookup, groupTasksByThread, isThreadOpen, setThreadOpen, threadSignature } from './emailThreads'
+import { mailsOfThread, buildThreadLookup, groupTasksByThread, isThreadOpen, setThreadOpen, threadSignature } from './emailThreads'
 
 describe('buildThreadLookup', () => {
   it('verbindet über inReplyTo und references, auch mit verschiedener Schreibweise', () => {
@@ -66,5 +66,18 @@ describe('groupTasksByThread', () => {
     expect(isThreadOpen(open, 'morgen', after)).toBe(false)
     expect(isThreadOpen(open, 'heute', groupTasksByThread(tasks.slice(1), later)[0])).toBe(true)
     expect(isThreadOpen(setThreadOpen(open, 'heute', after, false), 'heute', before)).toBe(false)
+  })
+})
+
+describe('mailsOfThread', () => {
+  const m = (id: string, date: string, inReplyTo?: string) => ({ id, date, inReplyTo })
+  it('liefert den Verlauf älteste zuerst, jede Kennung einmal und nichts Fremdes', () => {
+    const mails = [m('<c@x>', '2026-12-03', '<b@x>'), m('<a@x>', '2026-12-01'), m('<z@x>', '2026-12-02'), m('b@x', '2026-12-02', '<a@x>'), m('<B@x>', '2026-12-02', '<a@x>')]
+    expect(mailsOfThread(mails, '<b@x>').map(e => e.id)).toEqual(['<a@x>', 'b@x', '<c@x>'])
+    expect(mailsOfThread(mails, '<z@x>').map(e => e.id)).toEqual(['<z@x>'])
+  })
+  it('verbindet über eine fehlende Zwischenmail und stellt unlesbare Daten ans Ende', () => {
+    const mails = [m('<k@x>', 'kaputt', '<weg@x>'), m('<l@x>', '2026-12-05', '<weg@x>')]
+    expect(mailsOfThread(mails, '<k@x>').map(e => e.id)).toEqual(['<l@x>', '<k@x>'])
   })
 })

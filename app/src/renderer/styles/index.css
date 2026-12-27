@@ -24428,3 +24428,20 @@ body.presentation-mode *::after {
 
 /* Auftragskarte, Modell-Menü: Speicherbalken unter dem Kontextfenster-Regler */
 .agent-card-membar { height: 10px; margin: 6px 0 2px; }
+.inbox-thread { margin: 0 0 14px; border: 1px solid var(--border-color); border-radius: var(--radius-lg); overflow: hidden; font-size: 13px; }
+.inbox-thread button { width: 100%; border: none; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.inbox-thread button:hover { background: var(--bg-hover, color-mix(in srgb, var(--text-primary) 5%, transparent)); }
+.inbox-thread button:focus-visible { outline: 2px solid var(--accent-color); outline-offset: -2px; }
+.inbox-thread-toggle { padding: 9px 12px; font-weight: 600; }
+.inbox-thread ol { margin: 0; padding: 0; list-style: none; }
+.inbox-thread li { border-top: 1px solid var(--border-color); border-left: 3px solid transparent; }
+.inbox-thread li.own { border-left-color: var(--accent-color); }
+.inbox-thread li.current { background: color-mix(in srgb, var(--accent-color) 8%, transparent); }
+.inbox-thread-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; padding: 8px 12px; }
+.inbox-thread-who { font-weight: 600; overflow-wrap: anywhere; }
+.inbox-thread-when { color: var(--text-secondary); font-size: 12px; }
+.inbox-thread-preview { flex-basis: 100%; overflow: hidden; color: var(--text-secondary); text-overflow: ellipsis; white-space: nowrap; }
+.inbox-thread-text { padding: 0 12px 10px; }
+.inbox-thread-text pre { margin: 0 0 8px; font: inherit; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.inbox-thread-text summary { color: var(--text-secondary); cursor: pointer; }
+.inbox-thread-text p { margin: 6px 0 0; color: var(--text-secondary); }

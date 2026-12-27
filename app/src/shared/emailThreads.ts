@@ -67,6 +67,19 @@ export function buildThreadLookup(mails: ThreadMail[]): (emailId: string) => str
   return emailId => find(normalizeMessageId(emailId))
 }
 
+/** Alle Mails des Verlaufs, älteste zuerst; jede Kennung einmal. Ohne lesbares Datum ans Ende. */
+export function mailsOfThread<T extends ThreadMail & { date: string }>(mails: T[], emailId: string): T[] {
+  const threadOf = buildThreadLookup(mails)
+  const key = threadOf(emailId)
+  const found = new Map<string, T>()
+  for (const mail of mails) {
+    const id = normalizeMessageId(mail.id || '')
+    if (id && threadOf(id) === key && !found.has(id)) found.set(id, mail)
+  }
+  const time = (mail: T): number => new Date(mail.date).getTime() || Number.MAX_SAFE_INTEGER
+  return [...found.values()].sort((a, b) => time(a) - time(b))
+}
+
 export interface TaskGroup<T> {
   key: string
   /** Diese Aufgabe steht immer sichtbar da. */

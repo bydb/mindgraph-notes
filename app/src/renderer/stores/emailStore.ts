@@ -1074,6 +1074,9 @@ export const useEmailStore = create<EmailState>()((set, get) => ({
           flags: ['\\Seen'],
           fetchedAt: new Date().toISOString(),
           sent: true,
+          // Ohne den Bezug hinge die eigene Antwort nicht am Verlauf, und er zerfiele dahinter.
+          inReplyTo: composeState.inReplyTo,
+          references: composeState.references ? composeState.references.split(/\s+/).filter(Boolean) : undefined,
           // Eigene Anhänge in der lokalen Kopie festhalten — die Anhang-Anzeige
           // prüft diese Felder; APPENDUID allein macht sie nicht sichtbar.
           // Bilder im Text zählen nicht als Anhang (wie beim Empfang eingebettete Bilder).
