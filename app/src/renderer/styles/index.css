@@ -13385,8 +13385,12 @@ details.callout[open] > summary.callout-title .callout-fold-indicator::after {
   opacity: 0.7;
 }
 
-.inbox-reason { align-self: flex-start; width: fit-content; margin-top: 4px; padding: 1px 7px; border-radius: var(--radius-sm); background: var(--accent-subtle); color: var(--accent-color); font-size: 11px; }
-.inbox-reason.unchecked { border: 1px dashed var(--border-color); background: none; color: var(--text-secondary); }
+.inbox-sign { display: flex; flex-direction: column; align-items: center; gap: 2px; color: var(--text-muted); }
+.inbox-sign i { display: flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: var(--radius-sm); }
+.inbox-sign.reply i { background: var(--accent-color); color: var(--bg-primary); }
+.inbox-sign.task i { color: var(--accent-color); }
+.inbox-sign small { font-size: 10px; white-space: nowrap; color: var(--text-secondary); }
+.inbox-sign.unchecked { width: 12px; height: 12px; margin: 6px 0; border: 1.5px dashed var(--text-muted); border-radius: 50%; }
 
 .inbox-email-indicators {
   display: flex;
@@ -13394,32 +13398,7 @@ details.callout[open] > summary.callout-title .callout-fold-indicator::after {
   align-items: center;
   gap: 4px;
   flex-shrink: 0;
-}
-
-.inbox-reply-badge {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 18px;
-  border-radius: 50%;
-  flex-shrink: 0;
-}
-
-.inbox-reply-badge[data-tooltip]::after {
-  bottom: auto;
-  top: calc(100% + 4px);
-  left: auto;
-  right: 0;
-}
-
-/* Petrol redesign (Claude Design): „Antwort erwartet"-Indikator im Akzent statt alter
-   Urgency-Palette (rot/orange/blau). */
-.inbox-reply-badge.high,
-.inbox-reply-badge.medium,
-.inbox-reply-badge.low {
-  background: var(--accent-subtle);
-  color: var(--accent-color);
+  min-width: 40px;
 }
 
 .inbox-needs-reply {

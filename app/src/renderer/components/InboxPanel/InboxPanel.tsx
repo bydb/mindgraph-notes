@@ -11,7 +11,7 @@ import { sanitizeHtml, sanitizeEmailHtml } from '../../utils/sanitize'
 import { matchEmailToProjects, gateProjectMatch } from '../../utils/projectMatch'
 import { EmailAIChatView } from './EmailAIChatView'
 import { FolderPicker } from './FolderPicker'
-import { IconCalendar } from '../Shared/Icons'
+import { IconCalendar, IconCheck, IconReply, IconTask } from '../Shared/Icons'
 import { PanelHeader, PanelHeaderButton, PanelHeaderIconButton } from '../Shared/PanelHeader'
 import { avatarInitial } from '../../utils/avatarInitial'
 import type { EmailMessage } from '../../../shared/types'
@@ -21,6 +21,7 @@ import { localDateString, localDateToAllDayIso, type CalendarEventDraft } from '
 import { CLOUD_PROVIDER_META, cloudProviderForSentinel, isCloudProviderReady } from '../../../shared/llmBackend'
 import { effectiveModuleModel } from '../../../shared/localServer'
 import { answeredIds, visibleReason } from '../../../shared/emailVisibility'
+import { buildMailLabels } from '../../../shared/emailLabel'
 
 const isMac = window.electronAPI.platform === 'darwin'
 
@@ -358,12 +359,38 @@ export const InboxPanel: React.FC<InboxPanelProps> = ({ onClose }) => {
 
   const filteredEmails = getFilteredEmails()
   const answered = useMemo(() => answeredIds(emails), [emails])
-  // Steht eine Mail trotz niedriger Punktzahl in der Liste, muss dabeistehen, warum.
-  const reasonChip = (email: EmailMessage): React.ReactElement | null => {
-    const reason = visibleReason(email, emailSettings.relevanceThreshold, answered, new Date())
-    if (!reason || reason.kind === 'relevant') return null
-    const when = reason.kind === 'due' ? new Date(`${reason.date}T12:00:00`).toLocaleDateString(language === 'de' ? 'de-DE' : 'en-GB', { day: 'numeric', month: 'short' }) : ''
-    return <span className={`inbox-reason ${reason.kind}`} title={t(reason.kind === 'unchecked' ? 'inbox.reason.uncheckedHint' : 'inbox.reason.belowHint')}>{t(`inbox.reason.${reason.kind}`, { when })}</span>
+  const labelOf = useMemo(() => buildMailLabels(emails, collectOwnAddresses(emailSettings.accounts)), [emails, emailSettings.accounts])
+  // Ein Symbol je Mail: was sie von mir will. Ohne Symbol ist nichts zu tun; die Worte stehen im Hinweis.
+  const mailSign = (email: EmailMessage): { hint: string; sign: React.ReactElement | null } => {
+    const now = new Date()
+    const label = labelOf(email, now)
+    const reason = visibleReason(email, emailSettings.relevanceThreshold, answered, now)
+    if (!label) {
+      if (reason?.kind !== 'unchecked') return { hint: '', sign: null }
+      const hint = `${t('inbox.reason.unchecked')}. ${t('inbox.reason.uncheckedHint')}`
+      return { hint, sign: <span className="inbox-sign unchecked" role="img" aria-label={hint} title={hint} /> }
+    }
+    const direct = label.role === 'direct'
+    const settled = label.state === 'answered' || label.state === 'team' || label.state === 'handled'
+    const when = label.date && !settled ? new Date(`${label.date}T12:00:00`).toLocaleDateString(language === 'de' ? 'de-DE' : 'en-GB', { day: 'numeric', month: 'short' }) : ''
+    const words = label.role === 'direct' ? [] : [t(`inbox.label.${label.role}`)]
+    if (direct || label.state !== 'read') words.push(t(!direct && label.state === 'reply' ? 'inbox.label.asks' : `inbox.label.${label.state}`))
+    if (when) words.push(t('inbox.label.until', { when }))
+    const below = reason?.kind === 'reply' || reason?.kind === 'due'
+    const hint = [`${words.join(' · ').replace(/\.$/, '')}.`, t(`inbox.label.${label.role}Hint`), below ? t('inbox.reason.belowHint') : ''].filter(Boolean).join(' ')
+    const icon = settled ? <IconCheck size={14} />
+      : direct && label.state === 'reply' ? <IconReply size={14} />
+        : direct && label.state === 'task' ? <IconTask size={20} /> : null
+    if (!icon && !when) return { hint, sign: null }
+    return {
+      hint,
+      sign: (
+        <span className={`inbox-sign ${settled ? 'settled' : label.state}`} role="img" aria-label={hint} title={hint}>
+          {icon && <i>{icon}</i>}
+          {when && <small>{when}</small>}
+        </span>
+      )
+    }
   }
 
   // Suche: über ALLE Mails (alle Ordner, ohne Relevanz-/Ungelesen-Filter) in
@@ -1729,11 +1756,13 @@ export const InboxPanel: React.FC<InboxPanelProps> = ({ onClose }) => {
           </div>
         ) : (
           <div className="inbox-list">
-            {displayEmails.map(email => (
+            {displayEmails.map(email => {
+              const { hint, sign } = mailSign(email)
+              return (
               <div
                 key={email.id}
                 className={`inbox-email-item ${!email.flags.includes('\\Seen') ? 'unread' : ''} ${email.sent ? 'sent' : ''} ${email.missingOnServer ? 'missing' : ''} ${selectedEmailId === email.id ? 'selected' : ''}`}
-                title={email.missingOnServer ? t('inbox.missingOnServer') : undefined}
+                title={email.missingOnServer ? t('inbox.missingOnServer') : hint || undefined}
                 onClick={() => {
                   setSelectedEmail(email.id)
                   setCurrentView('detail')
@@ -1769,17 +1798,9 @@ export const InboxPanel: React.FC<InboxPanelProps> = ({ onClose }) => {
                   </div>
                   <div className="inbox-email-subject">{email.subject}</div>
                   <div className="inbox-email-snippet">{email.snippet}</div>
-                  {reasonChip(email)}
                 </div>
                 <div className="inbox-email-indicators">
-                  {email.analysis?.needsReply && (
-                    <span className={`inbox-reply-badge ${email.analysis.replyUrgency || 'medium'}`} data-tooltip={t('inbox.needsReply')}>
-                      <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                        <polyline points="9 17 4 12 9 7" />
-                        <path d="M20 18v-2a4 4 0 0 0-4-4H4" />
-                      </svg>
-                    </span>
-                  )}
+                  {sign}
                   {email.hasAttachments && (
                     <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="var(--text-muted)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                       <title>{email.attachmentNames?.join(', ') || 'Anhang'}</title>
@@ -1795,7 +1816,8 @@ export const InboxPanel: React.FC<InboxPanelProps> = ({ onClose }) => {
                   )}
                 </div>
               </div>
-            ))}
+              )
+            })}
           </div>
         )}
       </div>

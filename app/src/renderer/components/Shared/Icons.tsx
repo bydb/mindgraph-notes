@@ -164,6 +164,19 @@ export const IconReply: React.FC<IconProps> = (p) => (
   </svg>
 )
 
+export const IconCheck: React.FC<IconProps> = (p) => (
+  <svg {...svgProps(p)}>
+    <path d="M5 12.5l4.5 4.5L19 7.5" />
+  </svg>
+)
+
+/** Leeres Kästchen: offen. Mit Haken läse es sich als erledigt. */
+export const IconTask: React.FC<IconProps> = (p) => (
+  <svg {...svgProps(p)}>
+    <rect x="4" y="4" width="16" height="16" rx="3" />
+  </svg>
+)
+
 export const IconClock: React.FC<IconProps> = (p) => (
   <svg {...svgProps(p)}>
     <circle cx="12" cy="12" r="10" />

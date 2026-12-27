@@ -20,6 +20,14 @@ export function answeredIds(mails: EmailMessage[]): ReadonlySet<string> {
   return new Set(mails.filter(m => m.inReplyTo && isSentMail(m)).map(m => normalizeMessageId(m.inReplyTo!)))
 }
 
+/** Früheste erkannte Frist ab heute, YYYY-MM-DD. */
+export function upcomingDate(mail: EmailMessage, now: Date): string | undefined {
+  const today = localIsoDate(now)
+  return (mail.analysis?.suggestedActions ?? [])
+    .map(a => typeof a === 'string' ? '' : String(a?.date || a?.datum || ''))
+    .filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d) && d >= today).sort()[0]
+}
+
 /** `null`: unter der Schwelle und kein Grund, sie trotzdem zu zeigen. */
 export function visibleReason(mail: EmailMessage, threshold: number, answered: ReadonlySet<string>, now: Date): VisibleReason | null {
   const analysis = mail.analysis
@@ -31,9 +39,6 @@ export function visibleReason(mail: EmailMessage, threshold: number, answered: R
   if (score > 0 && analysis.needsReply && !analysis.replyHandled && !answered.has(normalizeMessageId(mail.id))) return { kind: 'reply' }
   // Werbung nennt gern ein Ende („nur bis …“); darunter zählt ein Datum deshalb nicht.
   if (score < DEFAULT_RELEVANCE_THRESHOLD) return null
-  const today = localIsoDate(now)
-  const date = (analysis.suggestedActions ?? [])
-    .map(a => typeof a === 'string' ? '' : String(a?.date || a?.datum || ''))
-    .filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d) && d >= today).sort()[0]
+  const date = upcomingDate(mail, now)
   return date ? { kind: 'due', date } : null
 }
