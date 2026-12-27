@@ -20,8 +20,8 @@ import { EventDraftCard } from './EventDraftCard'
 import { localDateString, localDateToAllDayIso, type CalendarEventDraft } from '../../../shared/calendarEvent'
 import { CLOUD_PROVIDER_META, cloudProviderForSentinel, isCloudProviderReady } from '../../../shared/llmBackend'
 import { effectiveModuleModel } from '../../../shared/localServer'
-import { answeredIds, visibleReason } from '../../../shared/emailVisibility'
-import { buildMailLabels } from '../../../shared/emailLabel'
+import { visibleReason } from '../../../shared/emailVisibility'
+import { buildAnswers, buildMailLabels } from '../../../shared/emailLabel'
 
 const isMac = window.electronAPI.platform === 'darwin'
 
@@ -358,9 +358,14 @@ export const InboxPanel: React.FC<InboxPanelProps> = ({ onClose }) => {
   }, [accountIds, loadFolders])
 
   const filteredEmails = getFilteredEmails()
-  const answered = useMemo(() => answeredIds(emails), [emails])
-  const labelOf = useMemo(() => buildMailLabels(emails, collectOwnAddresses(emailSettings.accounts)), [emails, emailSettings.accounts])
-  // Ein Symbol je Mail: was sie von mir will. Ohne Symbol ist nichts zu tun; die Worte stehen im Hinweis.
+  const ownAddresses = useMemo(() => collectOwnAddresses(emailSettings.accounts), [emailSettings.accounts])
+  const labelOf = useMemo(() => buildMailLabels(emails, ownAddresses), [emails, ownAddresses])
+  const answered = useMemo(() => {
+    const { of } = buildAnswers(emails, ownAddresses)
+    return (mail: EmailMessage): boolean => of(mail) === 'me'
+  }, [emails, ownAddresses])
+  // Ein Symbol je Mail: was sie von mir will. Blass: eine Bitte in einer Kopie oder einem Verteiler.
+  // Die Worte stehen im Hinweis.
   const mailSign = (email: EmailMessage): { hint: string; sign: React.ReactElement | null } => {
     const now = new Date()
     const label = labelOf(email, now)
@@ -372,20 +377,20 @@ export const InboxPanel: React.FC<InboxPanelProps> = ({ onClose }) => {
     }
     const direct = label.role === 'direct'
     const settled = label.state === 'answered' || label.state === 'team' || label.state === 'handled'
-    const when = label.date && !settled ? new Date(`${label.date}T12:00:00`).toLocaleDateString(language === 'de' ? 'de-DE' : 'en-GB', { day: 'numeric', month: 'short' }) : ''
+    const when = label.date ? new Date(`${label.date}T12:00:00`).toLocaleDateString(language === 'de' ? 'de-DE' : 'en-GB', { day: 'numeric', month: 'short' }) : ''
     const words = label.role === 'direct' ? [] : [t(`inbox.label.${label.role}`)]
     if (direct || label.state !== 'read') words.push(t(!direct && label.state === 'reply' ? 'inbox.label.asks' : `inbox.label.${label.state}`))
     if (when) words.push(t('inbox.label.until', { when }))
     const below = reason?.kind === 'reply' || reason?.kind === 'due'
     const hint = [`${words.join(' · ').replace(/\.$/, '')}.`, t(`inbox.label.${label.role}Hint`), below ? t('inbox.reason.belowHint') : ''].filter(Boolean).join(' ')
     const icon = settled ? <IconCheck size={14} />
-      : direct && label.state === 'reply' ? <IconReply size={14} />
-        : direct && label.state === 'task' ? <IconTask size={20} /> : null
+      : label.state === 'reply' ? <IconReply size={14} />
+        : label.state === 'task' ? <IconTask size={direct ? 20 : 16} /> : null
     if (!icon && !when) return { hint, sign: null }
     return {
       hint,
       sign: (
-        <span className={`inbox-sign ${settled ? 'settled' : label.state}`} role="img" aria-label={hint} title={hint}>
+        <span className={`inbox-sign ${settled ? 'settled' : direct ? label.state : 'aside'}`} role="img" aria-label={hint} title={hint}>
           {icon && <i>{icon}</i>}
           {when && <small>{when}</small>}
         </span>

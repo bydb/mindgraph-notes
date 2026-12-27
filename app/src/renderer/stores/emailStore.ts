@@ -2,7 +2,8 @@ import { effectiveModuleModel } from '../../shared/localServer'
 import { create } from 'zustand'
 import type { EmailMessage, EmailFilter, EmailFetchResult, EmailFolder, ComposeEmail, EmailSendResult, ComposeAttachment } from '../../shared/types'
 import { isSentMail } from '../../shared/emailRelevance'
-import { answeredIds, visibleReason } from '../../shared/emailVisibility'
+import { buildAnswers } from '../../shared/emailLabel'
+import { visibleReason } from '../../shared/emailVisibility'
 import { collectOwnAddresses, collectReplyAllRecipients, replyAllAddedAddresses, resolveReplyAccountId, resolveReplyTarget } from '../../shared/emailReply'
 import { emailMatchesQuery } from '../../shared/emailSearch'
 import { inlineTokensToPlainText, sendableAttachments, splitInlineAttachments } from '../../shared/emailInlineImages'
@@ -23,14 +24,14 @@ import { enforceSignoff } from '../../shared/emailSignoff'
 // (real, 25.09.2026). Deshalb: höchstens ein Vorgang läuft, höchstens einer
 // wartet. Wer während eines Laufs speichern will, hängt sich an den wartenden an;
 // der liest den Zustand erst beim Start und nimmt damit alle Änderungen mit.
-const saveInFlight = new Map<string, Promise<void>>()
-const saveQueued = new Map<string, Promise<void>>()
+const saveInFlight = new Map<string, Promise<boolean>>()
+const saveQueued = new Map<string, Promise<boolean>>()
 
-function scheduleSave(vaultPath: string, run: () => Promise<void>): Promise<void> {
+function scheduleSave(vaultPath: string, run: () => Promise<boolean>): Promise<boolean> {
   const queued = saveQueued.get(vaultPath)
   if (queued) return queued
-  const start = (): Promise<void> => {
-    const p: Promise<void> = run().finally(() => {
+  const start = (): Promise<boolean> => {
+    const p: Promise<boolean> = run().finally(() => {
       if (saveInFlight.get(vaultPath) === p) saveInFlight.delete(vaultPath)
     })
     saveInFlight.set(vaultPath, p)
@@ -40,7 +41,7 @@ function scheduleSave(vaultPath: string, run: () => Promise<void>): Promise<void
   if (!current) return start()
   // Auch nach einem Fehler des laufenden Vorgangs starten — sonst bliebe der wartende
   // (und jeder, der sich daran hängt) für immer stehen.
-  const startQueued = (): Promise<void> => {
+  const startQueued = (): Promise<boolean> => {
     saveQueued.delete(vaultPath)
     return start()
   }
@@ -103,7 +104,8 @@ interface EmailState {
 
   // Actions
   loadEmails: (vaultPath: string, skipAutoActions?: boolean) => Promise<void>
-  saveEmails: (vaultPath: string) => Promise<void>
+  /** `false`: nicht auf der Platte angekommen. */
+  saveEmails: (vaultPath: string) => Promise<boolean>
   /** Konflikt auflösen: den Stand von der Platte übernehmen und die eigenen,
    *  nicht gespeicherten Änderungen aufgeben. Nur auf ausdrücklichen Wunsch —
    *  deshalb gibt es dafür einen Knopf und keinen Automatismus. */
@@ -122,7 +124,7 @@ interface EmailState {
   setFilter: (filter: Partial<EmailFilter>) => void
   setSelectedEmail: (id: string | null) => void
   updateUnreadRelevantCount: () => void
-  markReplyHandled: (vaultPath: string, emailId: string, handled: boolean) => Promise<void>
+  markReplyHandled: (vaultPath: string, emailId: string, handled: boolean) => Promise<boolean>
   markWorkflowRun: (vaultPath: string, emailId: string, workflowId: string, runId: string) => Promise<void>
   setEmailProject: (vaultPath: string, emailId: string, folderRel: string | null) => Promise<void>
   // Compose actions
@@ -430,7 +432,12 @@ export const useEmailStore = create<EmailState>()((set, get) => ({
 
   saveEmails: (vaultPath: string) => scheduleSave(vaultPath, async () => {
     try {
-      const { emails, lastFetchedAt, storeRevision, storeConflict } = get()
+      const { emails, emailsVaultPath, lastFetchedAt, storeRevision, storeConflict } = get()
+      // Inzwischen ein anderer Vault geladen: dessen Mails gehören nicht in diese Datei.
+      if (emailsVaultPath && emailsVaultPath !== vaultPath) {
+        console.warn('[EmailStore] Speichern übersprungen — inzwischen ist ein anderer Vault geladen.')
+        return false
+      }
       const result = await window.electronAPI.emailSave(vaultPath, { emails, lastFetchedAt }, storeRevision)
 
       if (result?.success) {
@@ -442,7 +449,7 @@ export const useEmailStore = create<EmailState>()((set, get) => ({
         if (result.merged) {
           await get().loadEmails(vaultPath, true)
         }
-        return
+        return true
       }
 
       if (result?.conflict) {
@@ -458,12 +465,14 @@ export const useEmailStore = create<EmailState>()((set, get) => ({
           }
         })
         console.warn('[EmailStore] Speichern abgelehnt — Mailliste wurde von anderer Stelle geändert.')
-        return
+        return false
       }
 
       console.error('[EmailStore] Failed to save emails:', redactForLog(result?.error))
+      return false
     } catch (error) {
       console.error('[EmailStore] Failed to save emails:', redactForLog(error))
+      return false
     }
   }),
 
@@ -757,7 +766,8 @@ export const useEmailStore = create<EmailState>()((set, get) => ({
       : null
 
     const now = new Date()
-    const answered = activeFilter.onlyRelevant ? answeredIds(emails) : null
+    const answers = activeFilter.onlyRelevant ? buildAnswers(emails, collectOwnAddresses(emailSettings.accounts)) : null
+    const answered = answers && ((mail: EmailMessage): boolean => answers.of(mail) === 'me')
 
     return emails.filter((email) => {
       if (displayCutoff && email.date && email.date < displayCutoff) {
@@ -953,7 +963,8 @@ export const useEmailStore = create<EmailState>()((set, get) => ({
     const { emails } = get()
     const { email: emailSettings } = useUIStore.getState()
 
-    const answered = answeredIds(emails)
+    const answers = buildAnswers(emails, collectOwnAddresses(emailSettings.accounts))
+    const answered = (mail: EmailMessage): boolean => answers.of(mail) === 'me'
     const now = new Date()
 
     // Ungeprüfte zählen noch nicht mit: sonst spränge der Zähler bei jedem Abruf hoch und wieder herunter.
@@ -984,7 +995,7 @@ export const useEmailStore = create<EmailState>()((set, get) => ({
       }
     })
     set({ emails: next })
-    await get().saveEmails(vaultPath)
+    return get().saveEmails(vaultPath)
   },
 
   // Exactly-once-Marker für Workflow-Auslösung (Decision #5).

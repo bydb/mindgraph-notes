@@ -1697,7 +1697,7 @@ const App: React.FC = () => {
               {((viewMode === 'editor' && (textSplitEnabled || overduePanelOpen || tagsPanelOpen || (smartConnectionsOpen && smartConnectionsEnabled) || (notesChatOpen && notesChatEnabled) || (flashcardsPanelOpen && flashcardsEnabled) || inboxPanelOpen || agentPanelOpen || (semanticScholarOpen && semanticScholarEnabled))) || (viewMode === 'canvas' && (overduePanelOpen || tagsPanelOpen || (smartConnectionsOpen && smartConnectionsEnabled) || (notesChatOpen && notesChatEnabled) || (flashcardsPanelOpen && flashcardsEnabled) || inboxPanelOpen || agentPanelOpen || (semanticScholarOpen && semanticScholarEnabled)))) && (
                 <div className="editor-panel editor-panel-secondary" style={{ flex: `0 0 ${100 - textSplitPosition}%`, order: viewMode === 'canvas' ? 3 : undefined }}>
                   {overduePanelOpen ? (
-                    <OverduePanel onClose={() => setOverduePanelOpen(false)} onOpenInbox={() => { setOverduePanelOpen(false); setInboxPanelOpen(true) }} />
+                    <OverduePanel key={vaultPath} onClose={() => setOverduePanelOpen(false)} onOpenInbox={() => { setOverduePanelOpen(false); setInboxPanelOpen(true) }} />
                   ) : tagsPanelOpen ? (
                     <TagsPanel onClose={() => setTagsPanelOpen(false)} />
                   ) : (smartConnectionsOpen && smartConnectionsEnabled) ? (

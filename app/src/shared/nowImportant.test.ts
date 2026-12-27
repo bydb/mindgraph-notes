@@ -73,11 +73,52 @@ describe('Jetzt wichtig', () => {
     expect(run([task('Unterlagen schicken', 2, 'a')], mails).rows).toHaveLength(1)
   })
 
-  it('Gleichlautendes aus zwei Verläufen wird eine Zeile, beide Aufgaben bleiben', () => {
-    const { rows } = run([task('Rechnungsportal Zugang einrichten', 1, 'a'), task('Zugang Rechnungsportal einrichten', 2, 'b')], [mail('a', -3), mail('b', -2)])
+  it('Gleichlautendes desselben Absenders mit gleicher Frist wird eine Zeile, beide Aufgaben bleiben', () => {
+    const from = { name: 'Amt', address: 'amt@schule.example' }
+    const { rows } = run([task('Rechnungsportal Zugang einrichten', 1, 'a'), task('Zugang Rechnungsportal einrichten', 1, 'b')], [mail('a', -3, { from }), mail('b', -2, { from })])
     expect(rows).toHaveLength(1)
     expect(rows[0].tasks).toHaveLength(2)
     expect(rows[0].waiting).toHaveLength(2)
+  })
+
+  it('verschiedene Nummern, Absender oder Fristen bleiben getrennt', () => {
+    const from = { name: 'Amt', address: 'amt@schule.example' }
+    const same = [mail('a', -3, { from }), mail('b', -2, { from })]
+    expect(run([task('Raum 101 buchen', 1, 'a'), task('Raum 202 buchen', 1, 'b')], same).rows).toHaveLength(2)
+    expect(run([task('Raum Nord buchen', 1, 'a'), task('Raum Nord buchen', 2, 'b')], same).rows).toHaveLength(2)
+    expect(run([task('Raum Nord buchen', 1, 'a'), task('Raum Nord buchen', 1, 'b')], [mail('a', -3), mail('b', -2)]).rows).toHaveLength(2)
+  })
+
+  it('eine wartende Mail fehlt nie, auch wenn ihre Aufgabe unten steht', () => {
+    const seven = ['Alpha', 'Beta', 'Gamma', 'Delta', 'Epsilon', 'Zeta', 'Eta'].map(x => task(x, 0))
+    const { rows, moreMails } = run([...seven, task('Liste senden', 5, 'a')], [mail('a', -2)])
+    expect(rows.some(r => r.waiting.length > 0)).toBe(false)
+    expect(moreMails.map(m => m.mail.id)).toEqual(['a@x'])
+    // Zurückgestellt, danach kommt eine fristlose Aufgabe im selben Verlauf dazu.
+    const later = postponeRow(run([], [mail('a', -2)]).rows[0], emptyTriage(), NOW)
+    expect(run([task('Irgendwann ansehen', null, 'a')], [mail('a', -2)], later.state).moreMails).toHaveLength(1)
+  })
+
+  it('nach Später kommt der Vorgang vollständig zurück', () => {
+    const mails = [mail('a', -1)]
+    const tasks = [task('Heute senden', 0, 'a')]
+    const later = postponeRow(run(tasks, mails).rows[0], emptyTriage(), NOW)
+    const [row] = run(tasks, mails, later.state, later.until).rows
+    expect([row.tasks.length, row.waiting.length]).toEqual([1, 1])
+  })
+
+  it('eine früher geschriebene, erst danach abgeholte Mail holt den Vorgang zurück', () => {
+    const mails = [mail('a', -1)]
+    const later = postponeRow(run([], mails).rows[0], emptyTriage(), NOW)
+    const late = mail('b', 0, { inReplyTo: 'a@x', date: new Date(NOW - 1000).toISOString(), fetchedAt: new Date(NOW + 1000).toISOString() })
+    expect(run([], [...mails, late], later.state, NOW + 2000).rows).toHaveLength(1)
+  })
+
+  it('zweimal derselbe Text in einer Notiz: Später trifft nur die eine', () => {
+    const [x, y] = [task('Anrufen', 0), task('Anrufen', 0, undefined, { line: 2, nth: 1 })]
+    const [first] = run([x, y]).rows
+    const left = run([x, y], [], postponeRow(first, emptyTriage(), NOW).state).rows
+    expect(left.map(r => r.tasks[0])).toEqual([first.tasks[0] === x ? y : x])
   })
 
   it('gleiche Frist allein verbindet zwei Verläufe nicht', () => {

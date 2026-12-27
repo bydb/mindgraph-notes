@@ -33,6 +33,7 @@ interface TaskEntry extends ExtractedTask {
   source?: TaskSource
   /** Kennung der Mail, wenn die Aufgabe aus einer Mail-Notiz stammt. */
   emailId?: string
+  nth?: number
 }
 
 interface OverduePanelProps {
@@ -452,7 +453,7 @@ function ratingOf(emails: EmailMessage[]): string {
   let rating = ratingCache.get(emails)
   if (rating === undefined) {
     ratingCache.set(emails, rating = emails.map(({ analysis: a, flags }) =>
-      `${a?.relevanceScore ?? ''},${a?.needsReply ? 1 : 0},${a?.replyHandled ? 1 : 0},${flags?.includes('\\Answered') ? 1 : 0}`).join('\n'))
+      `${a?.summary ?? ''}${JSON.stringify(a?.suggestedActions ?? '')}${a?.relevanceScore ?? ''},${a?.needsReply ? 1 : 0},${a?.replyHandled ? 1 : 0},${flags?.includes('\\Answered') ? 1 : 0}`).join('\n'))
   }
   return rating
 }
@@ -489,7 +490,7 @@ export const OverduePanel: React.FC<OverduePanelProps> = ({ onClose, onOpenInbox
   const [editingKey, setEditingKey] = useState<string | null>(null)
   useEffect(() => { setOpenThreads(new Set()); setShowAllUndated(false) }, [vaultPath])
   // Entscheidungen aus „Einteilen“: nur auf diesem Gerät, die Notizen bleiben unberührt.
-  const [triage, setTriage] = useState<TriageState>(emptyTriage)
+  const [triage, setTriage] = useState<TriageState>(() => vaultPath ? parseTriage(localStorage.getItem(triageStorageKey(vaultPath))) : emptyTriage())
   const [triageOpen, setTriageOpen] = useState(false)
   useEffect(() => {
     setTriage(vaultPath ? parseTriage(localStorage.getItem(triageStorageKey(vaultPath))) : emptyTriage())
@@ -591,11 +592,16 @@ export const OverduePanel: React.FC<OverduePanelProps> = ({ onClose, onOpenInbox
         const taskSummary = extractTasks(content)
         const source = readTaskSource(content)
         const emailId = source?.emailId
+        const seen = new Map<string, number>()
         for (const task of taskSummary.tasks) {
+          // Auch Erledigte zählen mit, sonst rückten die übrigen beim Abhaken auf.
+          const nth = seen.get(task.text) ?? 0
+          seen.set(task.text, nth + 1)
           // Alle unerledigten (auch ohne Datum — Inbox-artige Tasks sollen sichtbar sein)
           if (!task.completed) {
             tasks.push({
               ...task,
+              nth,
               noteId: note.id,
               noteTitle: note.title,
               notePath: note.path,
@@ -626,7 +632,8 @@ export const OverduePanel: React.FC<OverduePanelProps> = ({ onClose, onOpenInbox
 
   const { replyTo } = useMemo(
     () => buildReplyLookup(threadLinks ? useEmailStore.getState().emails : [], collectOwnAddresses(email.accounts)),
-    [threadLinks, email.accounts])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [threadLinks, mailRating, email.accounts])
 
   const replyToTask = useCallback((task: TaskEntry) => task.source && replyTo(task.source), [replyTo])
 
@@ -683,7 +690,8 @@ export const OverduePanel: React.FC<OverduePanelProps> = ({ onClose, onOpenInbox
       })
     }
     return (emailId: string) => infos.get(normalizeMessageId(emailId))
-  }, [threadLinks, threadOf, triageOpen])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [threadLinks, mailRating, threadOf, triageOpen])
 
   const threadMails = useMemo(() => {
     const threads = new Map<string, EmailMessage[]>()
@@ -770,6 +778,8 @@ export const OverduePanel: React.FC<OverduePanelProps> = ({ onClose, onOpenInbox
     const write = async (from: string, to: string): Promise<boolean> => {
       const result = await window.electronAPI.tasksUpdateLine({ vaultPath, relativePath: task.notePath, lineIndex: task.line, expectedOldLine: from, newLine: to })
       if (!result.success) return false
+      // Vault inzwischen gewechselt: die Zeile ist geschrieben, die Anzeige gehört schon einem anderen.
+      if (useNotesStore.getState().vaultPath !== vaultPath) return true
       try {
         updateNote(task.noteId, { content: await window.electronAPI.readFile(`${vaultPath}/${task.notePath}`) as string })
       } catch { /* das Neuladen fängt es auf */ }
@@ -986,6 +996,8 @@ export const OverduePanel: React.FC<OverduePanelProps> = ({ onClose, onOpenInbox
     )
   }
 
+  const shortDay = (d: string | number): string => new Date(d).toLocaleDateString(language === 'de' ? 'de-DE' : 'en-GB', { day: 'numeric', month: 'short' })
+  const nothingOpen = allTasks.length === 0 && nowRows.length === 0 && moreMails.length === 0
   const restCount = allTasks.length - nowRows.reduce((n, row) => n + row.tasks.length, 0) + moreMails.length
 
   return (
@@ -1079,19 +1091,9 @@ export const OverduePanel: React.FC<OverduePanelProps> = ({ onClose, onOpenInbox
             <div className="overdue-spinner"></div>
             <p>{t('overdue.loading')}</p>
           </div>
-        ) : allTasks.length === 0 && nowRows.length === 0 && moreMails.length === 0 ? (
-          <div className="overdue-empty">
-            <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/>
-              <polyline points="22 4 12 14.01 9 11.01"/>
-            </svg>
-            <p>{t('overdue.noAppointments')}</p>
-            <span>{t('overdue.allDone')}</span>
-          </div>
         ) : (
           <>
             <NowList
-              key={vaultPath}
               rows={nowRows}
               state={triage}
               onState={saveTriage}
@@ -1100,8 +1102,19 @@ export const OverduePanel: React.FC<OverduePanelProps> = ({ onClose, onOpenInbox
               onOpenMail={openMail}
               onOpenNote={handleOpenNote}
               onDone={handleTriageDone}
-              onHandled={async (mail, handled) => { if (vaultPath) await useEmailStore.getState().markReplyHandled(vaultPath, mail.id, handled) }}
+              onHandled={async (mail, handled) => !!vaultPath && useEmailStore.getState().markReplyHandled(vaultPath, mail.id, handled)}
+              quiet={nothingOpen}
             />
+            {nothingOpen && (
+              <div className="overdue-empty">
+                <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/>
+                  <polyline points="22 4 12 14.01 9 11.01"/>
+                </svg>
+                <p>{t('overdue.noAppointments')}</p>
+                <span>{t('overdue.allDone')}</span>
+              </div>
+            )}
             {restCount > 0 && (
               <button type="button" className="now-rest" aria-expanded={restOpen} onClick={() => setRestOpen(v => !v)}>
                 {restOpen ? t('now.restHide') : t('now.rest', { count: restCount })}
@@ -1134,10 +1147,10 @@ export const OverduePanel: React.FC<OverduePanelProps> = ({ onClose, onOpenInbox
                       <span className="overdue-section-count undated">{moreMails.length}</span>
                     </div>
                     <div className="now-mails">
-                      {moreMails.map(row => row.mail && (
-                        <button key={row.key} type="button" onClick={() => openMail(row.mail!)}>
-                          {row.topic}
-                          <small>{row.mail.from.name || row.mail.from.address} · {new Date(row.mail.date).toLocaleDateString(language === 'de' ? 'de-DE' : 'en-GB', { day: 'numeric', month: 'short' })}{row.until ? ` · ${t('now.parked', { when: new Date(row.until).toLocaleDateString(language === 'de' ? 'de-DE' : 'en-GB', { day: 'numeric', month: 'short' }) })}` : ''}</small>
+                      {moreMails.map(({ mail, until }) => (
+                        <button key={mail.id} type="button" onClick={() => openMail(mail)}>
+                          {mail.subject}
+                          <small>{mail.from.name || mail.from.address} · {shortDay(mail.date)}{until ? ` · ${t('now.parked', { when: shortDay(until) })}` : ''}</small>
                         </button>
                       ))}
                     </div>

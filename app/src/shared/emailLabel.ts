@@ -47,11 +47,44 @@ function repliedBySubject(mails: EmailMessage[]): Set<string> {
   return found
 }
 
-export function buildMailLabels(mails: EmailMessage[], ownAddresses: Iterable<string>): (mail: EmailMessage, now: Date) => MailLabel | null {
+export interface Answers {
+  /** Eigene Adressen: Konten und Absender gesendeter Mails. */
+  own: ReadonlySet<string>
+  /** `me`: selbst beantwortet; `team`: jemand anders aus dem Haus. Weiterleiten zählt nicht. */
+  of: (mail: EmailMessage) => 'me' | 'team' | null
+}
+
+const answersCache = new WeakMap<EmailMessage[], { key: string; answers: Answers }>()
+
+/** Die eine Prüfung für Symbol, „Nur relevante“ und Zähler — zwei verschiedene widersprachen sich in der Liste. */
+export function buildAnswers(mails: EmailMessage[], ownAddresses: Iterable<string>): Answers {
   const own = new Set([...ownAddresses].map(a => a.trim().toLowerCase()))
+  const key = [...own].sort().join(' ')
+  const cached = answersCache.get(mails)
+  if (cached?.key === key) return cached.answers
   for (const mail of mails) if (isSentMail(mail) && low(mail.from)) own.add(low(mail.from))
   const { replyTo } = buildReplyLookup(mails, own)
   const bySubject = repliedBySubject(mails)
+  const known = new Map<EmailMessage, 'me' | 'team' | null>()
+  const find = (mail: EmailMessage): 'me' | 'team' | null => {
+    if (bySubject.has(normalizeMessageId(mail.id)) || mail.flags?.includes('\\Answered')) return 'me'
+    const reply = replyTo({ emailId: mail.id, title: mail.subject, date: mail.date.slice(0, 10), addresses: [low(mail.from)] })
+    return reply ? (reply.own ? 'me' : 'team') : null
+  }
+  const answers: Answers = {
+    own,
+    of: mail => {
+      let answer = known.get(mail)
+      if (answer === undefined) known.set(mail, answer = find(mail))
+      return answer
+    }
+  }
+  answersCache.set(mails, { key, answers })
+  return answers
+}
+
+export function buildMailLabels(mails: EmailMessage[], ownAddresses: Iterable<string>): (mail: EmailMessage, now: Date) => MailLabel | null {
+  const { own, of } = buildAnswers(mails, ownAddresses)
 
   const roleOf = (mail: EmailMessage): MailLabel['role'] => {
     // Ohne bekannte eigene Adresse lässt sich nichts behaupten — dann wie direkt angeschrieben.
@@ -71,9 +104,8 @@ export function buildMailLabels(mails: EmailMessage[], ownAddresses: Iterable<st
     const open = (state: MailLabel['state']): MailLabel => ({ role, state, ...(date ? { date } : {}) })
     if (analysis.replyHandled) return { role, state: 'handled' }
     if (!analysis.needsReply && !hasTask) return { role, state: 'read' }
-    if (bySubject.has(normalizeMessageId(mail.id)) || mail.flags?.includes('\\Answered')) return open('answered')
-    const reply = replyTo({ emailId: mail.id, title: mail.subject, date: mail.date.slice(0, 10), addresses: [low(mail.from)] })
-    if (reply) return open(reply.own ? 'answered' : 'team')
+    const answer = of(mail)
+    if (answer) return open(answer === 'me' ? 'answered' : 'team')
     return open(analysis.needsReply ? 'reply' : 'task')
   }
 }

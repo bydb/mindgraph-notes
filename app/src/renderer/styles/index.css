@@ -13390,6 +13390,7 @@ details.callout[open] > summary.callout-title .callout-fold-indicator::after {
 .inbox-sign.reply i { background: var(--accent-color); color: var(--bg-primary); }
 .inbox-sign.task i { color: var(--accent-color); }
 .inbox-sign small { font-size: 10px; white-space: nowrap; color: var(--text-secondary); }
+.inbox-sign.aside i { opacity: 0.6; }
 .inbox-sign.unchecked { width: 12px; height: 12px; margin: 6px 0; border: 1.5px dashed var(--text-muted); border-radius: 50%; }
 
 .inbox-email-indicators {
@@ -24419,6 +24420,7 @@ body.presentation-mode *::after {
 .now-list button:focus-visible, .now-rest:focus-visible, .now-mails button:focus-visible { outline: 2px solid var(--accent-color); outline-offset: 2px; }
 .now-empty { padding: 12px 0; font-size: 13px; color: var(--text-secondary); }
 .now-message { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; padding: 8px 12px; border-radius: var(--radius-md); background: var(--accent-subtle); font-size: 12px; overflow-wrap: anywhere; }
+.now-message.is-error { background: color-mix(in srgb, var(--color-danger) 12%, transparent); }
 .now-message button { flex: none; border: none; background: transparent; color: var(--accent-color); font-weight: 600; }
 .now-row { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; margin-bottom: 8px; padding: 12px 14px; border: 1px solid var(--border-color); border-radius: var(--radius-md); background: var(--bg-secondary); font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
 .now-row .now-topic, .now-row .now-task { padding: 0; border: none; background: transparent; text-align: left; }

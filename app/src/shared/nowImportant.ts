@@ -22,7 +22,12 @@ export interface NowRow<T> {
   mail?: EmailMessage
   /** Jüngste Mail des Verlaufs, auch eine eigene. */
   latest?: EmailMessage
-  /** Zurückgestellt bis — nur bei Einträgen in `moreMails`. */
+}
+
+/** Wartende Mail, die oben nicht steht. */
+export interface MoreMail {
+  mail: EmailMessage
+  /** Zurückgestellt bis. */
   until?: number
 }
 
@@ -71,9 +76,23 @@ function tierOf(task: TriageTask, role: MailLabel['role'], reply: TaskReply | un
   return days < 0 && days >= -60 ? 4 : null
 }
 
+/** Wann eine Mail da war. Spät abgeholte zählen ab dem Abruf, aber nur frische: ein Neuabruf ist keine neue Post. */
+const arrivedAt = (mail: EmailMessage, since: number): number =>
+  since - time(mail) < 2 * DAY ? Math.max(time(mail), new Date(mail.fetchedAt).getTime() || 0) : time(mail)
+
+const numbers = (text: string): string => (text.match(/\d+/g) ?? []).join(' ')
+
+/** Dieselbe Sache in zwei Verläufen: gleicher Absender, gleiche Frist, gleiche Zahlen und fast gleicher Wortlaut. */
+function sameMatter<T extends TriageTask>(a: NowRow<T>, b: NowRow<T>): boolean {
+  const [x, y] = [a.tasks[0], b.tasks[0]]
+  const [from, other] = [a, b].map(row => (row.mail?.from.address || '').trim().toLowerCase())
+  return !!from && from === other && !!x.dueDate && !!y.dueDate && x.dueDate.toDateString() === y.dueDate.toDateString() &&
+    numbers(x.text) === numbers(y.text) && sameWording(x, y)
+}
+
 interface Ranked<T> extends NowRow<T> { tier: number; critical: boolean; near: number; score: number }
 
-export function buildNow<T extends TriageTask>({ tasks, mails, state, now, threadOf, labelOf, replyTo }: NowInput<T>): { rows: NowRow<T>[]; moreMails: NowRow<T>[] } {
+export function buildNow<T extends TriageTask>({ tasks, mails, state, now, threadOf, labelOf, replyTo }: NowInput<T>): { rows: NowRow<T>[]; moreMails: MoreMail[] } {
   const today = new Date(now)
   const threads = new Map<string, { mails: EmailMessage[]; tasks: T[] }>()
   const thread = (key: string): { mails: EmailMessage[]; tasks: T[] } => {
@@ -91,15 +110,15 @@ export function buildNow<T extends TriageTask>({ tasks, mails, state, now, threa
   for (const task of tasks) thread(task.emailId ? `mail:${threadOf(task.emailId)}` : `task:${triageKey(task)}\n${task.line}`).tasks.push(task)
 
   const ranked: Ranked<T>[] = []
-  const parked: NowRow<T>[] = []
+  const parked: MoreMail[] = []
   for (const [key, group] of threads) {
     const sorted = [...group.mails].sort((a, b) => time(b) - time(a))
-    const lastIncoming = sorted.find(m => !isSentMail(m))
+    const incoming = sorted.filter(m => !isSentMail(m))
     /** „Später“ gilt bis zum Datum, bis zu einer geänderten Frist oder bis zu einer neuen Mail. */
     const laterEnd = (task: TriageTask): number | undefined => {
       const entry = state.entries[triageKey(task)]
       if (entry?.d !== 'later' || now >= entry.until || entry.due !== (task.dueDate?.getTime() ?? null)) return undefined
-      return lastIncoming && time(lastIncoming) > entry.at ? undefined : entry.until
+      return incoming.some(m => arrivedAt(m, entry.at) > entry.at) ? undefined : entry.until
     }
 
     const waiting = sorted.filter(m => {
@@ -123,7 +142,7 @@ export function buildNow<T extends TriageTask>({ tasks, mails, state, now, threa
       mail: active[0] ?? (open[0]?.task.emailId ? byId.get(normalizeMessageId(open[0].task.emailId)) : undefined),
       topic: topicOf((active[0] ?? sorted[0])?.subject ?? '') || open[0]?.task.noteTitle || group.tasks[0]?.noteTitle || ''
     }
-    if (waitingUntil !== undefined && open.length === 0) parked.push({ ...base, tasks: [], waiting, mail: waiting[0], until: waitingUntil })
+    if (waitingUntil !== undefined) parked.push(...waiting.map(mail => ({ mail, until: waitingUntil })))
     const tiers = [open[0]?.tier ?? null, waitTier].filter((x): x is number => x !== null)
     if (tiers.length === 0) continue
     const due = open[0]?.tier !== null ? open[0]?.task.dueDate : undefined
@@ -143,7 +162,7 @@ export function buildNow<T extends TriageTask>({ tasks, mails, state, now, threa
   const merged: Ranked<T>[] = []
   for (const row of ranked) {
     const lead = row.tasks[0]
-    const twin = lead && merged.find(m => m.tasks[0] && sameWording(m.tasks[0], lead) && !apart.has([triageKey(m.tasks[0]), triageKey(lead)].sort().join('\n\n')))
+    const twin = lead && merged.find(m => m.tasks[0] && sameMatter(m, row) && !apart.has([triageKey(m.tasks[0]), triageKey(lead)].sort().join('\n\n')))
     if (!twin) { merged.push({ ...row }); continue }
     twin.tasks = [...twin.tasks, ...row.tasks]
     twin.waiting = [...twin.waiting, ...row.waiting]
@@ -153,8 +172,8 @@ export function buildNow<T extends TriageTask>({ tasks, mails, state, now, threa
   const strip = ({ key, topic, tasks: t, waiting, mail, latest }: Ranked<T>): NowRow<T> => ({ key, topic, tasks: t, waiting, mail, latest })
   return {
     rows: merged.slice(0, NOW_LIMIT).map(strip),
-    // Aufgaben jenseits der sieben stehen in ihren Zeitabschnitten; reine Mails hätten dort keinen Platz.
-    moreMails: [...merged.slice(NOW_LIMIT).filter(r => r.tasks.length === 0).map(strip), ...parked]
+    // Aufgaben jenseits der sieben stehen in ihren Zeitabschnitten. Dass jemand wartet, sagen die nicht.
+    moreMails: [...merged.slice(NOW_LIMIT).flatMap(r => r.waiting.map(mail => ({ mail }))), ...parked]
   }
 }
 
@@ -163,7 +182,12 @@ export function postponeRow<T extends TriageTask>(row: NowRow<T>, state: TriageS
   const [lead, ...rest] = [...row.tasks, ...row.waiting.map(mailTask)] as TriageTask[]
   if (!lead) return { state, until: now }
   const card: TriageCard<TriageTask> = { key: row.key, lead, rest, known: [], others: [], kind: 'mail', pushes: state.entries[triageKey(lead)]?.pushes ?? 0 }
-  return { state: decide(state, card, 'later', now, { sender: row.mail?.from.address }), until: laterUntil(card, now) }
+  const until = laterUntil(card, now)
+  const next = decide(state, card, 'later', now, { sender: row.mail?.from.address })
+  // Ein Termin für alles: sonst käme die Aufgabe heute zurück und die Mail dazu erst nächste Woche.
+  const entries = { ...next.entries }
+  for (const key of [lead, ...rest].map(triageKey)) entries[key] = { ...entries[key], until }
+  return { state: { ...next, entries }, until }
 }
 
 export const finishTasks = <T extends TriageTask>(row: NowRow<T>, done: T[], state: TriageState, now: number): TriageState =>
