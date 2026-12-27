@@ -20,6 +20,7 @@ import { EventDraftCard } from './EventDraftCard'
 import { localDateString, localDateToAllDayIso, type CalendarEventDraft } from '../../../shared/calendarEvent'
 import { CLOUD_PROVIDER_META, cloudProviderForSentinel, isCloudProviderReady } from '../../../shared/llmBackend'
 import { effectiveModuleModel } from '../../../shared/localServer'
+import { answeredIds, visibleReason } from '../../../shared/emailVisibility'
 
 const isMac = window.electronAPI.platform === 'darwin'
 
@@ -127,7 +128,7 @@ interface InboxPanelProps {
 }
 
 export const InboxPanel: React.FC<InboxPanelProps> = ({ onClose }) => {
-  const { t } = useTranslation()
+  const { t, language } = useTranslation()
   const { vaultPath } = useNotesStore()
   const {
     isFetching,
@@ -356,6 +357,14 @@ export const InboxPanel: React.FC<InboxPanelProps> = ({ onClose }) => {
   }, [accountIds, loadFolders])
 
   const filteredEmails = getFilteredEmails()
+  const answered = useMemo(() => answeredIds(emails), [emails])
+  // Steht eine Mail trotz niedriger Punktzahl in der Liste, muss dabeistehen, warum.
+  const reasonChip = (email: EmailMessage): React.ReactElement | null => {
+    const reason = visibleReason(email, emailSettings.relevanceThreshold, answered, new Date())
+    if (!reason || reason.kind === 'relevant') return null
+    const when = reason.kind === 'due' ? new Date(`${reason.date}T12:00:00`).toLocaleDateString(language === 'de' ? 'de-DE' : 'en-GB', { day: 'numeric', month: 'short' }) : ''
+    return <span className={`inbox-reason ${reason.kind}`} title={t(reason.kind === 'unchecked' ? 'inbox.reason.uncheckedHint' : 'inbox.reason.belowHint')}>{t(`inbox.reason.${reason.kind}`, { when })}</span>
+  }
 
   // Suche: über ALLE Mails (alle Ordner, ohne Relevanz-/Ungelesen-Filter) in
   // Absender, Empfänger, Betreff und Text. Vorher nur Absender+Betreff der
@@ -1760,6 +1769,7 @@ export const InboxPanel: React.FC<InboxPanelProps> = ({ onClose }) => {
                   </div>
                   <div className="inbox-email-subject">{email.subject}</div>
                   <div className="inbox-email-snippet">{email.snippet}</div>
+                  {reasonChip(email)}
                 </div>
                 <div className="inbox-email-indicators">
                   {email.analysis?.needsReply && (

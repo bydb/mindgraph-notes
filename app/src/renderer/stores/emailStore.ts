@@ -2,6 +2,7 @@ import { effectiveModuleModel } from '../../shared/localServer'
 import { create } from 'zustand'
 import type { EmailMessage, EmailFilter, EmailFetchResult, EmailFolder, ComposeEmail, EmailSendResult, ComposeAttachment } from '../../shared/types'
 import { isSentMail } from '../../shared/emailRelevance'
+import { answeredIds, visibleReason } from '../../shared/emailVisibility'
 import { collectOwnAddresses, collectReplyAllRecipients, replyAllAddedAddresses, resolveReplyAccountId, resolveReplyTarget } from '../../shared/emailReply'
 import { emailMatchesQuery } from '../../shared/emailSearch'
 import { inlineTokensToPlainText, sendableAttachments, splitInlineAttachments } from '../../shared/emailInlineImages'
@@ -755,6 +756,9 @@ export const useEmailStore = create<EmailState>()((set, get) => ({
       ? new Date(Date.now() - retainDays * 24 * 60 * 60 * 1000).toISOString()
       : null
 
+    const now = new Date()
+    const answered = activeFilter.onlyRelevant ? answeredIds(emails) : null
+
     return emails.filter((email) => {
       if (displayCutoff && email.date && email.date < displayCutoff) {
         return false
@@ -776,10 +780,9 @@ export const useEmailStore = create<EmailState>()((set, get) => ({
       // Nur relevante — rein über die User-Schwelle, NICHT über analysis.relevant:
       // das Flag ist mit der Scorer-Default-Schwelle (30) eingefroren und würde eine
       // höher gestellte Schwelle überstimmen (Liste ≠ Badge/Notiz-Erstellung).
-      if (activeFilter.onlyRelevant) {
-        if ((email.analysis?.relevanceScore ?? 0) < emailSettings.relevanceThreshold) {
-          return false
-        }
+      // Darunter bleibt sichtbar, was ungeprüft ist, eine Antwort braucht oder eine laufende Frist hat.
+      if (answered && !visibleReason(email, emailSettings.relevanceThreshold, answered, now)) {
+        return false
       }
 
       // Nur ungelesene
@@ -950,10 +953,14 @@ export const useEmailStore = create<EmailState>()((set, get) => ({
     const { emails } = get()
     const { email: emailSettings } = useUIStore.getState()
 
+    const answered = answeredIds(emails)
+    const now = new Date()
+
+    // Ungeprüfte zählen noch nicht mit: sonst spränge der Zähler bei jedem Abruf hoch und wieder herunter.
     const count = emails.filter((e) =>
       !e.flags.includes('\\Seen') &&
       e.analysis &&
-      e.analysis.relevanceScore >= emailSettings.relevanceThreshold
+      visibleReason(e, emailSettings.relevanceThreshold, answered, now)
     ).length
 
     set({ unreadRelevantCount: count })

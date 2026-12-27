@@ -28,6 +28,7 @@ paths:
 ## Empfang & Analyse (IMAP + Ollama)
 - IMAP-Abruf via `imapflow`, Parsing via `mailparser` (dynamic imports in `main/email/ipc.ts`)
 - Ollama-Analyse: Relevanz (0-100), Sentiment, Zusammenfassung, extrahierte Infos, Aufgaben, `needsReply`, `replyUrgency`
+- **„Nur relevante“ versteckt nichts Offenes (`shared/emailVisibility.ts`)**: Unter der Schwelle bleibt sichtbar, was noch nicht ausgewertet ist, eine Antwort braucht (bis beantwortet oder als erledigt markiert) oder eine laufende Frist hat (erst ab 30 Punkten, sonst käme Werbung mit Enddatum durch) — in der Liste mit Grund. 0 Punkte (Manipulationsverdacht) bleiben draußen. Nur Anzeige und Zähler; Notizen entstehen weiter erst ab der Schwelle. Neue Filter hier ergänzen, nicht in der Liste.
 - Analyse-Prompt enthält Inhalt der `Email-Instruktionen.md` aus dem Vault als Relevanzkriterien
 - Gewichtung: 1 Kriterium → 50-65%, 2 → 65-80%, 3+ oder direkte Rückfrage → 80-95%
 - Prompt-Injection-Schutz: Sanitization von Mail-Body vor Ollama-Aufruf

@@ -13385,6 +13385,9 @@ details.callout[open] > summary.callout-title .callout-fold-indicator::after {
   opacity: 0.7;
 }
 
+.inbox-reason { align-self: flex-start; width: fit-content; margin-top: 4px; padding: 1px 7px; border-radius: var(--radius-sm); background: var(--accent-subtle); color: var(--accent-color); font-size: 11px; }
+.inbox-reason.unchecked { border: 1px dashed var(--border-color); background: none; color: var(--text-secondary); }
+
 .inbox-email-indicators {
   display: flex;
   flex-direction: column;
