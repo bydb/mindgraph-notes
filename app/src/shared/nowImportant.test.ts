@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { buildMailLabels } from './emailLabel'
 import { buildThreadLookup } from './emailThreads'
-import { NOW_LIMIT, buildNow, finishTasks, postponeRow } from './nowImportant'
+import { NOW_LIMIT, buildNow, finishTasks, groupNow, postponeRow, suggestedStep } from './nowImportant'
 import { buildReplyLookup } from './taskReplies'
 import { decide, emptyTriage, type TriageState, type TriageTask } from './taskTriage'
 import type { EmailMessage } from './types'
@@ -154,5 +154,33 @@ describe('Jetzt wichtig', () => {
     const { rows } = run([t])
     const later = postponeRow(rows[0], emptyTriage(), NOW)
     expect(finishTasks(rows[0], [t], later.state, NOW).entries).toEqual({})
+  })
+})
+
+describe('Gruppen der Anzeige', () => {
+  const texts = (tasks: TriageTask[], mails: EmailMessage[] = [], state?: TriageState) =>
+    groupNow(run(tasks, mails, state).rows).map(g => `${g.id}: ${g.rows.map(r => r.tasks[0]?.text ?? r.topic).join(', ')}`)
+
+  it('Fristen nach Datum, Wartende nach Wartezeit, nichts geht verloren', () => {
+    expect(texts([task('Später', 5), task('Alt', -9), task('Morgen', 1)], [mail('a', -1), mail('b', -6)]))
+      .toEqual(['picked: ', 'due: Alt, Morgen, Später', 'waiting: Thema b, Thema a'])
+  })
+
+  it('ferne Frist mit wartender Mail steht bei den Wartenden, dringend ohne Datum bei den Fristen', () => {
+    expect(texts([task('Stellungnahme', 40, 'a'), task('Dringend', null, undefined, { isCritical: true })], [mail('a', -2)]))
+      .toEqual(['picked: ', 'due: Dringend', 'waiting: Stellungnahme'])
+  })
+
+  it('von Hand Gewähltes steht für sich', () => {
+    const chosen = task('Konzept', 50)
+    const card = { key: 'k', lead: chosen, rest: [], known: [], others: [], kind: 'single' as const, pushes: 0 }
+    expect(texts([chosen, task('Morgen', 1)], [], decide(emptyTriage(), card, 'focus', NOW))[0]).toBe('picked: Konzept')
+  })
+
+  it('nimmt den ersten verbindlichen Vorschlag der Mail', () => {
+    const m = mail('a', -1)
+    m.analysis!.suggestedActions = [{ action: 'Falls gewünscht, danken' }, { action: 'Raum bestätigen' }]
+    expect(suggestedStep(m)).toBe('Raum bestätigen')
+    expect(suggestedStep(undefined)).toBe('')
   })
 })

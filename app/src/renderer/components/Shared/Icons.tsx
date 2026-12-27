@@ -211,3 +211,17 @@ export const IconSparkle: React.FC<IconProps> = (p) => (
     <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z" />
   </svg>
 )
+
+export const IconChevronDown: React.FC<IconProps> = (p) => (
+  <svg {...svgProps(p)}>
+    <polyline points="6 9 12 15 18 9" />
+  </svg>
+)
+
+/** Von Hand gewählt. */
+export const IconPin: React.FC<IconProps> = (p) => (
+  <svg {...svgProps(p)}>
+    <path d="M9 4h6l-1 6 3 3v2H7v-2l3-3-1-6Z" />
+    <line x1="12" y1="15" x2="12" y2="21" />
+  </svg>
+)

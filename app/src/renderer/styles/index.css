@@ -47,6 +47,11 @@
   --color-danger: #dc2626;
   --danger-on: #fff;
   --color-warning: #d97706;
+  /* Als Text oder Fläche auf Weiß: die Grundfarben haben dort zu wenig Kontrast. */
+  --color-danger-strong: color-mix(in srgb, var(--color-danger) 75%, #000);
+  --color-warning-strong: color-mix(in srgb, var(--color-warning) 62%, #000);
+  --tone-on: #ffffff;
+  --text-label: color-mix(in srgb, var(--text-secondary) 85%, var(--text-primary));
   --color-success: #15803d;
   --color-info: #256fd1;
   --color-muted-accent: #8a8f98;
@@ -136,6 +141,9 @@
   --color-danger: #ff6b6b;
   --danger-on: #1a1a1a;
   --color-warning: #f59e0b;
+  --color-danger-strong: var(--color-danger);
+  --color-warning-strong: var(--color-warning);
+  --tone-on: #1a1a1a;
   --color-success: #34d399;
   --color-info: #6aa9ff;
   --color-muted-accent: #9aa3af;
@@ -173,6 +181,9 @@
     --color-danger: #ff6b6b;
     --danger-on: #1a1a1a;
     --color-warning: #f59e0b;
+    --color-danger-strong: var(--color-danger);
+    --color-warning-strong: var(--color-warning);
+    --tone-on: #1a1a1a;
     --color-success: #34d399;
     --color-info: #6aa9ff;
     --color-muted-accent: #9aa3af;
@@ -11005,9 +11016,21 @@ details.callout[open] > summary.callout-title .callout-fold-indicator::after {
   display: flex;
   flex-direction: column;
   height: 100%;
-  background: var(--bg-primary);
+  background: var(--bg-chrome);
   border-radius: var(--radius-lg) var(--radius-lg) 0 0;
 }
+
+/* Heller Grund, weiße Karten, ruhige Überschriften: wie „Jetzt wichtig“. Rot bleibt nur Überfälligem. */
+.overdue-panel .overdue-section-header { gap: 10px; margin-bottom: 6px; padding: 0 4px; border-bottom: none; }
+.overdue-panel .overdue-section-header::before { content: ''; order: 1; flex: 1; height: 1px; background: var(--border-color); }
+.overdue-panel .overdue-section[class] .overdue-section-count { order: 2; font-size: 12px; font-weight: 400; }
+.overdue-panel .overdue-section-list { gap: 5px; }
+.overdue-panel .now-row { margin-bottom: 0; }
+.overdue-panel .now-list .now-row, .overdue-panel .now-mails .now-row { margin-bottom: 5px; }
+.overdue-panel .overdue-section[class] .overdue-section-title { color: var(--text-label); font-size: 11px; letter-spacing: 0.06em; }
+.overdue-panel .overdue-section[class] .overdue-section-count { background: transparent; color: var(--text-label); padding: 0; }
+.overdue-panel .overdue-section.overdue[class] .overdue-section-title,
+.overdue-panel .overdue-section.overdue[class] .overdue-section-count { color: var(--color-danger-strong); }
 
 .overdue-panel-header {
   display: flex;
@@ -11123,87 +11146,6 @@ details.callout[open] > summary.callout-title .callout-fold-indicator::after {
   gap: 8px;
 }
 
-/* Chrome (Hintergrund/Rahmen/Radius/Hover) kommt aus .panel-card. */
-.overdue-item {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 10px 12px;
-  cursor: pointer;
-}
-
-/* Dringlichkeits-Punkt mit der ersten Zeile (Checkbox) ausrichten. */
-.overdue-item > .panel-dot {
-  margin-top: 6px;
-}
-
-.overdue-item-checkbox {
-  flex-shrink: 0;
-  width: 16px;
-  height: 16px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--text-muted);
-  margin-top: 2px;
-}
-
-.overdue-item-checkbox svg {
-  width: 14px;
-  height: 14px;
-}
-
-.overdue-item-content {
-  flex: 1;
-  min-width: 0;
-}
-
-.overdue-item-text {
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--text-primary);
-  line-height: 1.4;
-  margin-bottom: 2px;
-}
-
-.overdue-item-meta {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px 6px;
-  font-size: 11px;
-  color: var(--text-muted);
-}
-
-.overdue-item-note {
-  color: var(--text-muted);
-}
-
-.overdue-item-separator {
-  opacity: 0.5;
-}
-
-.overdue-item-date {
-  color: var(--color-danger);
-  font-weight: 500;
-  opacity: 0.9;
-}
-
-/* Kritisch-Marker dezent (kein gefüllter roter Coin): subtiler Token-Chip. */
-.overdue-item-critical {
-  flex-shrink: 0;
-  width: 18px;
-  height: 18px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: color-mix(in srgb, var(--color-danger) 15%, transparent);
-  color: var(--color-danger);
-  font-weight: 700;
-  font-size: 12px;
-  border-radius: 50%;
-}
-
 /* Overdue Button - Override active styling when has overdue */
 .overdue-btn.active {
   background-color: var(--bg-secondary);
@@ -11220,37 +11162,9 @@ details.callout[open] > summary.callout-title .callout-fold-indicator::after {
 
 /* ============ Aufgaben & Termine: Erweiterte UI ============ */
 
-/* Checkbox als interaktiver Button */
-.overdue-item .overdue-item-checkbox {
-  padding: 0;
-  background: transparent;
-  border: none;
-  cursor: pointer;
-  color: var(--text-muted);
-}
-
-.overdue-item .overdue-item-checkbox:hover {
-  color: var(--accent-color, #4a9eff);
-}
-
-.overdue-item.completed .overdue-item-text {
-  text-decoration: line-through;
-  opacity: 0.6;
-}
-
 .overdue-item.saving {
   opacity: 0.6;
   pointer-events: none;
-}
-
-.overdue-item {
-  cursor: default;
-}
-
-.overdue-item-row {
-  display: flex;
-  align-items: center;
-  margin-bottom: 2px;
 }
 
 .overdue-inline-input {
@@ -11266,47 +11180,7 @@ details.callout[open] > summary.callout-title .callout-fold-indicator::after {
   outline: none;
 }
 
-.overdue-item-text {
-  cursor: text;
-  padding: 2px 4px;
-  border-radius: 4px;
-  display: inline-block;
-  width: 100%;
-}
-
-.overdue-item-text:hover {
-  background: var(--bg-primary);
-}
-
-.overdue-item-empty {
-  color: var(--text-muted);
-  font-style: italic;
-}
-
 /* Datum-Editor */
-.overdue-item-date-btn {
-  background: transparent;
-  border: 1px dashed var(--border-color);
-  color: var(--text-muted);
-  padding: 1px 6px;
-  border-radius: 10px;
-  font-size: 11px;
-  cursor: pointer;
-  transition: all var(--transition-fast);
-}
-
-.overdue-item-date-btn:hover {
-  border-color: var(--accent-color, #4a9eff);
-  color: var(--accent-color, #4a9eff);
-}
-
-.overdue-item-date-btn.overdue {
-  color: var(--color-danger);
-  border-color: color-mix(in srgb, var(--color-danger) 40%, transparent);
-  background: color-mix(in srgb, var(--color-danger) 7%, transparent);
-  border-style: solid;
-}
-
 .overdue-date-editor {
   display: inline-flex;
   align-items: center;
@@ -11336,21 +11210,6 @@ details.callout[open] > summary.callout-title .callout-fold-indicator::after {
 }
 
 /* Notiz-Link */
-.overdue-item-note {
-  background: transparent;
-  border: none;
-  padding: 0;
-  color: var(--text-muted);
-  font-size: 11px;
-  cursor: pointer;
-  text-decoration: none;
-}
-
-.overdue-item-note:hover {
-  color: var(--accent-color, #4a9eff);
-  text-decoration: underline;
-}
-
 /* Tag-Chips */
 .overdue-item-tags {
   display: flex;
@@ -15606,28 +15465,6 @@ details.callout[open] > summary.callout-title .callout-fold-indicator::after {
 }
 
 /* Item Row with Time */
-.overdue-item-row {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-}
-
-.overdue-item-time {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-muted);
-  font-variant-numeric: tabular-nums;
-}
-
-.overdue-item-time.overdue {
-  color: var(--color-danger);
-}
-
-.overdue-item-future-date {
-  color: var(--text-muted);
-  font-weight: 500;
-}
-
 /* ============ Dringlichkeit nach Variante ============ */
 /* Ruhige Karte (.panel-card) bleibt neutral; die Dringlichkeit trägt allein
    der kleine führende .panel-dot (Farbe per Variante in der Komponente) plus
@@ -24414,42 +24251,89 @@ body.presentation-mode *::after {
 
 /* Einteilen: eine Aufgabe je Karte, entschieden mit einem Wisch */
 .now-list { margin-bottom: 14px; }
-.now-list h3 { margin: 0 0 8px; font-size: 15px; font-weight: 600; color: var(--text-primary); }
+.now-list h3 { margin: 0 4px 8px; font-size: 16px; font-weight: 600; color: var(--text-primary); }
 .now-list p { margin: 0; }
-.now-list button, .now-rest, .now-mails button { font: inherit; color: inherit; cursor: pointer; }
-.now-list button:focus-visible, .now-rest:focus-visible, .now-mails button:focus-visible { outline: 2px solid var(--accent-color); outline-offset: 2px; }
-.now-empty { padding: 12px 0; font-size: 13px; color: var(--text-secondary); }
-.now-message { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; padding: 8px 12px; border-radius: var(--radius-md); background: var(--accent-subtle); font-size: 12px; overflow-wrap: anywhere; }
+:where(.now-list, .now-row) button, .now-rest { font: inherit; color: inherit; cursor: pointer; }
+.now-list button:focus-visible, .now-row button:focus-visible, .now-rest:focus-visible { outline: 2px solid var(--accent-color); outline-offset: 2px; }
+.now-empty { padding: 12px 4px; font-size: 13px; color: var(--text-secondary); }
+.now-message { margin-bottom: 8px; padding: 8px 12px; border-radius: var(--radius-md); font-size: 12px; overflow-wrap: anywhere; }
 .now-message.is-error { background: color-mix(in srgb, var(--color-danger) 12%, transparent); }
-.now-message button { flex: none; border: none; background: transparent; color: var(--accent-color); font-weight: 600; }
-.now-row { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; margin-bottom: 8px; padding: 12px 14px; border: 1px solid var(--border-color); border-radius: var(--radius-md); background: var(--bg-secondary); font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
-.now-row .now-topic, .now-row .now-task { padding: 0; border: none; background: transparent; text-align: left; }
-.now-row .now-topic { font-size: 14px; font-weight: 600; }
-.now-row .now-topic:hover, .now-row .now-task:hover { text-decoration: underline; }
-.now-why { font-size: 12px; color: var(--text-secondary); }
-.now-why span + span::before { content: '·'; margin: 0 6px; color: var(--text-secondary); font-weight: 400; }
-.now-why .is-overdue { color: var(--color-danger); font-weight: 600; }
-.now-summary { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
-.now-last { font-size: 12px; color: var(--text-secondary); }
-.now-row .now-more { padding: 0; border: none; background: transparent; color: var(--accent-color); font-size: 12px; }
-.now-tasks { align-self: stretch; margin: 4px 0; padding-left: 10px; border-left: 2px solid var(--border-color); }
-.now-tasks > div { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 4px 0; }
+.now-group { margin-bottom: 14px; }
+.now-group-head { display: flex; align-items: center; gap: 10px; margin: 0 4px 6px; font-size: 12px; color: var(--text-label); }
+.now-group-head h4 { order: -2; margin: 0; font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; }
+.now-group-head::before { content: ''; order: -1; flex: 1; height: 1px; background: var(--border-color); }
+.now-row { margin-bottom: 5px; border: 1px solid var(--border-color); border-radius: var(--radius-md); background: var(--bg-elevated); font-size: 13px; line-height: 1.4; }
+.now-row.is-open { border-color: var(--accent-color); box-shadow: inset 0 0 0 1px var(--accent-color); }
+.overdue-panel .now-head { display: flex; align-items: center; gap: 12px; width: 100%; padding: 8px 12px; border: none; border-radius: inherit; background: transparent; text-align: left; }
+.now-row:not(.is-open):hover { background: var(--bg-tertiary); }
+.now-head > svg { flex: none; color: var(--text-secondary); transition: transform var(--transition-fast); }
+.now-row.is-open .now-head > svg { transform: rotate(180deg); }
+.now-tile { flex: none; display: flex; align-items: center; justify-content: center; box-sizing: border-box; width: 38px; height: 38px; border: 1px solid var(--now-tone, var(--accent-color)); color: var(--now-tone, var(--accent-color)); }
+.now-tile.is-round { border-radius: 50%; }
+.now-tile.is-date { --now-tone: var(--text-label); flex-direction: column; justify-content: flex-start; height: 42px; border-radius: var(--radius-sm); overflow: hidden; }
+.now-tile.is-late, .now-tile.is-date.is-late { --now-tone: var(--color-danger-strong); }
+.now-tile.is-date.is-soon { --now-tone: var(--color-warning-strong); }
+.now-tile small { width: 100%; padding: 1px 0; background: var(--now-tone); color: var(--tone-on); font-size: 10px; font-weight: 600; line-height: 13px; letter-spacing: 0.04em; text-align: center; text-transform: uppercase; }
+.now-tile b { flex: 1; display: flex; align-items: center; color: var(--text-primary); font-size: 16px; font-weight: 600; line-height: 1; font-variant-numeric: tabular-nums; }
+.now-tile.is-date.is-late { background: var(--now-tone); }
+.now-tile.is-date.is-late small { background: color-mix(in srgb, var(--now-tone) 80%, #000); }
+[data-theme="dark"] .now-tile.is-date.is-late small { background: color-mix(in srgb, var(--now-tone) 85%, #fff); }
+.now-tile.is-date.is-late b { color: var(--tone-on); }
+.now-text { flex: 1; min-width: 0; }
+.now-text strong { display: block; overflow: hidden; color: var(--text-primary); font-size: 14px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.now-row.is-open .now-text strong { font-size: 15px; white-space: normal; overflow-wrap: anywhere; }
+.now-meta { display: flex; align-items: center; min-width: 0; color: var(--text-secondary); font-size: 12px; white-space: nowrap; }
+.now-row.is-open .now-meta { flex-wrap: wrap; white-space: normal; }
+.now-meta > span + span::before { content: '·'; margin: 0 5px; color: var(--text-secondary); font-weight: 400; }
+.now-who, .now-topic { overflow: hidden; text-overflow: ellipsis; }
+.now-who { flex: 0 1 auto; max-width: 45%; }
+.now-topic { flex: 0 1000 auto; min-width: 0; }
+.now-row.is-open .now-who, .now-row.is-open .now-topic { max-width: none; overflow-wrap: anywhere; }
+.now-status { flex: none; display: inline-flex; align-items: center; }
+.now-status svg { flex: none; margin-right: 4px; }
+.now-status.is-late { color: var(--color-danger-strong); font-weight: 600; }
+.now-status.is-soon { color: var(--color-warning-strong); font-weight: 600; }
+.now-body { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 0 12px 12px 62px; overflow-wrap: anywhere; }
+.now-last, .now-links { color: var(--text-secondary); font-size: 12px; }
+.now-links { display: flex; flex-wrap: wrap; gap: 2px 14px; }
+.overdue-panel .now-links button, .overdue-panel .now-undo button { flex: none; padding: 0; border: none; background: transparent; color: var(--accent-color); }
+.now-links button:hover, .now-undo button:hover { text-decoration: underline; }
+.now-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; align-self: stretch; margin-top: 2px; }
+.now-actions button { display: inline-flex; align-items: center; gap: 7px; padding: 6px 11px; border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent; font-weight: 500; }
+.now-actions button:first-child:not(.primary) { margin-left: -11px; }
+.now-actions button:hover { background: var(--bg-tertiary); }
+.overdue-panel .now-actions button.primary { background: var(--accent-color); color: var(--accent-on); }
+.overdue-panel .now-actions button.primary:hover { background: var(--accent-hover); }
+.overdue-panel .now-actions .now-more { margin-left: auto; padding-right: 0; color: var(--accent-color); }
+.now-tasks { align-self: stretch; padding-top: 4px; border-top: 1px solid var(--border-color); }
+.now-tasks > div { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 5px 0; }
 .now-tasks small { display: block; color: var(--text-secondary); }
-.now-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
-.now-actions button, .now-tasks button { flex: none; padding: 4px 11px; border: 1px solid var(--border-color); border-radius: var(--radius-sm); background: var(--bg-primary); font-size: 12px; }
-.now-actions button:hover, .now-tasks button:hover { background: var(--bg-tertiary); }
-.now-actions button.primary { border-color: var(--accent-color); background: var(--accent-color); color: var(--bg-primary); }
+.now-tasks button { flex: none; padding: 4px 11px; border: 1px solid var(--border-color); border-radius: var(--radius-sm); background: transparent; font-size: 12px; }
+.now-tasks button:hover { background: var(--bg-tertiary); }
+.now-line { display: flex; align-items: stretch; }
+.now-line .now-head { flex: 1; min-width: 0; padding-right: 4px; }
+.now-row .now-check { flex: none; display: flex; align-items: center; padding: 0 12px 0 8px; border: none; background: transparent; color: var(--text-secondary); }
+.now-row .now-check:hover { color: var(--color-success); }
+.now-tile.is-plain { --now-tone: var(--text-secondary); border-style: dashed; }
+.overdue-item.completed .now-text strong { text-decoration: line-through; color: var(--text-secondary); }
+.overdue-panel .now-row p { margin: 0; }
+.overdue-panel button { font-family: inherit; }
+.now-tags { display: block; margin-top: 2px; overflow: hidden; color: var(--text-secondary); font-size: 11px; text-overflow: ellipsis; white-space: pre; }
+.reply-line { display: flex; align-items: center; gap: 5px; margin-top: 2px; overflow: hidden; color: var(--color-success); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.reply-line svg { flex: none; }
+.reply-line.from-quote { color: var(--text-secondary); }
+.now-undo { display: flex; align-items: center; gap: 8px; margin-bottom: 5px; padding: 7px 12px; border-radius: var(--radius-md); background: var(--accent-subtle); color: var(--text-primary); font-size: 12px; outline: none; }
+.now-undo svg { flex: none; color: var(--accent-color); }
+.now-undo span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.overdue-panel .now-undo button { font-weight: 600; }
 .now-rest { width: 100%; margin-bottom: 16px; padding: 8px; border: 1px solid var(--border-color); border-radius: var(--radius-md); background: transparent; color: var(--text-secondary); font-size: 13px; }
 .now-rest:hover { background: var(--bg-tertiary); }
-.now-mails button { display: block; width: 100%; padding: 7px 4px; border: none; border-bottom: 1px solid var(--border-color); background: transparent; text-align: left; font-size: 13px; overflow-wrap: anywhere; }
-.now-mails button:hover { background: var(--bg-tertiary); }
-.now-mails small { display: block; color: var(--text-secondary); }
 .overdue-triage-start {
   display: flex; flex-direction: column; gap: 2px; width: 100%; margin-bottom: 16px; padding: 12px 14px;
-  border: 1px solid var(--accent-color); border-radius: var(--radius-md); background: var(--accent-subtle);
+  border: 1px solid var(--border-color); border-radius: var(--radius-md); background: var(--bg-elevated);
   color: var(--text-primary); text-align: left; cursor: pointer;
 }
-.overdue-triage-start:hover { background: color-mix(in srgb, var(--accent-color) 18%, transparent); }
+.overdue-triage-start:hover { background: var(--bg-tertiary); }
 .overdue-triage-start span { font-size: 12px; color: var(--text-secondary); }
 .overdue-focus-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 4px 0 14px; font-size: 12px; color: var(--text-secondary); }
 .overdue-focus-row button { margin-left: auto; padding: 2px 6px; border: none; background: transparent; color: var(--accent-color); font-size: 12px; cursor: pointer; }

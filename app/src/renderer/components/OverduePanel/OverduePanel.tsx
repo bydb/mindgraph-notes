@@ -11,10 +11,11 @@ import { trackContextEvent } from '../../utils/contextMemory'
 import { TriageView, newTriageSession, type TriageMailInfo, type TriageSession } from './TriageView'
 import { ROUND_SIZE, emptyTriage, focusLeads, isFocused, needsDecision, parseTriage, putBack, triageKey, type TriageState } from '../../../shared/taskTriage'
 import { NowList } from './NowList'
+import { personName } from '../../../shared/personName'
 import { buildNow } from '../../../shared/nowImportant'
 import { buildMailLabels } from '../../../shared/emailLabel'
 import { PanelHeader, PanelHeaderIconButton } from '../Shared/PanelHeader'
-import { IconClock, IconPlus, IconCalendar, IconSparkle } from '../Shared/Icons'
+import { IconCheck, IconChevronDown, IconClock, IconPlus, IconCalendar, IconReply, IconSparkle, IconTask, IconWarning } from '../Shared/Icons'
 import { cloudProviderForSentinel } from '../../../shared/llmBackend'
 import { isTaskPathExcluded } from '../../../shared/taskFolderFilter'
 import type { EmailMessage } from '../../../shared/types'
@@ -22,7 +23,8 @@ import { buildThreadLookup, groupTasksByThread, isThreadOpen, normalizeMessageId
 import { taskDisplayText } from '../../../shared/taskExtractor'
 import { buildReplyLookup, readTaskSource, type TaskReply, type TaskSource } from '../../../shared/taskReplies'
 import { collectOwnAddresses } from '../../../shared/emailReply'
-import { ReplyHint } from '../Shared/ReplyHint'
+import { ReplyHint, ReplyLine } from '../Shared/ReplyHint'
+import { DueStatus, DueTile, plainTopic } from './DueLook'
 import { effectiveModuleModel } from '../../../shared/localServer'
 
 interface TaskEntry extends ExtractedTask {
@@ -64,17 +66,12 @@ function getTodayStart(): Date {
   return new Date(now.getFullYear(), now.getMonth(), now.getDate())
 }
 
-function isBeforeToday(date: Date): boolean {
-  return date < getTodayStart()
-}
-
 // ============ TASK CARD ============
+// Aussehen wie „Jetzt wichtig“ (NowList): zu eine Zeile, Schlagwörter und Ändern erst beim Aufklappen.
 type UrgencyVariant = 'overdue' | 'today' | 'future' | 'undated'
 
 const TaskCard: React.FC<{
   task: TaskEntry
-  showDate: boolean
-  variant: UrgencyVariant
   onSave: (task: TaskEntry, updates: Partial<ExtractedTask>) => Promise<void | boolean>
   onOpenNote: (task: TaskEntry) => void
   onTag?: (task: TaskEntry) => void
@@ -82,8 +79,9 @@ const TaskCard: React.FC<{
   availableTags: string[]
   /** Jemand von uns hat nach der Mail dieser Aufgabe schon geantwortet. */
   reply?: TaskReply
-}> = ({ task, showDate, variant, onSave, onOpenNote, onTag, tagging, availableTags, reply }) => {
+}> = ({ task, onSave, onOpenNote, onTag, tagging, availableTags, reply }) => {
   const { t } = useTranslation()
+  const [open, setOpen] = useState(false)
   const [editingText, setEditingText] = useState(false)
   const [textDraft, setTextDraft] = useState(task.text)
   const [addingTag, setAddingTag] = useState(false)
@@ -106,8 +104,6 @@ const TaskCard: React.FC<{
       .slice(0, 5)
   }, [tagDraft, availableTags, task.tags])
 
-  const isOverdueNow = task.dueDate ? isBeforeToday(task.dueDate) : false
-
   const commit = async (updates: Partial<ExtractedTask>): Promise<void> => {
     setSaving(true)
     try {
@@ -117,8 +113,7 @@ const TaskCard: React.FC<{
     }
   }
 
-  const handleToggleComplete = (e: React.MouseEvent): void => {
-    e.stopPropagation()
+  const handleToggleComplete = (): void => {
     commit({ completed: !task.completed })
   }
 
@@ -159,30 +154,34 @@ const TaskCard: React.FC<{
     if (task.dueDate) commit({ dueDate: undefined })
   }
 
-  // Dringlichkeit als kleiner Punkt (statt getönter Karte / Rand-Streifen).
-  const dotTone =
-    variant === 'overdue' ? 'panel-dot--danger'
-    : variant === 'today' ? 'panel-dot--warning'
-    : variant === 'future' ? 'panel-dot--info'
-    : ''
+  const title = taskDisplayText(task.text)
+  const topic = plainTopic(task.noteTitle)
 
   return (
-    <div className={`overdue-item panel-card overdue-item--${variant} ${task.completed ? 'completed' : ''} ${saving ? 'saving' : ''}`}>
-      <span className={`panel-dot ${dotTone}`} aria-hidden="true" />
-      <button
-        className="overdue-item-checkbox"
-        onClick={handleToggleComplete}
-        title={task.completed ? t('tasks.markOpen') : t('tasks.markDone')}
-      >
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-          <rect x="3" y="3" width="18" height="18" rx="2" ry="2"/>
-          {task.completed && <polyline points="9 12 11 14 15 10"/>}
-        </svg>
-      </button>
+    <article className={`now-row overdue-item${open ? ' is-open' : ''}${task.completed ? ' completed' : ''}${saving ? ' saving' : ''}`}>
+      <div className="now-line">
+        <button type="button" className="now-head" aria-expanded={open} title={open ? undefined : title} onClick={() => setOpen(v => !v)}>
+          {task.dueDate ? <DueTile due={task.dueDate} /> : <span className="now-tile is-round is-plain" aria-hidden="true"><IconCalendar size={16} /></span>}
+          <span className="now-text">
+            <strong>{title || t('tasks.emptyText')}</strong>
+            <span className="now-meta">
+              {topic && topic !== title && <span className="now-topic" title={task.noteTitle}>{topic}</span>}
+              {task.isCritical && <span className="now-status is-late"><IconWarning size={13} />{t('now.urgent')}</span>}
+              {task.dueDate && <DueStatus due={task.dueDate} />}
+            </span>
+            {reply && !open && <ReplyLine reply={reply} />}
+            {!open && task.tags.length > 0 && <span className="now-tags">{task.tags.map(tag => `#${tag}`).join('  ')}</span>}
+          </span>
+          <IconChevronDown size={16} />
+        </button>
+        <button type="button" className="now-check" onClick={handleToggleComplete} title={task.completed ? t('tasks.markOpen') : t('tasks.markDone')} aria-label={`${task.completed ? t('tasks.markOpen') : t('tasks.markDone')}: ${title}`}>
+          {task.completed ? <IconCheck size={16} /> : <IconTask size={16} />}
+        </button>
+      </div>
 
-      <div className="overdue-item-content">
-        <div className="overdue-item-row">
-          {editingText ? (
+      {open && (
+        <div className="now-body">
+          {editingText && (
             <input
               type="text"
               className="overdue-inline-input"
@@ -195,20 +194,8 @@ const TaskCard: React.FC<{
                 if (e.key === 'Escape') { setTextDraft(task.text); setEditingText(false) }
               }}
             />
-          ) : (
-            <span
-              className="overdue-item-text"
-              onClick={() => setEditingText(true)}
-              title={t('tasks.clickToEdit')}
-            >
-              {task.text ? taskDisplayText(task.text) : <em className="overdue-item-empty">{t('tasks.emptyText')}</em>}
-            </span>
           )}
-        </div>
-
-        <div className="overdue-item-meta">
-          {/* Datum */}
-          {showDateEdit ? (
+          {showDateEdit && (
             <div className="overdue-date-editor">
               <input
                 type="datetime-local"
@@ -223,39 +210,16 @@ const TaskCard: React.FC<{
                 }}
               />
               {task.dueDate && (
-                <button className="overdue-date-clear" onClick={handleClearDate} title={t('tasks.clearDate')}>×</button>
+                <button className="overdue-date-clear" onMouseDown={e => e.preventDefault()} onClick={handleClearDate} title={t('tasks.clearDate')}>×</button>
               )}
             </div>
-          ) : (
-            <button
-              className={`overdue-item-date-btn ${isOverdueNow ? 'overdue' : ''}`}
-              onClick={() => setShowDateEdit(true)}
-              title={t('tasks.editDate')}
-            >
-              {task.dueDate
-                ? task.dueDate.toLocaleString('de-DE', {
-                    day: '2-digit',
-                    month: '2-digit',
-                    year: showDate ? 'numeric' : undefined,
-                    hour: '2-digit',
-                    minute: '2-digit'
-                  })
-                : `+ ${t('tasks.addDate')}`}
-            </button>
           )}
-
-          <span className="overdue-item-separator">•</span>
-          <button
-            className="overdue-item-note"
-            onClick={() => onOpenNote(task)}
-            title={t('tasks.openNote')}
-          >
-            {task.noteTitle}
-          </button>
-        </div>
-
-        {reply && <ReplyHint reply={reply} />}
-
+          {reply && <ReplyHint reply={reply} />}
+          <p className="now-links">
+            <button type="button" onClick={() => onOpenNote(task)}>{t('triage.openNote')}</button>
+            <button type="button" onClick={() => setShowDateEdit(true)}>{t(task.dueDate ? 'tasks.editDate' : 'now.setDate')}</button>
+            <button type="button" onClick={() => setEditingText(true)}>{t('now.editText')}</button>
+          </p>
         {/* Tags-Zeile */}
         <div className="overdue-item-tags">
           {task.tags.map(tag => (
@@ -305,16 +269,13 @@ const TaskCard: React.FC<{
               disabled={tagging}
               title={t('tasks.aiTagOne')}
             >
-              {tagging ? '⋯' : '✨'}
+              {tagging ? '⋯' : <IconSparkle size={11} />}
             </button>
           )}
         </div>
-      </div>
-
-      {task.isCritical && (
-        <div className="overdue-item-critical" title={t('overdue.critical')}>!</div>
+        </div>
       )}
-    </div>
+    </article>
   )
 }
 
@@ -923,7 +884,7 @@ export const OverduePanel: React.FC<OverduePanelProps> = ({ onClose, onOpenInbox
     }
   }, [taggingBusy, taggingModel, allTasks, requestTagsForTask, handleSaveTask, vaultPath, updateNote, t])
 
-  const renderSection = (id: keyof typeof sections, title: string, type: UrgencyVariant, showDate: boolean, maxGroups = Infinity) => {
+  const renderSection = (id: keyof typeof sections, title: string, type: UrgencyVariant, maxGroups = Infinity) => {
     const groups = sections[id]
     if (groups.length === 0) return null
     const count = groups.reduce((n, g) => n + 1 + g.rest.length, 0)
@@ -940,8 +901,6 @@ export const OverduePanel: React.FC<OverduePanelProps> = ({ onClose, onOpenInbox
         <TaskCard
           reply={task.source ? replyTo(task.source) : undefined}
           task={task}
-          showDate={showDate}
-          variant={type}
           onSave={handleSaveTask}
           onOpenNote={handleOpenNote}
           onTag={handleTagSingle}
@@ -1128,13 +1087,13 @@ export const OverduePanel: React.FC<OverduePanelProps> = ({ onClose, onOpenInbox
                     <span>{t(openDecisions === 1 ? 'triage.openOne' : 'triage.open', { count: openDecisions })}</span>
                   </button>
                 )}
-                {renderSection('focus', t('triage.focus'), 'today', true)}
-                {renderSection('overdue', t('overdue.overdue'), 'overdue', false)}
-                {renderSection('today', t('overdue.today'), 'today', false)}
-                {renderSection('thisWeek', t('overdue.thisWeek'), 'future', false)}
-                {renderSection('nextWeek', t('overdue.nextWeek'), 'future', false)}
-                {renderSection('later', t('overdue.later'), 'future', true)}
-                {renderSection('undated', t('overdue.undated'), 'undated', false, showAllUndated ? Infinity : UNDATED_PREVIEW)}
+                {renderSection('focus', t('triage.focus'), 'today')}
+                {renderSection('overdue', t('overdue.overdue'), 'overdue')}
+                {renderSection('today', t('overdue.today'), 'today')}
+                {renderSection('thisWeek', t('overdue.thisWeek'), 'future')}
+                {renderSection('nextWeek', t('overdue.nextWeek'), 'future')}
+                {renderSection('later', t('overdue.later'), 'future')}
+                {renderSection('undated', t('overdue.undated'), 'undated', showAllUndated ? Infinity : UNDATED_PREVIEW)}
                 {sections.undated.length > UNDATED_PREVIEW && (
                   <button className="overdue-show-all" onClick={() => setShowAllUndated(v => !v)}>
                     {showAllUndated ? t('overdue.showLess') : t('overdue.showAll', { count: sections.undated.length })}
@@ -1148,10 +1107,18 @@ export const OverduePanel: React.FC<OverduePanelProps> = ({ onClose, onOpenInbox
                     </div>
                     <div className="now-mails">
                       {moreMails.map(({ mail, until }) => (
-                        <button key={mail.id} type="button" onClick={() => openMail(mail)}>
-                          {mail.subject}
-                          <small>{mail.from.name || mail.from.address} · {shortDay(mail.date)}{until ? ` · ${t('now.parked', { when: shortDay(until) })}` : ''}</small>
-                        </button>
+                        <div key={mail.id} className="now-row">
+                          <button type="button" className="now-head" title={t('triage.openMail')} onClick={() => openMail(mail)}>
+                            <span className="now-tile is-round" aria-hidden="true"><IconReply size={18} /></span>
+                            <span className="now-text">
+                              <strong>{mail.subject}</strong>
+                              <span className="now-meta">
+                                <span className="now-topic" title={mail.from.address}>{personName(mail.from.name, mail.from.address)}</span>
+                                <span className="now-status">{shortDay(mail.date)}{until ? ` · ${t('now.parked', { when: shortDay(until) })}` : ''}</span>
+                              </span>
+                            </span>
+                          </button>
+                        </div>
                       ))}
                     </div>
                   </div>

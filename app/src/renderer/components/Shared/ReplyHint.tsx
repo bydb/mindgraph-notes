@@ -1,8 +1,20 @@
 import React, { useState } from 'react'
 import { useTranslation } from '../../utils/translations'
+import { IconReply } from './Icons'
 import { splitMailBody } from '../../../shared/emailQuote'
 import type { TaskReply } from '../../../shared/taskReplies'
 import type { EmailMessage } from '../../../shared/types'
+
+/** Derselbe Satz als reiner Text, für zugeklappte Zeilen. */
+export function ReplyLine({ reply }: { reply: TaskReply }): React.ReactElement {
+  const { t, language } = useTranslation()
+  const when = new Date(reply.date).toLocaleDateString(language === 'de' ? 'de-DE' : 'en-GB', { day: 'numeric', month: 'short' })
+  return (
+    <span className={reply.fromQuote ? 'reply-line from-quote' : 'reply-line'}>
+      <IconReply size={12} />{reply.fromQuote ? t('tasks.reply.quoted', { who: reply.name, when }) : reply.own ? t('tasks.reply.own', { when }) : t('tasks.reply.other', { who: reply.name, when })}
+    </span>
+  )
+}
 
 /** „… hat am … geantwortet“ an einer Aufgabe, auf Klick mit dem Text der Antwort. Hakt nichts ab. */
 export function ReplyHint({ reply }: { reply: TaskReply }): React.ReactElement {

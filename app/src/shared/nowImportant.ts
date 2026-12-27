@@ -10,8 +10,12 @@ import type { EmailMessage } from './types'
 
 export const NOW_LIMIT = 7
 
+/** Nur für die Anzeige: von Hand gewählt, mit Frist, oder jemand wartet. */
+export type NowGroup = 'picked' | 'due' | 'waiting'
+
 export interface NowRow<T> {
   key: string
+  group: NowGroup
   /** Betreff ohne AW/WG, sonst der Name der Notiz. */
   topic: string
   /** Offene Aufgaben des Vorgangs, die wichtigste zuerst. Leer, wenn nur eine Antwort aussteht. */
@@ -148,6 +152,7 @@ export function buildNow<T extends TriageTask>({ tasks, mails, state, now, threa
     const due = open[0]?.tier !== null ? open[0]?.task.dueDate : undefined
     ranked.push({
       ...base, tasks: open.map(o => o.task), tier: Math.min(...tiers),
+      group: open[0]?.tier === 0 ? 'picked' : open[0] && open[0].tier !== null && (open[0].task.dueDate || !active[0]) ? 'due' : 'waiting',
       critical: open.some(o => o.task.isCritical),
       near: due ? Math.abs(daysUntil(due, now)) : active[0] ? Math.floor((now - time(active[0])) / DAY) : 99,
       score: active[0]?.analysis?.relevanceScore ?? base.mail?.analysis?.relevanceScore ?? 0
@@ -169,7 +174,7 @@ export function buildNow<T extends TriageTask>({ tasks, mails, state, now, threa
     twin.mail ??= row.mail
     if (row.latest && (!twin.latest || time(row.latest) > time(twin.latest))) twin.latest = row.latest
   }
-  const strip = ({ key, topic, tasks: t, waiting, mail, latest }: Ranked<T>): NowRow<T> => ({ key, topic, tasks: t, waiting, mail, latest })
+  const strip = ({ key, group, topic, tasks: t, waiting, mail, latest }: Ranked<T>): NowRow<T> => ({ key, group, topic, tasks: t, waiting, mail, latest })
   return {
     rows: merged.slice(0, NOW_LIMIT).map(strip),
     // Aufgaben jenseits der sieben stehen in ihren Zeitabschnitten. Dass jemand wartet, sagen die nicht.
@@ -192,3 +197,21 @@ export function postponeRow<T extends TriageTask>(row: NowRow<T>, state: TriageS
 
 export const finishTasks = <T extends TriageTask>(row: NowRow<T>, done: T[], state: TriageState, now: number): TriageState =>
   done.reduce((s, task) => recordDone(s, task, now, row.mail?.from.address), state)
+
+/** Teilt die ausgewählten Zeilen auf. Die Auswahl bleibt; nur innerhalb der Gruppen zählt Datum bzw. Wartezeit. */
+export function groupNow<T extends TriageTask>(rows: NowRow<T>[]): { id: NowGroup; rows: NowRow<T>[] }[] {
+  const due = (row: NowRow<T>): number => row.tasks[0]?.dueDate?.getTime() ?? Infinity
+  const since = (row: NowRow<T>): number => row.waiting[0] ? time(row.waiting[0]) : Infinity
+  // Infinity - Infinity wäre NaN.
+  const by = (value: (row: NowRow<T>) => number) => (a: NowRow<T>, b: NowRow<T>): number => value(a) === value(b) ? 0 : value(a) - value(b)
+  const of = (id: NowGroup): NowRow<T>[] => rows.filter(row => row.group === id)
+  return [
+    { id: 'picked', rows: of('picked') },
+    { id: 'due', rows: of('due').sort(by(due)) },
+    { id: 'waiting', rows: of('waiting').sort(by(since)) }
+  ]
+}
+
+/** Was zu tun ist: die Aufgabe, sonst der erste Vorschlag aus der Mail. Leer: dann steht der Betreff vorn. */
+export const suggestedStep = (mail: EmailMessage | undefined): string =>
+  (mail?.analysis?.suggestedActions ?? []).map(a => typeof a === 'string' ? a : String(a?.action || a?.beschreibung || '')).find(text => text.trim() && !OPTIONAL.test(text))?.trim() ?? ''
