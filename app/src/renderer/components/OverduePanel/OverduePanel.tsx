@@ -10,6 +10,9 @@ import { splitTaskSections } from '../../utils/taskBuckets'
 import { trackContextEvent } from '../../utils/contextMemory'
 import { TriageView, newTriageSession, type TriageMailInfo, type TriageSession } from './TriageView'
 import { ROUND_SIZE, emptyTriage, focusLeads, isFocused, needsDecision, parseTriage, putBack, triageKey, type TriageState } from '../../../shared/taskTriage'
+import { NowList } from './NowList'
+import { buildNow } from '../../../shared/nowImportant'
+import { buildMailLabels } from '../../../shared/emailLabel'
 import { PanelHeader, PanelHeaderIconButton } from '../Shared/PanelHeader'
 import { IconClock, IconPlus, IconCalendar, IconSparkle } from '../Shared/Icons'
 import { cloudProviderForSentinel } from '../../../shared/llmBackend'
@@ -443,6 +446,17 @@ function linksOf(emails: EmailMessage[]): string {
   return links
 }
 
+// Was „Jetzt wichtig“ an einer Mail beachtet; „gelesen“ gehört nicht dazu.
+const ratingCache = new WeakMap<EmailMessage[], string>()
+function ratingOf(emails: EmailMessage[]): string {
+  let rating = ratingCache.get(emails)
+  if (rating === undefined) {
+    ratingCache.set(emails, rating = emails.map(({ analysis: a, flags }) =>
+      `${a?.relevanceScore ?? ''},${a?.needsReply ? 1 : 0},${a?.replyHandled ? 1 : 0},${flags?.includes('\\Answered') ? 1 : 0}`).join('\n'))
+  }
+  return rating
+}
+
 // Bleibt über das Schließen des Fensters hinaus bestehen, je Vault. Nur im Speicher.
 const triageSessions = new Map<string, TriageSession>()
 function triageSession(vaultPath: string): TriageSession {
@@ -455,7 +469,7 @@ const triageStorageKey = (vaultPath: string): string => `mindgraph:task-triage:$
 
 // ============ MAIN PANEL ============
 export const OverduePanel: React.FC<OverduePanelProps> = ({ onClose, onOpenInbox }) => {
-  const { t } = useTranslation()
+  const { t, language } = useTranslation()
   const { notes, vaultPath, selectNote, updateNote } = useNotesStore()
   const { taskExcludedFolders, taskIncludedFolders, email, ollama } = useUIStore()
   const setQuickEventModalOpen = useUIStore(state => state.setQuickEventModalOpen)
@@ -470,6 +484,7 @@ export const OverduePanel: React.FC<OverduePanelProps> = ({ onClose, onOpenInbox
   const threadLinks = useEmailStore(state =>
     mailActive && state.emailsVaultPath === vaultPath ? linksOf(state.emails) : '')
   const threadOf = useMemo(() => buildThreadLookup(threadLinks ? useEmailStore.getState().emails : []), [threadLinks])
+  const mailRating = useEmailStore(state => mailActive && state.emailsVaultPath === vaultPath ? ratingOf(state.emails) : '')
   const [openThreads, setOpenThreads] = useState<ReadonlySet<string>>(new Set())
   const [editingKey, setEditingKey] = useState<string | null>(null)
   useEffect(() => { setOpenThreads(new Set()); setShowAllUndated(false) }, [vaultPath])
@@ -609,12 +624,36 @@ export const OverduePanel: React.FC<OverduePanelProps> = ({ onClose, onOpenInbox
     return () => { stale = true }
   }, [notes, vaultPath, taskExcludedFolders, taskIncludedFolders, reloadTick])
 
+  const { replyTo } = useMemo(
+    () => buildReplyLookup(threadLinks ? useEmailStore.getState().emails : [], collectOwnAddresses(email.accounts)),
+    [threadLinks, email.accounts])
+
+  const replyToTask = useCallback((task: TaskEntry) => task.source && replyTo(task.source), [replyTo])
+
+  // Zurückgestelltes soll auch bei offenem Fenster wiederkommen.
+  const [tick, setTick] = useState(() => Date.now())
+  useEffect(() => {
+    const timer = setInterval(() => setTick(Date.now()), 5 * 60_000)
+    return () => clearInterval(timer)
+  }, [])
+  const labelOf = useMemo(
+    () => buildMailLabels(threadLinks ? useEmailStore.getState().emails : [], collectOwnAddresses(email.accounts)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [threadLinks, mailRating, email.accounts])
+  const { rows: nowRows, moreMails } = useMemo(
+    () => buildNow({ tasks: allTasks, mails: threadLinks ? useEmailStore.getState().emails : [], state: triage, now: Math.max(tick, Date.now()), threadOf, labelOf, replyTo: replyToTask }),
+    [allTasks, threadLinks, triage, tick, threadOf, labelOf, replyToTask])
+  const [restOpen, setRestOpen] = useState(false)
+  useEffect(() => setRestOpen(false), [vaultPath])
+
   // Einmal je Aufgabenstand, Verlaufsstand und Kalendertag — nicht bei jedem Klick im Fenster.
   const dayKey = getTodayStart().getTime()
   const sections = useMemo(() => {
-    // „Jetzt dran“ steht oben und deshalb nicht noch einmal in seinem Zeitabschnitt.
-    const focus = allTasks.filter(task => isFocused(task, triage))
-    const split = { focus, ...splitTaskSections(allTasks.filter(task => !isFocused(task, triage)), new Date(dayKey)) }
+    // Was oben in „Jetzt wichtig“ steht, erscheint unten nicht noch einmal.
+    const above = new Set(nowRows.flatMap(row => row.tasks))
+    const below = allTasks.filter(task => !above.has(task))
+    const focus = below.filter(task => isFocused(task, triage))
+    const split = { focus, ...splitTaskSections(below.filter(task => !isFocused(task, triage)), new Date(dayKey)) }
     // Je Abschnitt gruppieren, nicht darüber hinweg: eine Aufgabe von heute darf nicht in der
     // zugeklappten Gruppe eines überfälligen Verlaufs verschwinden.
     const groups = {} as Record<keyof typeof split, TaskGroup<TaskEntry>[]>
@@ -624,13 +663,7 @@ export const OverduePanel: React.FC<OverduePanelProps> = ({ onClose, onOpenInbox
       key: `focus:${triageKey(lead)}`, lead, rest, hiddenCritical: rest.filter(task => task.isCritical).length
     }))
     return groups
-  }, [allTasks, threadOf, dayKey, triage])
-
-  const { replyTo } = useMemo(
-    () => buildReplyLookup(threadLinks ? useEmailStore.getState().emails : [], collectOwnAddresses(email.accounts)),
-    [threadLinks, email.accounts])
-
-  const replyToTask = useCallback((task: TaskEntry) => task.source && replyTo(task.source), [replyTo])
+  }, [allTasks, nowRows, threadOf, dayKey, triage])
 
   const mailInfo = useMemo(() => {
     const mails = threadLinks && triageOpen ? useEmailStore.getState().emails : []
@@ -778,8 +811,17 @@ export const OverduePanel: React.FC<OverduePanelProps> = ({ onClose, onOpenInbox
     })
 
     setQuickAddOpen(false)
+    // Die neue Aufgabe steht meist nicht unter „Jetzt wichtig“; zugeklappt sähe sie verloren aus.
+    setRestOpen(true)
     setReloadTick(x => x + 1)
   }, [vaultPath, t])
+
+  const openMail = (mail: EmailMessage): void => {
+    useEmailStore.getState().setSelectedEmail(mail.id)
+    useEmailStore.getState().setCurrentView('detail')
+    setTriageOpen(false)
+    onOpenInbox?.()
+  }
 
   const handleOpenNote = (task: TaskEntry): void => {
     selectNote(task.noteId)
@@ -944,6 +986,8 @@ export const OverduePanel: React.FC<OverduePanelProps> = ({ onClose, onOpenInbox
     )
   }
 
+  const restCount = allTasks.length - nowRows.reduce((n, row) => n + row.tasks.length, 0) + moreMails.length
+
   return (
     <div className="overdue-panel">
       <PanelHeader
@@ -997,7 +1041,7 @@ export const OverduePanel: React.FC<OverduePanelProps> = ({ onClose, onOpenInbox
           replyTo={replyToTask}
           threadMails={threadMails}
           session={triageSession(vaultPath)}
-          onOpenMail={mail => { useEmailStore.getState().setSelectedEmail(mail.id); useEmailStore.getState().setCurrentView('detail'); setTriageOpen(false); onOpenInbox?.() }}
+          onOpenMail={openMail}
           onDone={handleTriageDone}
           onOpenNote={task => { setTriageOpen(false); handleOpenNote(task) }}
           onClose={() => setTriageOpen(false)}
@@ -1035,7 +1079,7 @@ export const OverduePanel: React.FC<OverduePanelProps> = ({ onClose, onOpenInbox
             <div className="overdue-spinner"></div>
             <p>{t('overdue.loading')}</p>
           </div>
-        ) : allTasks.length === 0 ? (
+        ) : allTasks.length === 0 && nowRows.length === 0 && moreMails.length === 0 ? (
           <div className="overdue-empty">
             <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
               <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/>
@@ -1046,23 +1090,60 @@ export const OverduePanel: React.FC<OverduePanelProps> = ({ onClose, onOpenInbox
           </div>
         ) : (
           <>
-            {openDecisions > 0 && (
-              <button type="button" className="overdue-triage-start" onClick={() => { if (vaultPath && triageSession(vaultPath).count >= ROUND_SIZE) triageSessions.delete(vaultPath); setTriageOpen(true) }}>
-                <strong>{t(vaultPath && triageSession(vaultPath).count % ROUND_SIZE > 0 ? 'triage.resume' : 'triage.title')}</strong>
-                <span>{t(openDecisions === 1 ? 'triage.openOne' : 'triage.open', { count: openDecisions })}</span>
+            <NowList
+              key={vaultPath}
+              rows={nowRows}
+              state={triage}
+              onState={saveTriage}
+              replyTo={replyToTask}
+              onReply={mail => useEmailStore.getState().startReply(mail)}
+              onOpenMail={openMail}
+              onOpenNote={handleOpenNote}
+              onDone={handleTriageDone}
+              onHandled={async (mail, handled) => { if (vaultPath) await useEmailStore.getState().markReplyHandled(vaultPath, mail.id, handled) }}
+            />
+            {restCount > 0 && (
+              <button type="button" className="now-rest" aria-expanded={restOpen} onClick={() => setRestOpen(v => !v)}>
+                {restOpen ? t('now.restHide') : t('now.rest', { count: restCount })}
               </button>
             )}
-            {renderSection('focus', t('triage.focus'), 'today', true)}
-            {renderSection('overdue', t('overdue.overdue'), 'overdue', false)}
-            {renderSection('today', t('overdue.today'), 'today', false)}
-            {renderSection('thisWeek', t('overdue.thisWeek'), 'future', false)}
-            {renderSection('nextWeek', t('overdue.nextWeek'), 'future', false)}
-            {renderSection('later', t('overdue.later'), 'future', true)}
-            {renderSection('undated', t('overdue.undated'), 'undated', false, showAllUndated ? Infinity : UNDATED_PREVIEW)}
-            {sections.undated.length > UNDATED_PREVIEW && (
-              <button className="overdue-show-all" onClick={() => setShowAllUndated(v => !v)}>
-                {showAllUndated ? t('overdue.showLess') : t('overdue.showAll', { count: sections.undated.length })}
-              </button>
+            {restOpen && (
+              <>
+                {openDecisions > 0 && (
+                  <button type="button" className="overdue-triage-start" onClick={() => { if (vaultPath && triageSession(vaultPath).count >= ROUND_SIZE) triageSessions.delete(vaultPath); setTriageOpen(true) }}>
+                    <strong>{t(vaultPath && triageSession(vaultPath).count % ROUND_SIZE > 0 ? 'triage.resume' : 'triage.title')}</strong>
+                    <span>{t(openDecisions === 1 ? 'triage.openOne' : 'triage.open', { count: openDecisions })}</span>
+                  </button>
+                )}
+                {renderSection('focus', t('triage.focus'), 'today', true)}
+                {renderSection('overdue', t('overdue.overdue'), 'overdue', false)}
+                {renderSection('today', t('overdue.today'), 'today', false)}
+                {renderSection('thisWeek', t('overdue.thisWeek'), 'future', false)}
+                {renderSection('nextWeek', t('overdue.nextWeek'), 'future', false)}
+                {renderSection('later', t('overdue.later'), 'future', true)}
+                {renderSection('undated', t('overdue.undated'), 'undated', false, showAllUndated ? Infinity : UNDATED_PREVIEW)}
+                {sections.undated.length > UNDATED_PREVIEW && (
+                  <button className="overdue-show-all" onClick={() => setShowAllUndated(v => !v)}>
+                    {showAllUndated ? t('overdue.showLess') : t('overdue.showAll', { count: sections.undated.length })}
+                  </button>
+                )}
+                {moreMails.length > 0 && (
+                  <div className="overdue-section undated">
+                    <div className="overdue-section-header">
+                      <span className="overdue-section-title">{t('now.moreMails')}</span>
+                      <span className="overdue-section-count undated">{moreMails.length}</span>
+                    </div>
+                    <div className="now-mails">
+                      {moreMails.map(row => row.mail && (
+                        <button key={row.key} type="button" onClick={() => openMail(row.mail!)}>
+                          {row.topic}
+                          <small>{row.mail.from.name || row.mail.from.address} · {new Date(row.mail.date).toLocaleDateString(language === 'de' ? 'de-DE' : 'en-GB', { day: 'numeric', month: 'short' })}{row.until ? ` · ${t('now.parked', { when: new Date(row.until).toLocaleDateString(language === 'de' ? 'de-DE' : 'en-GB', { day: 'numeric', month: 'short' }) })}` : ''}</small>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </>
             )}
           </>
         )}

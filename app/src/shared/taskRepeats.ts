@@ -24,3 +24,11 @@ export function looksRepeated(a: RepeatTask, b: RepeatTask): boolean {
   // Ein einzelnes gemeinsames Wort reicht ohne gleiche Frist nicht.
   return small >= 2 && share >= 0.6
 }
+
+/** Gleicher Wortlaut über Mailverläufe hinweg. Strenger als oben: dieselbe Frist allein sagt hier nichts. */
+export function sameWording(a: RepeatTask, b: RepeatTask): boolean {
+  const x = words(a.text)
+  const y = words(b.text)
+  const small = Math.min(x.size, y.size)
+  return small >= 2 && [...x].filter(w => y.has(w)).length / small >= 0.6
+}

@@ -24412,6 +24412,36 @@ body.presentation-mode *::after {
 .agent-card-membar { height: 10px; margin: 6px 0 2px; }
 
 /* Einteilen: eine Aufgabe je Karte, entschieden mit einem Wisch */
+.now-list { margin-bottom: 14px; }
+.now-list h3 { margin: 0 0 8px; font-size: 15px; font-weight: 600; color: var(--text-primary); }
+.now-list p { margin: 0; }
+.now-list button, .now-rest, .now-mails button { font: inherit; color: inherit; cursor: pointer; }
+.now-list button:focus-visible, .now-rest:focus-visible, .now-mails button:focus-visible { outline: 2px solid var(--accent-color); outline-offset: 2px; }
+.now-empty { padding: 12px 0; font-size: 13px; color: var(--text-secondary); }
+.now-message { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; padding: 8px 12px; border-radius: var(--radius-md); background: var(--accent-subtle); font-size: 12px; overflow-wrap: anywhere; }
+.now-message button { flex: none; border: none; background: transparent; color: var(--accent-color); font-weight: 600; }
+.now-row { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; margin-bottom: 8px; padding: 12px 14px; border: 1px solid var(--border-color); border-radius: var(--radius-md); background: var(--bg-secondary); font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
+.now-row .now-topic, .now-row .now-task { padding: 0; border: none; background: transparent; text-align: left; }
+.now-row .now-topic { font-size: 14px; font-weight: 600; }
+.now-row .now-topic:hover, .now-row .now-task:hover { text-decoration: underline; }
+.now-why { font-size: 12px; color: var(--text-secondary); }
+.now-why span + span::before { content: '·'; margin: 0 6px; color: var(--text-secondary); font-weight: 400; }
+.now-why .is-overdue { color: var(--color-danger); font-weight: 600; }
+.now-summary { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.now-last { font-size: 12px; color: var(--text-secondary); }
+.now-row .now-more { padding: 0; border: none; background: transparent; color: var(--accent-color); font-size: 12px; }
+.now-tasks { align-self: stretch; margin: 4px 0; padding-left: 10px; border-left: 2px solid var(--border-color); }
+.now-tasks > div { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 4px 0; }
+.now-tasks small { display: block; color: var(--text-secondary); }
+.now-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.now-actions button, .now-tasks button { flex: none; padding: 4px 11px; border: 1px solid var(--border-color); border-radius: var(--radius-sm); background: var(--bg-primary); font-size: 12px; }
+.now-actions button:hover, .now-tasks button:hover { background: var(--bg-tertiary); }
+.now-actions button.primary { border-color: var(--accent-color); background: var(--accent-color); color: var(--bg-primary); }
+.now-rest { width: 100%; margin-bottom: 16px; padding: 8px; border: 1px solid var(--border-color); border-radius: var(--radius-md); background: transparent; color: var(--text-secondary); font-size: 13px; }
+.now-rest:hover { background: var(--bg-tertiary); }
+.now-mails button { display: block; width: 100%; padding: 7px 4px; border: none; border-bottom: 1px solid var(--border-color); background: transparent; text-align: left; font-size: 13px; overflow-wrap: anywhere; }
+.now-mails button:hover { background: var(--bg-tertiary); }
+.now-mails small { display: block; color: var(--text-secondary); }
 .overdue-triage-start {
   display: flex; flex-direction: column; gap: 2px; width: 100%; margin-bottom: 16px; padding: 12px 14px;
   border: 1px solid var(--accent-color); border-radius: var(--radius-md); background: var(--accent-subtle);
