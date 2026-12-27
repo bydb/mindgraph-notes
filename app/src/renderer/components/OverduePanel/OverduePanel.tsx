@@ -9,7 +9,7 @@ import { extractTasks, buildTaskLine, type ExtractedTask } from '../../utils/lin
 import { splitTaskSections } from '../../utils/taskBuckets'
 import { trackContextEvent } from '../../utils/contextMemory'
 import { TriageView, newTriageSession, type TriageMailInfo, type TriageSession } from './TriageView'
-import { ROUND_SIZE, emptyTriage, focusLeads, isFocused, needsDecision, parseTriage, putBack, triageKey, type TriageState } from '../../../shared/taskTriage'
+import { taskWording, ROUND_SIZE, emptyTriage, focusLeads, isFocused, needsDecision, parseTriage, putBack, triageKey, type TriageState } from '../../../shared/taskTriage'
 import { NowList } from './NowList'
 import { personName } from '../../../shared/personName'
 import { buildNow } from '../../../shared/nowImportant'
@@ -556,8 +556,9 @@ export const OverduePanel: React.FC<OverduePanelProps> = ({ onClose, onOpenInbox
         const seen = new Map<string, number>()
         for (const task of taskSummary.tasks) {
           // Auch Erledigte zählen mit, sonst rückten die übrigen beim Abhaken auf.
-          const nth = seen.get(task.text) ?? 0
-          seen.set(task.text, nth + 1)
+          const wording = taskWording(task.text)
+          const nth = seen.get(wording) ?? 0
+          seen.set(wording, nth + 1)
           // Alle unerledigten (auch ohne Datum — Inbox-artige Tasks sollen sichtbar sein)
           if (!task.completed) {
             tasks.push({

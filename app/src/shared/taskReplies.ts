@@ -41,6 +41,8 @@ const AUTO_REPLY = /^\s*(?:(?:re|aw)\s*:\s*)?(?:automatische antwort|automatic r
 const FORWARD = /^\s*(?:wg|fwd?|weitergeleitet)\s*:/i
 // Hinter solchen Adressen sitzen mehrere Menschen oder ein Automat: nie „du“, genannt wird das Postfach.
 const SHARED = /^(?:info|kontakt|contact|mail|e?-?mail|post|poststelle|office|b(?:ü|ue)ro|verwaltung|sekretariat|zentrale|service|support|team|hallo|anfragen?|verleih|ausleihe|buchung|anmeldung|formular|webformular|website|web)@/
+/** Sammelpostfach, hinter dem mehrere Menschen sitzen. */
+export const isSharedMailbox = (a: string): boolean => SHARED.test(a)
 export const ROBOT = /^(?:no-?reply|do-?not-?reply|mailer-daemon|postmaster)@/
 
 const address = (a: { address?: string } | undefined): string => (a?.address ?? '').trim().toLowerCase()

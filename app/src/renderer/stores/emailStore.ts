@@ -439,6 +439,8 @@ export const useEmailStore = create<EmailState>()((set, get) => ({
         return false
       }
       const result = await window.electronAPI.emailSave(vaultPath, { emails, lastFetchedAt }, storeRevision)
+      // Während des Schreibens den Vault gewechselt: Ergebnis und Revision gehören nicht zum neuen Bestand.
+      if (get().emailsVaultPath !== emailsVaultPath) return !!result?.success
 
       if (result?.success) {
         set({ storeRevision: result.revision ?? null, storeConflict: null })
@@ -978,7 +980,11 @@ export const useEmailStore = create<EmailState>()((set, get) => ({
   },
 
   markReplyHandled: async (vaultPath: string, emailId: string, handled: boolean) => {
-    const { emails } = get()
+    const { emails, emailsVaultPath } = get()
+    // Dieselbe Mail kann in zwei Vaults liegen: eine späte Aktion aus dem alten trifft den neuen nicht.
+    if (emailsVaultPath && emailsVaultPath !== vaultPath) return false
+    const before = emails.find(e => e.id === emailId)?.analysis
+    const changedAt = new Date().toISOString()
     const next = emails.map(e => {
       if (e.id !== emailId || !e.analysis) return e
       return {
@@ -986,16 +992,24 @@ export const useEmailStore = create<EmailState>()((set, get) => ({
         analysis: {
           ...e.analysis,
           replyHandled: handled,
-          replyHandledAt: handled ? new Date().toISOString() : undefined,
+          replyHandledAt: handled ? changedAt : undefined,
           // Auch das Zurücknehmen bekommt einen Zeitstempel. Ohne ihn ließe sich
           // beim Zusammenführen zweier Geräte nur noch ODER bilden — und ein
           // „doch noch nicht beantwortet" wäre bei jedem Fremdstand wieder weg.
-          replyHandledChangedAt: new Date().toISOString()
+          replyHandledChangedAt: changedAt
         }
       }
     })
     set({ emails: next })
-    return get().saveEmails(vaultPath)
+    if (await get().saveEmails(vaultPath)) return true
+    // Nicht gespeichert: Haken zurück, sonst verschwände die Mail aus der Liste und käme nach dem
+    // Neustart wieder. Nur das eigene Zeichen, nicht ein inzwischen neu gesetztes.
+    if (before && get().emailsVaultPath === emailsVaultPath) {
+      const { replyHandled, replyHandledAt, replyHandledChangedAt } = before
+      set({ emails: get().emails.map(e => e.id === emailId && e.analysis?.replyHandledChangedAt === changedAt && e.analysis.replyHandled === handled
+        ? { ...e, analysis: { ...e.analysis, replyHandled, replyHandledAt, replyHandledChangedAt } } : e) })
+    }
+    return false
   },
 
   // Exactly-once-Marker für Workflow-Auslösung (Decision #5).

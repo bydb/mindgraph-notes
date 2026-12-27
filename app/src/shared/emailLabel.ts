@@ -5,7 +5,7 @@
 import { DEFAULT_RELEVANCE_THRESHOLD, isSentMail } from './emailRelevance'
 import { normalizeMessageId } from './emailThreads'
 import { upcomingDate } from './emailVisibility'
-import { buildReplyLookup } from './taskReplies'
+import { buildReplyLookup, isSharedMailbox } from './taskReplies'
 import type { EmailMessage } from './types'
 
 export interface MailLabel {
@@ -48,7 +48,7 @@ function repliedBySubject(mails: EmailMessage[]): Set<string> {
 }
 
 export interface Answers {
-  /** Eigene Adressen: Konten und Absender gesendeter Mails. */
+  /** Eigene Adressen: Konten und Absender gesendeter Mails, ohne Sammelpostfächer. */
   own: ReadonlySet<string>
   /** `me`: selbst beantwortet; `team`: jemand anders aus dem Haus. Weiterleiten zählt nicht. */
   of: (mail: EmailMessage) => 'me' | 'team' | null
@@ -62,7 +62,8 @@ export function buildAnswers(mails: EmailMessage[], ownAddresses: Iterable<strin
   const key = [...own].sort().join(' ')
   const cached = answersCache.get(mails)
   if (cached?.key === key) return cached.answers
-  for (const mail of mails) if (isSentMail(mail) && low(mail.from)) own.add(low(mail.from))
+  // Einmal über das Sammelpostfach geschrieben macht dessen ganze Post nicht zu eigener.
+  for (const mail of mails) if (isSentMail(mail) && low(mail.from) && !isSharedMailbox(low(mail.from))) own.add(low(mail.from))
   const { replyTo } = buildReplyLookup(mails, own)
   const bySubject = repliedBySubject(mails)
   const known = new Map<EmailMessage, 'me' | 'team' | null>()

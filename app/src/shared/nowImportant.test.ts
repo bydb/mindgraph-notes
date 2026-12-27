@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { buildMailLabels } from './emailLabel'
 import { buildThreadLookup } from './emailThreads'
-import { NOW_LIMIT, buildNow, finishTasks, groupNow, postponeRow, suggestedStep } from './nowImportant'
+import { NOW_LIMIT, buildNow, finishTasks, groupNow, moreIn, postponeRow, suggestedStep } from './nowImportant'
 import { buildReplyLookup } from './taskReplies'
 import { decide, emptyTriage, type TriageState, type TriageTask } from './taskTriage'
 import type { EmailMessage } from './types'
@@ -85,6 +85,8 @@ describe('Jetzt wichtig', () => {
     const from = { name: 'Amt', address: 'amt@schule.example' }
     const same = [mail('a', -3, { from }), mail('b', -2, { from })]
     expect(run([task('Raum 101 buchen', 1, 'a'), task('Raum 202 buchen', 1, 'b')], same).rows).toHaveLength(2)
+    expect(run([task('Raum Nord buchen', 1, 'a'), task('Raum Süd buchen', 1, 'b')], same).rows).toHaveLength(2)
+    expect(run([task('Vorgang A prüfen', 1, 'a'), task('Vorgang B prüfen', 1, 'b')], same).rows).toHaveLength(2)
     expect(run([task('Raum Nord buchen', 1, 'a'), task('Raum Nord buchen', 2, 'b')], same).rows).toHaveLength(2)
     expect(run([task('Raum Nord buchen', 1, 'a'), task('Raum Nord buchen', 1, 'b')], [mail('a', -3), mail('b', -2)]).rows).toHaveLength(2)
   })
@@ -119,6 +121,18 @@ describe('Jetzt wichtig', () => {
     const [first] = run([x, y]).rows
     const left = run([x, y], [], postponeRow(first, emptyTriage(), NOW).state).rows
     expect(left.map(r => r.tasks[0])).toEqual([first.tasks[0] === x ? y : x])
+  })
+
+  it('eine andere wartende Mail zählt neben der Aufgabe extra', () => {
+    const own = run([task('Liste senden', 1, 'a')], [mail('a', -2)]).rows[0]
+    expect([own.waiting.length, moreIn(own)]).toEqual([1, 0])
+    const [other] = run([task('Liste senden', 1, 'a')], [mail('a', -3, {}, false), mail('b', -1, { inReplyTo: 'a@x' })]).rows
+    expect([other.tasks.length, other.waiting.length, moreIn(other)]).toEqual([1, 1, 1])
+  })
+
+  it('beantwortet und noch einmal nachgefragt: nur die neue Mail wartet', () => {
+    const { rows } = run([], [mail('a', -5), sent('s', -4, 'a'), mail('b', -1, { from: { name: 'Person a', address: 'a@schule.example' }, inReplyTo: 's@x' })])
+    expect(rows.map(r => r.waiting.map(m => m.id))).toEqual([['b@x']])
   })
 
   it('gleiche Frist allein verbindet zwei Verläufe nicht', () => {

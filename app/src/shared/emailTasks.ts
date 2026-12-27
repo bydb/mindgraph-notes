@@ -85,9 +85,13 @@ export function mailFieldLine(value: unknown): string {
   return neutralizeTaskSyntax(String(value ?? '').replace(/[\r\n\u2028\u2029]+/g, ' ').trim())
 }
 
-// Schlagwörter zählen nicht, Kennziffern („#101“) und Vorzeichen schon.
+// Schlagwörter („#dringend“) zählen nicht, Kennungen („#101“, „#A“, „#AB12“) und Vorzeichen schon.
+const TAG = /#(?=\p{L}{3})[\p{L}_/-]+(?![\p{L}\d_/-])/gu
+const tagsOf = (s: string): string => [...new Set(s.toLowerCase().match(TAG) ?? [])].sort().join(' ')
+/** Zwei VERSCHIEDENE Schlagwörter können auch Namen sein („#Nord“, „#Süd“): dann bleiben beide stehen. */
+const sameTags = (a: string, b: string): boolean => !tagsOf(a) || !tagsOf(b) || tagsOf(a) === tagsOf(b)
 const comparable = (s: string): string =>
-  s.toLowerCase().replace(/#\p{L}[\p{L}\d_/-]*/gu, ' ')
+  s.toLowerCase().replace(TAG, ' ')
     .replace(/(?<=^|\s)[+−-](?=\d)/g, sign => sign === '+' ? 'plus ' : 'minus ')
     .replace(/[^\p{L}\d]+/gu, ' ').trim()
 
@@ -97,7 +101,7 @@ export function dedupeTasks(tasks: MailTask[]): MailTask[] {
   for (const task of tasks) {
     const key = comparable(task.action)
     const twin = out.findIndex(o =>
-      comparable(o.action) === key &&
+      comparable(o.action) === key && sameTags(o.action, task.action) &&
       (!o.date || !task.date || o.date === task.date) &&
       (!o.time || !task.time || o.time === task.time))
     if (twin === -1) out.push({ ...task })

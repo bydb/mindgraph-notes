@@ -86,12 +86,19 @@ const arrivedAt = (mail: EmailMessage, since: number): number =>
 
 const numbers = (text: string): string => (text.match(/\d+/g) ?? []).join(' ')
 
-/** Dieselbe Sache in zwei Verläufen: gleicher Absender, gleiche Frist, gleiche Zahlen und fast gleicher Wortlaut. */
+/** Dieselbe Sache in zwei Verläufen: gleicher Absender, gleiche Frist, gleiche Zahlen und gleiche Wörter. */
 function sameMatter<T extends TriageTask>(a: NowRow<T>, b: NowRow<T>): boolean {
   const [x, y] = [a.tasks[0], b.tasks[0]]
   const [from, other] = [a, b].map(row => (row.mail?.from.address || '').trim().toLowerCase())
   return !!from && from === other && !!x.dueDate && !!y.dueDate && x.dueDate.toDateString() === y.dueDate.toDateString() &&
     numbers(x.text) === numbers(y.text) && sameWording(x, y)
+}
+
+/** Was in der Zeile außer dem Gezeigten noch steckt. Eine Mail und die Aufgabe daraus sind EINE Sache;
+ *  eine andere wartende Mail zählt extra, sonst hakte ein Klick sie ungesehen mit ab. */
+export function moreIn<T extends TriageTask>(row: Pick<NowRow<T>, 'tasks' | 'waiting'>): number {
+  const from = new Set(row.tasks.map(task => normalizeMessageId(task.emailId ?? '')))
+  return Math.max(0, row.tasks.length + row.waiting.filter(mail => !from.has(normalizeMessageId(mail.id))).length - 1)
 }
 
 interface Ranked<T> extends NowRow<T> { tier: number; critical: boolean; near: number; score: number }

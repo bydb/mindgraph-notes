@@ -24278,6 +24278,9 @@ body.presentation-mode *::after {
 .now-tile.is-date.is-late { background: var(--now-tone); }
 .now-tile.is-date.is-late small { background: color-mix(in srgb, var(--now-tone) 80%, #000); }
 [data-theme="dark"] .now-tile.is-date.is-late small { background: color-mix(in srgb, var(--now-tone) 85%, #fff); }
+@media (prefers-color-scheme: dark) {
+  [data-theme="system"] .now-tile.is-date.is-late small { background: color-mix(in srgb, var(--now-tone) 85%, #fff); }
+}
 .now-tile.is-date.is-late b { color: var(--tone-on); }
 .now-text { flex: 1; min-width: 0; }
 .now-text strong { display: block; overflow: hidden; color: var(--text-primary); font-size: 14px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
@@ -24323,6 +24326,8 @@ body.presentation-mode *::after {
 .reply-line svg { flex: none; }
 .reply-line.from-quote { color: var(--text-secondary); }
 .now-undo { display: flex; align-items: center; gap: 8px; margin-bottom: 5px; padding: 7px 12px; border-radius: var(--radius-md); background: var(--accent-subtle); color: var(--text-primary); font-size: 12px; outline: none; }
+/* Nur bei Tastaturbedienung: hier steht der Fokus nach „Erledigt“ und „Später“. */
+.now-undo:focus-visible { outline: 2px solid var(--accent-color); outline-offset: 1px; }
 .now-undo svg { flex: none; color: var(--accent-color); }
 .now-undo span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .overdue-panel .now-undo button { font-weight: 600; }

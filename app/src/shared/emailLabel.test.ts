@@ -28,6 +28,11 @@ describe('buildMailLabels', () => {
     expect(label(mail({}), [sent({ subject: 'Neu' })], [])?.role).toBe('direct')
     expect(label(mail({}, { to: adr('alle@amt.example') }), [], [])?.role).toBe('direct')
   })
+  it('eine Antwort über das Sammelpostfach macht dessen Post nicht zu eigener', () => {
+    const viaInfo = sent({ from: adr('info@amt.example')[0], subject: 'Neu' })
+    expect(label(mail({}, { to: adr('info@amt.example') }), [viaInfo])?.role).toBe('list')
+    expect(label(mail({}, { to: adr('info@amt.example') }), [], ['info@amt.example'])?.role).toBe('direct')
+  })
   it('beantwortet mit Bezug, über den Betreff oder von Hand erledigt; die Frist bleibt stehen', () => {
     const m = mail({ needsReply: true, ...task })
     expect(label(m, [sent({ inReplyTo: '<1@x>' })])).toEqual({ role: 'direct', state: 'answered', date: '2027-01-09' })

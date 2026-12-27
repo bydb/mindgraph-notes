@@ -95,9 +95,12 @@ export function parseTriage(raw: string | null): TriageState {
   }
 }
 
+/** Wortlaut für Schlüssel und Zählung; beide müssen Groß- und Kleinschreibung gleich behandeln. */
+export const taskWording = (text: string): string => text.trim().toLowerCase()
+
 /** Ohne Zeilennummer: eine eingefügte Zeile darüber macht aus der Aufgabe keine andere. */
 export const triageKey = (task: Pick<TriageTask, 'notePath' | 'text' | 'nth'>): string =>
-  `${task.notePath}\n${task.text.trim().toLowerCase()}${task.nth ? `\n#${task.nth}` : ''}`
+  `${task.notePath}\n${taskWording(task.text)}${task.nth ? `\n#${task.nth}` : ''}`
 
 const dayStart = (ms: number, offset = 0): number => {
   const d = new Date(ms)

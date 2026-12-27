@@ -3,7 +3,7 @@ import { personName } from '../../../shared/personName'
 import { useTranslation } from '../../utils/translations'
 import { taskDisplayText } from '../../../shared/taskExtractor'
 import { normalizeMessageId } from '../../../shared/emailThreads'
-import { finishTasks, groupNow, postponeRow, suggestedStep, type NowGroup, type NowRow } from '../../../shared/nowImportant'
+import { finishTasks, groupNow, moreIn, postponeRow, suggestedStep, type NowGroup, type NowRow } from '../../../shared/nowImportant'
 import { triageKey, type TriageState, type TriageTask } from '../../../shared/taskTriage'
 import type { TaskReply } from '../../../shared/taskReplies'
 import type { EmailMessage } from '../../../shared/types'
@@ -47,8 +47,17 @@ export function NowList<T extends TriageTask>({ rows, state, onState, replyTo, o
   const [error, setError] = useState<string | null>(null)
   // Der Knopf von eben ist weg; ohne neues Ziel finge die Tastatur wieder oben im Fenster an.
   const focusUndo = useRef<number | null>(null)
+  // Nach „Rückgängig“ zurück auf den Vorgang, sobald er wieder in der Liste steht.
+  const focusRow = useRef<string | null>(null)
+  useEffect(() => {
+    const head = focusRow.current && [...(root.current?.querySelectorAll<HTMLElement>('.now-head') ?? [])].find(x => x.dataset.row === focusRow.current)
+    if (!head) return
+    head.focus()
+    focusRow.current = null
+  }, [undos, rows])
   useEffect(() => {
     if (focusUndo.current === null) return
+    focusRow.current = null
     root.current?.querySelector<HTMLElement>(`[data-undo="${focusUndo.current}"]`)?.focus()
     focusUndo.current = null
   }, [undos])
@@ -145,13 +154,13 @@ export function NowList<T extends TriageTask>({ rows, state, onState, replyTo, o
     // Ging eine Aufgabe nicht, wartet der Absender weiter.
     let unsaved = false
     for (const mail of failed ? [] : mails) {
-      if (!(await onHandled(mail, true))) unsaved = true
-      steps.push(() => onHandled(mail, false))
+      if (await onHandled(mail, true)) steps.push(() => onHandled(mail, false))
+      else unsaved = true
     }
     const what = tasks.length + mails.length === 1 && row.tasks.length + row.waiting.length > 1
       ? tasks[0] ? taskDisplayText(tasks[0].text) : mails[0].subject : row.tasks.length + row.waiting.length > 1 ? topicOf(row) : titleOf(row)
     const problem = failed ? t('triage.doneFailed') : unsaved ? t('now.unsaved') : null
-    const all = !failed && tasks.length === row.tasks.length && mails.length === row.waiting.length
+    const all = !failed && !unsaved && tasks.length === row.tasks.length && mails.length === row.waiting.length
     if (steps.length > 0) remember(row, t('now.finished', { what }), steps, problem, all)
     else setError(problem)
   })
@@ -161,7 +170,7 @@ export function NowList<T extends TriageTask>({ rows, state, onState, replyTo, o
     const left: Undo['steps'] = []
     for (const step of [...target.steps].reverse()) if (!(await step())) left.unshift(step)
     setUndos(list => list.flatMap(u => u.id !== target.id ? [u] : left.length > 0 ? [{ ...u, steps: left }] : []))
-    if (left.length === 0) setOpenKey(target.key)
+    if (left.length === 0) { setOpenKey(target.key); focusRow.current = target.key }
     setError(left.length > 0 ? t('triage.undoFailed') : null)
   })
 
@@ -204,13 +213,12 @@ export function NowList<T extends TriageTask>({ rows, state, onState, replyTo, o
     const title = titleOf(row)
     const reply = lead && replyTo(lead)
     const step = lead && state.entries[triageKey(lead)]?.step
-    // Höchstens eine Aufgabe und eine Mail stehen vollständig in der Zeile; alles Weitere erst zeigen, dann abhaken.
-    const more = Math.max(0, row.tasks.length - 1) + Math.max(0, row.waiting.length - 1)
+    const more = moreIn(row)
     const single = more === 0
     const bodyId = `now-body-${row.key.replace(/\W+/g, '-')}`
     return (
       <article key={row.key} className={open ? 'now-row is-open' : 'now-row'}>
-        <button type="button" className="now-head" aria-expanded={open} aria-controls={open ? bodyId : undefined} title={open ? undefined : title} onKeyDown={move} onClick={() => toggle(row.key)}>
+        <button type="button" className="now-head" data-row={row.key} aria-expanded={open} aria-controls={open ? bodyId : undefined} title={open ? undefined : title} onKeyDown={move} onClick={() => toggle(row.key)}>
           {renderTile(row)}
           <span className="now-text">
             <strong>{title}</strong>

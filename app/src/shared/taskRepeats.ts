@@ -25,10 +25,10 @@ export function looksRepeated(a: RepeatTask, b: RepeatTask): boolean {
   return small >= 2 && share >= 0.6
 }
 
-/** Gleicher Wortlaut über Mailverläufe hinweg. Strenger als oben: dieselbe Frist allein sagt hier nichts. */
+/** Gleicher Wortlaut über Mailverläufe hinweg: dieselben Wörter, nur die Reihenfolge darf abweichen.
+ *  „Raum Nord buchen“ und „Raum Süd buchen“ sind zwei Aufgaben. */
 export function sameWording(a: RepeatTask, b: RepeatTask): boolean {
-  const x = words(a.text)
-  const y = words(b.text)
-  const small = Math.min(x.size, y.size)
-  return small >= 2 && [...x].filter(w => y.has(w)).length / small >= 0.6
+  const all = (text: string): string[] => text.toLowerCase().replace(/[^\p{L}\d ]/gu, ' ').split(/\s+/).filter(w => w && !STOP.has(w)).sort()
+  const x = all(a.text)
+  return x.length >= 2 && x.join(' ') === all(b.text).join(' ')
 }

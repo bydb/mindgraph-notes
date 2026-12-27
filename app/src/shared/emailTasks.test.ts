@@ -78,6 +78,8 @@ describe('Gegenbeispiele aus der zweiten Prüfung', () => {
   })
   it('hält verschiedene Kennziffern und Vorzeichen auseinander', () => {
     expect(dedupeTasks([{ action: 'Ticket #101 prüfen' }, { action: 'Ticket #102 prüfen' }])).toHaveLength(2)
+    expect(dedupeTasks([{ action: 'Vorgang #A prüfen' }, { action: 'Vorgang #B prüfen' }])).toHaveLength(2)
+    expect(dedupeTasks([{ action: 'Raum buchen #Nord' }, { action: 'Raum buchen #Süd' }])).toHaveLength(2)
     expect(dedupeTasks([{ action: 'Regler +5' }, { action: 'Regler -5' }])).toHaveLength(2)
     expect(dedupeTasks([{ action: 'Raum buchen #dringend' }, { action: 'Raum buchen' }])).toHaveLength(1)
   })
