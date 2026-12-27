@@ -8,12 +8,14 @@ import { useTranslation } from '../../utils/translations'
 import { extractTasks, buildTaskLine, type ExtractedTask } from '../../utils/linkExtractor'
 import { splitTaskSections } from '../../utils/taskBuckets'
 import { trackContextEvent } from '../../utils/contextMemory'
+import { TriageView, newTriageSession, type TriageMailInfo, type TriageSession } from './TriageView'
+import { ROUND_SIZE, emptyTriage, focusLeads, isFocused, needsDecision, parseTriage, putBack, triageKey, type TriageState } from '../../../shared/taskTriage'
 import { PanelHeader, PanelHeaderIconButton } from '../Shared/PanelHeader'
 import { IconClock, IconPlus, IconCalendar, IconSparkle } from '../Shared/Icons'
 import { cloudProviderForSentinel } from '../../../shared/llmBackend'
 import { isTaskPathExcluded } from '../../../shared/taskFolderFilter'
 import type { EmailMessage } from '../../../shared/types'
-import { buildThreadLookup, groupTasksByThread, isThreadOpen, setThreadOpen, threadSignature, type TaskGroup } from '../../../shared/emailThreads'
+import { buildThreadLookup, groupTasksByThread, isThreadOpen, normalizeMessageId, setThreadOpen, threadSignature, type TaskGroup } from '../../../shared/emailThreads'
 import { taskDisplayText } from '../../../shared/taskExtractor'
 import { buildReplyLookup, readTaskSource, type TaskReply, type TaskSource } from '../../../shared/taskReplies'
 import { collectOwnAddresses } from '../../../shared/emailReply'
@@ -32,6 +34,8 @@ interface TaskEntry extends ExtractedTask {
 
 interface OverduePanelProps {
   onClose: () => void
+  /** Wechselt zum Posteingang (die Mail ist dort schon ausgewählt). */
+  onOpenInbox?: () => void
 }
 
 // Format Date → yyyy-mm-ddThh:mm für <input type="datetime-local">
@@ -439,8 +443,18 @@ function linksOf(emails: EmailMessage[]): string {
   return links
 }
 
+// Bleibt über das Schließen des Fensters hinaus bestehen, je Vault. Nur im Speicher.
+const triageSessions = new Map<string, TriageSession>()
+function triageSession(vaultPath: string): TriageSession {
+  let session = triageSessions.get(vaultPath)
+  if (!session) triageSessions.set(vaultPath, session = newTriageSession())
+  return session
+}
+
+const triageStorageKey = (vaultPath: string): string => `mindgraph:task-triage:${vaultPath}`
+
 // ============ MAIN PANEL ============
-export const OverduePanel: React.FC<OverduePanelProps> = ({ onClose }) => {
+export const OverduePanel: React.FC<OverduePanelProps> = ({ onClose, onOpenInbox }) => {
   const { t } = useTranslation()
   const { notes, vaultPath, selectNote, updateNote } = useNotesStore()
   const { taskExcludedFolders, taskIncludedFolders, email, ollama } = useUIStore()
@@ -459,6 +473,22 @@ export const OverduePanel: React.FC<OverduePanelProps> = ({ onClose }) => {
   const [openThreads, setOpenThreads] = useState<ReadonlySet<string>>(new Set())
   const [editingKey, setEditingKey] = useState<string | null>(null)
   useEffect(() => { setOpenThreads(new Set()); setShowAllUndated(false) }, [vaultPath])
+  // Entscheidungen aus „Einteilen“: nur auf diesem Gerät, die Notizen bleiben unberührt.
+  const [triage, setTriage] = useState<TriageState>(emptyTriage)
+  const [triageOpen, setTriageOpen] = useState(false)
+  useEffect(() => {
+    setTriage(vaultPath ? parseTriage(localStorage.getItem(triageStorageKey(vaultPath))) : emptyTriage())
+    setTriageOpen(false)
+  }, [vaultPath])
+  const saveTriage = useCallback((next: TriageState) => {
+    setTriage(next)
+    if (!vaultPath) return
+    try {
+      localStorage.setItem(triageStorageKey(vaultPath), JSON.stringify(next))
+    } catch {
+      setErrorBanner(t('triage.saveFailed'))
+    }
+  }, [vaultPath, t])
   const [quickAddOpen, setQuickAddOpen] = useState(false)
   const [errorBanner, setErrorBanner] = useState<string | null>(null)
   // KI-Tag-Befüllung (läuft lokal über Ollama, nutzer-ausgelöst, sequenziell, abbrechbar)
@@ -582,17 +612,72 @@ export const OverduePanel: React.FC<OverduePanelProps> = ({ onClose }) => {
   // Einmal je Aufgabenstand, Verlaufsstand und Kalendertag — nicht bei jedem Klick im Fenster.
   const dayKey = getTodayStart().getTime()
   const sections = useMemo(() => {
-    const split = splitTaskSections(allTasks, new Date(dayKey))
+    // „Jetzt dran“ steht oben und deshalb nicht noch einmal in seinem Zeitabschnitt.
+    const focus = allTasks.filter(task => isFocused(task, triage))
+    const split = { focus, ...splitTaskSections(allTasks.filter(task => !isFocused(task, triage)), new Date(dayKey)) }
     // Je Abschnitt gruppieren, nicht darüber hinweg: eine Aufgabe von heute darf nicht in der
     // zugeklappten Gruppe eines überfälligen Verlaufs verschwinden.
     const groups = {} as Record<keyof typeof split, TaskGroup<TaskEntry>[]>
     for (const id of Object.keys(split) as (keyof typeof split)[]) groups[id] = groupTasksByThread(split[id], threadOf)
+    // Hier wurde einzeln entschieden, also auch einzeln zeigen; nur vermutliche Wiederholungen hängen zusammen.
+    groups.focus = focusLeads(focus, triage, threadOf).map(([lead, ...rest]) => ({
+      key: `focus:${triageKey(lead)}`, lead, rest, hiddenCritical: rest.filter(task => task.isCritical).length
+    }))
     return groups
-  }, [allTasks, threadOf, dayKey])
+  }, [allTasks, threadOf, dayKey, triage])
 
   const { replyTo } = useMemo(
     () => buildReplyLookup(threadLinks ? useEmailStore.getState().emails : [], collectOwnAddresses(email.accounts)),
     [threadLinks, email.accounts])
+
+  const replyToTask = useCallback((task: TaskEntry) => task.source && replyTo(task.source), [replyTo])
+
+  const mailInfo = useMemo(() => {
+    const mails = threadLinks && triageOpen ? useEmailStore.getState().emails : []
+    const lastSent = new Map<string, number>()
+    for (const mail of mails) {
+      if (!mail.sent) continue
+      const thread = threadOf(mail.id)
+      lastSent.set(thread, Math.max(lastSent.get(thread) ?? 0, new Date(mail.date).getTime() || 0))
+    }
+    const infos = new Map<string, TriageMailInfo>()
+    for (const mail of mails) {
+      const answeredLater = !mail.sent && (lastSent.get(threadOf(mail.id)) ?? 0) > new Date(mail.date).getTime()
+      infos.set(normalizeMessageId(mail.id), {
+        senderName: mail.from.name, senderAddress: mail.from.address, subject: mail.subject, date: mail.date,
+        summary: mail.analysis?.summary, answeredLater,
+        waiting: !!mail.analysis?.needsReply && !mail.analysis.replyHandled && !answeredLater
+      })
+    }
+    return (emailId: string) => infos.get(normalizeMessageId(emailId))
+  }, [threadLinks, threadOf, triageOpen])
+
+  const threadMails = useMemo(() => {
+    const threads = new Map<string, EmailMessage[]>()
+    for (const mail of threadLinks && triageOpen ? useEmailStore.getState().emails : []) {
+      const thread = threadOf(mail.id)
+      const list = threads.get(thread)
+      if (list) list.push(mail)
+      else threads.set(thread, [mail])
+    }
+    for (const list of threads.values()) list.sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime())
+    return (emailId: string) => threads.get(threadOf(emailId)) ?? []
+  }, [threadLinks, threadOf, triageOpen])
+
+  const lastIncoming = useMemo(() => {
+    const last = new Map<string, number>()
+    for (const mail of threadLinks ? useEmailStore.getState().emails : []) {
+      if (mail.sent) continue
+      const thread = threadOf(mail.id)
+      last.set(thread, Math.max(last.get(thread) ?? 0, new Date(mail.date).getTime() || 0))
+    }
+    return (emailId: string) => last.get(threadOf(emailId)) ?? 0
+  }, [threadLinks, threadOf])
+
+  const openDecisions = useMemo(() => {
+    const now = Date.now()
+    return allTasks.filter(task => needsDecision(task, triage, now, lastIncoming)).length
+  }, [allTasks, triage, lastIncoming])
 
   const handleSaveTask = useCallback(async (task: TaskEntry, updates: Partial<ExtractedTask>, opts?: { skipReload?: boolean }): Promise<boolean> => {
     if (!vaultPath) return false
@@ -643,6 +728,26 @@ export const OverduePanel: React.FC<OverduePanelProps> = ({ onClose }) => {
     setReloadTick(x => x + 1)
     return true
   }, [vaultPath, updateNote, t])
+
+  // Nur das Kästchen ändern, nicht die Zeile neu aufbauen — so ist die Rücknahme zeichengenau.
+  const handleTriageDone = useCallback(async (task: TaskEntry): Promise<(() => Promise<boolean>) | null> => {
+    if (!vaultPath) return null
+    const doneLine = task.rawLine.replace(/\[ \]/, '[x]')
+    if (doneLine === task.rawLine) return null
+    const write = async (from: string, to: string): Promise<boolean> => {
+      const result = await window.electronAPI.tasksUpdateLine({ vaultPath, relativePath: task.notePath, lineIndex: task.line, expectedOldLine: from, newLine: to })
+      if (!result.success) return false
+      try {
+        updateNote(task.noteId, { content: await window.electronAPI.readFile(`${vaultPath}/${task.notePath}`) as string })
+      } catch { /* das Neuladen fängt es auf */ }
+      setReloadTick(x => x + 1)
+      return true
+    }
+    if (!(await write(task.rawLine, doneLine))) return null
+    // Sofort aus der Liste nehmen, sonst zeigt die nächste Karte bis zum Neuladen dieselbe Aufgabe.
+    setAllTasks(prev => prev.filter(x => !(x.noteId === task.noteId && x.line === task.line)))
+    return () => write(doneLine, task.rawLine)
+  }, [vaultPath, updateNote])
 
   const handleCreateTask = useCallback(async (
     text: string,
@@ -791,6 +896,12 @@ export const OverduePanel: React.FC<OverduePanelProps> = ({ onClose }) => {
           tagging={taggingBusy || singleTaggingKey === cardKey(task)}
           availableTags={availableTags}
         />
+        {id === 'focus' && (
+          <div className="overdue-focus-row">
+            {triage.entries[triageKey(task)]?.step && <span>{t('triage.firstStep')}: {triage.entries[triageKey(task)].step}</span>}
+            <button type="button" onClick={() => saveTriage(putBack(triage, task, Date.now()))}>{t('triage.putBack')}</button>
+          </div>
+        )}
       </div>
     )
     return (
@@ -875,6 +986,25 @@ export const OverduePanel: React.FC<OverduePanelProps> = ({ onClose }) => {
         <div className="overdue-error-banner">{errorBanner}</div>
       )}
 
+      {triageOpen && vaultPath && createPortal(
+        <TriageView
+          tasks={allTasks}
+          state={triage}
+          onState={saveTriage}
+          threadOf={threadOf}
+          mailInfo={mailInfo}
+          lastIncoming={lastIncoming}
+          replyTo={replyToTask}
+          threadMails={threadMails}
+          session={triageSession(vaultPath)}
+          onOpenMail={mail => { useEmailStore.getState().setSelectedEmail(mail.id); useEmailStore.getState().setCurrentView('detail'); setTriageOpen(false); onOpenInbox?.() }}
+          onDone={handleTriageDone}
+          onOpenNote={task => { setTriageOpen(false); handleOpenNote(task) }}
+          onClose={() => setTriageOpen(false)}
+        />,
+        document.body
+      )}
+
       {quickAddOpen && createPortal(
         <div className="overdue-quickadd-overlay" onMouseDown={() => setQuickAddOpen(false)}>
           <div className="overdue-quickadd-modal" onMouseDown={e => e.stopPropagation()}>
@@ -916,6 +1046,13 @@ export const OverduePanel: React.FC<OverduePanelProps> = ({ onClose }) => {
           </div>
         ) : (
           <>
+            {openDecisions > 0 && (
+              <button type="button" className="overdue-triage-start" onClick={() => { if (vaultPath && triageSession(vaultPath).count >= ROUND_SIZE) triageSessions.delete(vaultPath); setTriageOpen(true) }}>
+                <strong>{t(vaultPath && triageSession(vaultPath).count % ROUND_SIZE > 0 ? 'triage.resume' : 'triage.title')}</strong>
+                <span>{t(openDecisions === 1 ? 'triage.openOne' : 'triage.open', { count: openDecisions })}</span>
+              </button>
+            )}
+            {renderSection('focus', t('triage.focus'), 'today', true)}
             {renderSection('overdue', t('overdue.overdue'), 'overdue', false)}
             {renderSection('today', t('overdue.today'), 'today', false)}
             {renderSection('thisWeek', t('overdue.thisWeek'), 'future', false)}
