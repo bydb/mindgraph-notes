@@ -453,3 +453,13 @@ describe('Qwen 4 über llama.cpp (Messung 11.12.2026)', () => {
   })
 })
 
+
+describe('Muse Glimmer 1.5 (App-Test 24.12.2026, Prüfstand 28.12.2026)', () => {
+  it('trägt die gemessenen Urteile, Dashboard bleibt ungetestet, nichts gesperrt', () => {
+    const expected = { brain: 'yellow', 'task-extraction': 'green', 'mail-summary': 'green', 'dashboard-snapshot': 'untested', 'note-agent': 'green', 'project-status': 'green' } as const
+    for (const [moduleId, verdict] of Object.entries(expected)) {
+      expect(getModelVerdict('muse-glimmer-1.5:30b-nvfp4', moduleId as keyof typeof expected).verdict, moduleId).toBe(verdict)
+      expect(isHardLocked('muse-glimmer-1.5:30b-nvfp4', moduleId as keyof typeof expected)).toBe(false)
+    }
+  })
+})

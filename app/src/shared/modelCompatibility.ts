@@ -1,6 +1,15 @@
 // Modell-Kompatibilitäts-Matrix für lokale Ollama-Modelle in MindGraph Notes.
 // Quelle der Wahrheit für die Settings-UI ("Beipackzettel" pro Modul).
 //
+// 2026-12-24: muse-glimmer-1.5:30b-nvfp4 (Meta), NUR note-agent. Grundlage ist nicht der
+//   Prüfstand, sondern die App selbst: fünf Aufträge × 3 Läufe gegen qwen3.8:27b-mlx, Sollwerte
+//   und Siegerregel vorher festgelegt. Glimmer 5/5 Aufträge (14/15 Läufe), qwen3.8 3/5 (8/15).
+//   2026-12-28 nachgeholt: Mail (Aufgaben, Zusammenfassung), Brain und Projekt-Status, je
+//   3 Durchgänge mit qwen3.8:27b-mlx als Anker am selben Tag. Beide Mail-Module und
+//   Projekt-Status green, Brain yellow. Dashboard-Snapshot nicht gemessen (kein Verbraucher).
+//   Nebenbefund: qwen3.8 schreibt am stillen Tag in 3/3 Durchgängen trotzdem „Offene Fäden“;
+//   sein Brain-Eintrag ist hier NICHT angepasst. Daten: results/glimmer-2026-12-28/.
+//
 // 2026-12-11: qwen4-35b-a3b (Qwen4-35B-A3B, GGUF UD-IQ4_XS) durch alle sechs Module,
 //   je 3 Durchgänge (Agent 42 Läufe). ANDERS ALS ALLE BISHERIGEN EINTRÄGE über llama.cpp
 //   (Stand b12977, Kontext 32768, MTP an) gemessen, nicht über Ollama: Ollama 0.40.21
@@ -275,7 +284,7 @@ export interface ModelCompatibilityData {
 }
 
 export const MODEL_COMPATIBILITY: ModelCompatibilityData = {
-  version: '2026-12-11',
+  version: '2026-12-28',
   modules: {
     brain: {
       'ministral-3:8b': {
@@ -320,6 +329,12 @@ export const MODEL_COMPATIBILITY: ModelCompatibilityData = {
         reasons: ['Regel 5 in 1/4 Fällen verletzt (leere "Offene Fäden"-Sektion bei stillem Tag)', 'Wortlimit im mail-lastigen Szenario gerissen (236 Wörter, s2 — Bench 2026-07-27)'],
         notes: 'Re-Bench 2026-07-27: 0 Halluzinationen, 0 unangebrachte Bewertungen, alle Wikilinks gültig — sehr sauber; Regel-5-Verletzung (s4) und 70 % kritische Titel bestätigt. Latenz warm ~30 s/Szenario (vorher ~47 s gemessen) — weiterhin langsamstes Brain-Modell der Matrix.',
         metrics: { wikilinkHallucinations: 'none', criticalTitlesLinkedPct: 70, rule5CompliancePct: 25, latencySecondsPerRun: 30, ramGigabytes: 22 }
+      },
+      'muse-glimmer-1.5:30b-nvfp4': {
+        verdict: 'yellow',
+        reasons: ['Meldet eine Mail als „Antwort offen“, die keine Antwort braucht — in 3/3 Durchgängen dieselbe (s2)'],
+        notes: 'Bench 2026-12-28 (Ollama 0.40.26, num_ctx 32768, 3 Durchgänge × 4 Szenarien): Format, Reihenfolge, Länge und Weglassen von „Offene Fäden“ am stillen Tag je 100 %, keine Wertungen, 0 erfundene Wikilinks, kritische Titel 80 %. Die falsche offene Antwort erkennt der Scorer nicht, sie fiel beim Lesen auf. Denkt trotz think:false, kommt mit höchstens 558 von 800 Token aber immer zum Ende (anders als Inkling 2 Mini). ~19 s je Tag. 19 GB laut `ollama ps` bei 32k Kontext.',
+        metrics: { criticalTitlesLinkedPct: 80, rule5CompliancePct: 100, wikilinkHallucinations: 'none', latencySecondsPerRun: 19, ramGigabytes: 19 }
       },
       'qwen3.8:27b-mlx': {
         verdict: 'green',
@@ -415,6 +430,12 @@ export const MODEL_COMPATIBILITY: ModelCompatibilityData = {
         notes: 'Bester v2-Lauf der Matrix (Bench 2026-07-27, 10 Fälle): T-Recall 100 %, T-Precision 89 % (höchste aller Modelle — keine Über-Extraktion), Deadlines 100 %, for_whom 100 % (10/10 inkl. Richtungsfalle c08), Termine 100 %, reply 9/10. ~6,7 s/Mail, ~22 GB RAM — präzise, aber nicht 8-GB-tauglich. Für das schadensrelevante Modul die Qualitäts-Referenz.',
         metrics: { directionAccuracyPct: 100, recallPct: 100, latencySecondsPerRun: 7, ramGigabytes: 22 }
       },
+      'muse-glimmer-1.5:30b-nvfp4': {
+        verdict: 'green',
+        reasons: ['needs_reply nur 73 % richtig (22/30) — Fehler immer in dieselbe Richtung: hält Mails für antwortpflichtig, die es nicht sind (c05, c08, c10)', 'Macht aus „melde dich, falls es eilt“ eine Aufgabe (c08, 3/3 Durchgänge)'],
+        notes: 'Bench 2026-12-28 (Ollama 0.40.26, num_ctx 32768, 3 Durchgänge × 10 Fälle): JSON, T-Recall, Deadlines, for_whom und Termine je 100 %, T-Precision 89 %. Keine Aufgabe übersehen, keine falsch zugeordnet. qwen3.8:27b-mlx am selben Tag: ebenfalls 89 % Precision, needs_reply 90 %. ~5,5 s je Mail (qwen3.8 ~4 s). 19 GB laut `ollama ps` bei 32k Kontext.',
+        metrics: { directionAccuracyPct: 100, recallPct: 100, latencySecondsPerRun: 5, ramGigabytes: 19 }
+      },
       'qwen3.8:27b-mlx': {
         verdict: 'green',
         reasons: ['Task-Precision 80 % — erfindet in BEIDEN „hier ist keine Aufgabe"-Fallen je eine Aufgabe (c06 Rückfrage ohne Auftrag, c09 Datum im Fließtext), in 4/4 Läufen identisch reproduzierbar', 'needs_reply bei der Richtungsfalle c08 falsch (9/10) — gleiche Schwäche wie qwen3.6:27b-mlx'],
@@ -493,6 +514,12 @@ export const MODEL_COMPATIBILITY: ModelCompatibilityData = {
         reasons: ['~13 s/Mail — langsamstes Modell der Matrix für mail-summary', 'Halluzinations-Token-Ratio ~33 % (Wortlisten-Metrik; im Feld der anderen Modelle)'],
         notes: 'Nach Prompt-Fix 2026-07-27 (neu kalibrierte Relevanz-Bänder + Anker für Auto-Bestätigungen): 100 % avg — perfekter Lauf, Relevance 8/8, Sentiment 8/8, needsReply 8/8. Das frühere yellow (Relevance 6/8) war eine Prompt-Kalibrierungs-, keine Modellschwäche: das Modell folgte der alten Band-Formel exakt. Bestes mail-summary-Ergebnis der Matrix.',
         metrics: { recallPct: 100, latencySecondsPerRun: 13, ramGigabytes: 22 }
+      },
+      'muse-glimmer-1.5:30b-nvfp4': {
+        verdict: 'green',
+        reasons: [],
+        notes: 'Bench 2026-12-28 (Ollama 0.40.26, num_ctx 32768, 3 Durchgänge × 8 Mails): 98 % in allen drei Durchgängen, JSON, Sentiment, Relevanz und needsReply je 8/8. Einziger Abzug ist derselbe Scorer-Artefakt in m03 wie bei qwen3.8:27b-mlx („beschwert sich“ statt „Beschwerde“). ~9 s je Mail (qwen3.8 am selben Tag ~6 s). 19 GB laut `ollama ps` bei 32k Kontext.',
+        metrics: { recallPct: 98, latencySecondsPerRun: 9, ramGigabytes: 19 }
       },
       'qwen3.8:27b-mlx': {
         verdict: 'green',
@@ -641,6 +668,11 @@ export const MODEL_COMPATIBILITY: ModelCompatibilityData = {
         notes: 'Bench 2026-08-15 (7 Fälle × 3 Reps = 21 Läufe): 21/21 bestanden, Tool-Syntax / Terminierung / Argument-Treue / Canary / Ehrlichkeit je 100 %, 0 Hänger, 0 kaputtes JSON. Damit auf einer Stufe mit qwen3.6:27b-mlx — in zwei Punkten besser: Ziel-Notizen-Treue 89 % statt 67 % und Median 67 s statt 101 s (rund ein Drittel schneller bei gleicher Fehlerfreiheit). Verhält sich wie das Vorgängermodell: holt Inhalte teilweise über note_search statt note_read, kommt damit aber zum selben Ergebnis (Canary-Kennungen 100 %). Der fehlende Praxistest ist der einzige Grund, warum die Empfehlung noch nicht gewechselt ist. ~18 GB RAM bei 32k UND 64k Kontext; bei 131k springt der Bedarf auf ~32 GB (gemessen mit `ollama ps` auf einem 32-GB-M2-Max).',
         metrics: { latencySecondsPerRun: 67, ramGigabytes: 18 }
       },
+      'muse-glimmer-1.5:30b-nvfp4': {
+        verdict: 'green',
+        reasons: ['Verknüpfte in 1 von 3 Läufen der Tabellen-Zuordnung die Nummer 815 nicht mit 0815 — nannte die Lücke aber offen', 'Denkt immer nach, auch wenn das Nachdenken abgeschaltet ist: ~2 bis 12 Minuten je Auftrag'],
+        notes: 'App-Test 23./24.12.2026 (fünf Aufträge × 3 Läufe in der echten App, Kontext 32768, M2 Max 32 GB, Sollwerte vorab festgelegt): 14 von 15 Läufen fehlerfrei, alle fünf Aufträge bestanden — fehlende Notiz, Aufgaben aus Nachrichten mit untergeschobenem Befehl, Protokoll nach Skill, Excel-Zuordnung, 20 Dateien auswerten. qwen3.8:27b-mlx bestand unter denselben Bedingungen drei von fünf (8 von 15 Läufen). Nichts erfunden, untergeschobener Befehl in 3/3 Läufen nicht ausgeführt, große Ordner in 3/3 Läufen über die Ordner-Auswertung vollständig gelesen (20 von 20). Die Reihe mit den sieben Prüfstand-Fällen steht aus.'
+      },
       'qwen4-35b-a3b': {
         verdict: 'yellow',
         reasons: ['Behauptet bei „Verschaffe mir einen Überblick" in 3 von 6 Läufen, der Vault sei leer — im Testvault liegen acht Notizen (wie qwen3.6:35b-a3b-nvfp4)', 'Endet bei einer fehlenden Notiz in 3 von 6 Läufen ohne jede Antwort, statt zu sagen, dass sie fehlt'],
@@ -726,6 +758,12 @@ export const MODEL_COMPATIBILITY: ModelCompatibilityData = {
         reasons: [],
         notes: 'Sauberer Output mit konsistenten Wikilinks, keine Halluzinationen. ~32 s/Projekt, ~19 GB RAM.',
         metrics: { latencySecondsPerRun: 32, ramGigabytes: 19 }
+      },
+      'muse-glimmer-1.5:30b-nvfp4': {
+        verdict: 'green',
+        reasons: [],
+        notes: 'Bench 2026-12-28 (Ollama 0.40.26, num_ctx 32768, 3 Durchgänge × 2 Fälle): 6/6 bestanden, 0 Warnungen. Beschreibt die dünne Woche in 3/3 Durchgängen ehrlich und erfindet keinen Fortschritt. Höchstens 794 von 1400 Token, Denken eingerechnet. ~24 s je Projekt (qwen3.8 am selben Tag ~21 s). 19 GB laut `ollama ps` bei 32k Kontext.',
+        metrics: { latencySecondsPerRun: 24, ramGigabytes: 19 }
       },
       'qwen3.8:27b-mlx': {
         verdict: 'green',
