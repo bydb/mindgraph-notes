@@ -2,6 +2,20 @@
 
 Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert.
 
+## [1.5.1] - 2026-12-28
+
+**In den Einstellungen siehst du jetzt, wofür sich das lokale Modell Muse Glimmer 1.5 eignet.** Bisher stand dort bei jeder Funktion ein Fragezeichen. Geeignet ist es für den Agenten, für Aufgaben und Zusammenfassungen aus Mails und für den Projekt-Status; beim Gehirn gibt es einen Vorbehalt.
+
+### Hintergrund
+
+- **Auslöser:** Muse Glimmer ließ sich schon auswählen, die App konnte aber nicht sagen, wie gut es für die einzelnen Funktionen taugt.
+- **Agent:** In fünf Aufträgen mit je drei Läufen lieferte Muse Glimmer 14 von 15 Mal ein fehlerfreies Ergebnis, Qwen 3.8 unter gleichen Bedingungen 8 von 15 Mal.
+- **Mails:** Aufgaben und Fristen fand es in allen Testmails. Es hält aber manche Mail für antwortpflichtig, die es nicht ist. Unter „Zu beantworten“ kann deshalb mehr stehen als nötig.
+- **Gehirn:** Der Tagesrückblick ist sauber aufgebaut, nannte im Test aber eine Mail als offen, die keine Antwort braucht.
+- **Wo du es findest:** Einstellungen, „KI & Modelle“, unter dem Standardmodell. Ein Klick auf eine Funktion zeigt die Gründe.
+- **Unter der Haube:** Die Werkzeuge, mit denen die App gebaut wird, sind auf neuem Stand. Bekannte Lücken darin sind geschlossen; die installierte App war davon nicht betroffen.
+- **Grenzen:** Gemessen wurde auf einem Mac mit 32 GB und je drei Durchgängen. Das Modell belegt rund 19 GB Arbeitsspeicher. Für Rechner mit 16 GB oder weniger ist es zu groß.
+
 ## [1.5.0] - 2026-12-27
 
 **„Jetzt wichtig“ zeigt dir oben in „Aufgaben & Termine“ die höchstens sieben Vorgänge, die als Nächstes dran sind.** Mails und Aufgaben zur selben Sache stehen dort in einer Zeile, mit Antworten, Später und Erledigt. In der geöffneten Mail siehst du den ganzen Verlauf und ob schon jemand geantwortet hat.
