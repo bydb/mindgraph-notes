@@ -2,6 +2,21 @@
 
 Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert.
 
+## [1.5.2] - 2026-12-30
+
+**Der Agent bringt Webrecherchen jetzt auch mit einem kleinen Kontextfenster zu Ende.** Das betrifft vor allem lokale Server wie llama.cpp. Der Agent behält beim Lesen genug Platz, um das Ergebnis zu schreiben, und du siehst bei jeder Quelle, wenn er nur den Anfang der Seite gelesen hat.
+
+### Hintergrund
+
+- **Auslöser:** Mit einem lokalen Server las der Agent im Test so viele Webseiten, dass kein Platz mehr zum Schreiben blieb. Der Lauf endete dann ohne Notiz.
+- **Platz zum Schreiben:** Lange Trefferlisten und Webseiten werden gekürzt, bevor es eng wird. Der Agent öffnet erst gefundene Seiten, bevor er weitersucht, wenn der Platz knapp ist.
+- **Ehrliche Quellen:** Hat der Agent eine Seite nur zum Teil gelesen, steht das in der Quellenliste der Notiz.
+- **Entwürfe bleiben erhalten:** Scheitert ein Lauf, nachdem die App einen Text beanstandet hat, bekommst du den letzten Entwurf mit dem Hinweis „bitte prüfen“. Ein fertiges Ergebnis wird dadurch nie ersetzt.
+- **Nachbessern:** Auch bei einer Webrecherche kann der Agent sein Ergebnis jetzt noch korrigieren. Es bleibt bei einer Datei.
+- **Behoben:** Schrieb das Modell selbst eine Quellenliste, konnten beim Aufräumen Kapitel dahinter verloren gehen.
+- **Mehr Platz:** Ist das Kontextfenster klein, weist der Agent im Lauf darauf hin. Für llama.cpp stellst du es in den Einstellungen unter „KI“ ein. Ein größeres Fenster braucht mehr Arbeitsspeicher.
+- **Grenzen:** Mit kleinem Fenster liest der Agent weniger Seiten. Manche Webseiten lassen sich weiterhin nicht öffnen, zum Beispiel wenn sie auf eine Adresse mit „www“ weiterleiten. Prüfe wichtige Aussagen selbst an der Quelle.
+
 ## [1.5.1] - 2026-12-28
 
 **In den Einstellungen siehst du jetzt, wofür sich das lokale Modell Muse Glimmer 1.5 eignet.** Bisher stand dort bei jeder Funktion ein Fragezeichen. Geeignet ist es für den Agenten, für Aufgaben und Zusammenfassungen aus Mails und für den Projekt-Status; beim Gehirn gibt es einen Vorbehalt.
