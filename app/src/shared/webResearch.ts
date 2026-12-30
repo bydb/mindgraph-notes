@@ -14,6 +14,8 @@
 //
 // Siehe Memory: project-web-research-optin, feedback-no-cloud-blocks-user-decides.
 
+import { closeOpenCodeFence, stripSourcesSections } from './markdownSourceBlock'
+
 // ── Provider ────────────────────────────────────────────────────────────────
 
 export type WebSearchProviderId = 'tavily' | 'searxng' | 'linkup'
@@ -491,13 +493,13 @@ export function sanitizeSourceTitle(title: string): string {
 
 /**
  * Deterministischer Quellenblock (0e): hängt „## Quellen" mit NUR erfolgreich abgerufenen,
- * deduplizierten URLs an. Ein vom Modell selbst geschriebener „## Quellen"-Block am Ende wird
+ * deduplizierten URLs an. Vom Modell selbst geschriebene „## Quellen"-Abschnitte werden
  * ersetzt — die App ist die Autorität dafür, was tatsächlich gelesen wurde. So kann das Modell
  * keine ungefetchten URLs als Quelle behaupten. Titel werden zusätzlich hier entschärft
  * (Defense-in-Depth, falls ein Record aus anderer Quelle nicht bereinigt wurde).
  */
 export function mergeDeterministicSources(markdown: string, fetches: WebFetchRecord[]): string {
-  const base = markdown.replace(/\n+##\s+Quellen[\s\S]*$/i, '').trimEnd()
+  const base = closeOpenCodeFence(stripSourcesSections(markdown).trimEnd())
   const seen = new Set<string>()
   const ok = fetches.filter(f => f.status === 'ok' && !seen.has(f.finalUrl) && (seen.add(f.finalUrl), true))
   const unread = browserOnlyFetches(fetches)

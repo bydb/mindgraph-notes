@@ -224,3 +224,8 @@ export function snapshotRuleReads(rules: AgentRulesRunState): () => void {
     rules.readUpTo = upTo
   }
 }
+
+/** Bisher gelesene Regeln als Quellenangaben — für Ergebnisse ohne Abgleich, die sonst keine Prüfzeile haben. */
+export function readRuleSources(rules: AgentRulesRunState | null | undefined): string[] {
+  return (rules?.entries ?? []).filter(e => e.read !== 'none').map(e => `[[${path.basename(e.path, '.md')}]]`)
+}

@@ -7,7 +7,7 @@ const writeNote = createNoteAgentRegistry().get('write_note')!
 function makeCtx(instruction: string): NoteAgentContext {
   const run = {
     abort: new AbortController(),
-    sources: new Set<string>(),
+    results: new Map(), sources: new Set<string>(),
     status: 'running',
     instruction
   } as unknown as AgentRun
