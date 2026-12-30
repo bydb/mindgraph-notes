@@ -370,6 +370,15 @@ describe('mergeDeterministicSources', () => {
     requestedUrl: url, finalUrl: url, redirectChain: [url], title, fetchedAt: '2026-07-20T10:00:00.000Z', status
   })
 
+  it('ersetzt nur die Quellenliste, nicht einen Abschnitt „Quellenkritik“, und schließt offene Codeblöcke', () => {
+    const src = [rec('https://a.com/1', 'Titel A')]
+    expect(mergeDeterministicSources('A\n\n## Quellenkritik\n\nInhalt', src)).toContain('Inhalt')
+    for (const h of ['Quellen', 'Quellen:', 'Quellenverzeichnis', 'Quellen und Links']) {
+      expect(mergeDeterministicSources(`A\n\n## ${h}\n\n- erfunden`, src)).not.toContain('erfunden')
+    }
+    expect(mergeDeterministicSources('A\n\n```\nx', src)).toContain('x\n```\n\n## Quellen')
+  })
+
   it('hängt nur erfolgreich abgerufene, deduplizierte Quellen an', () => {
     const md = mergeDeterministicSources('Text.', [
       rec('https://a.com/1', 'Titel A'),

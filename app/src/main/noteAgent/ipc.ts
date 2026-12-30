@@ -4,7 +4,7 @@
 // Am 23.11.2026 unverändert aus main/index.ts herausgelöst (Muster: main/email/ipc.ts).
 // Die Handler werden erst in registerNoteAgentIpc() angemeldet, nicht beim Import.
 // Was der Block aus index.ts braucht, kommt über NoteAgentIpcDeps herein.
-import { loadRunRules, rulesRunStatus, rulesFolderStatus, writeRulesFolder, type LoadedRules } from './agentRules'
+import { loadRunRules, readRuleSources, rulesRunStatus, rulesFolderStatus, writeRulesFolder, type LoadedRules } from './agentRules'
 import { EMPTY_AGENT_RULES_STATUS } from '../../shared/agentRules'
 import { BrowserWindow, ipcMain, dialog } from 'electron'
 import { FIND_NOTES_SEMANTIC_QUERY_FLOOR, FIND_NOTES_SEMANTIC_TOP_K } from './findNotes'
@@ -118,8 +118,9 @@ function rulesField(run: AgentRun): { rules?: ReturnType<typeof rulesRunStatus> 
   // Gelesene Regeln stehen sonst in der Prüfzeile. Gab es keinen Abgleich, gibt es keine
   // Prüfzeile mit Regeln — dann bleiben sie gewöhnliche Quellen der Ergebnisse (F11).
   if (run.rules && !run.rules.report) {
-    const read = run.rules.entries.filter(e => e.read !== 'none').map(e => `[[${path.basename(e.path, '.md')}]]`)
+    const read = readRuleSources(run.rules)
     for (const result of run.results.values()) {
+      if (result.sourcesFixed) continue
       for (const source of read) if (!result.sources.includes(source)) result.sources.push(source)
     }
   }
@@ -971,7 +972,7 @@ export function registerNoteAgentIpc(deps: NoteAgentIpcDeps): void {
           // kostet die Ergebnis-Karten keine Latenz. Reines Komfort-Feature: Fehler
           // bleiben still, gespeichert wird nur per „Merken"-Klick des Nutzers.
           // Nicht nach einem Halt an der Kostengrenze: das wäre ein bezahlter Aufruf NACH dem Anhalten (agy F23).
-          if (memoryEnabled && run.results.size > 0 && !res.stoppedAtCostLimit) {
+          if (memoryEnabled && run.results.size > 0 && !res.stoppedAtCostLimit && !run.rescuedDraftNote) {
             void suggestAgentMemory(run, chatOptions)
               .then(suggestion => {
                 if (suggestion && !sender.isDestroyed()) {
@@ -1014,13 +1015,15 @@ export function registerNoteAgentIpc(deps: NoteAgentIpcDeps): void {
             const runDefault = agentRunDefaultNumCtx(run)
             const usedWindow = Math.max(chatOptions.numCtx ?? 0, runDefault)
             const raisedWindow = chatOptions.backend === 'ollama' && usedWindow > runDefault
-            const kept = run.results.size
+            // Ein geretteter Entwurf ist kein „fertiges Ergebnis“; er bekommt unten seinen eigenen Satz.
+            const kept = run.results.size - (run.rescuedDraftNote ? 1 : 0)
             message = raisedWindow
               ? `Zeitüberschreitung: Eine Runde hat länger als ${agentRequestTimeoutMs(chatOptions.backend) / 60_000} Minuten gedauert. Mit dem großen Kontextfenster (${usedWindow.toLocaleString('de-DE')} Token) verarbeitet das Modell in jeder Runde alles Gelesene neu — auf diesem Rechner ist das für diesen Umfang zu langsam.${kept ? ` ${kept === 1 ? 'Ein Ergebnis war schon fertig und liegt' : `${kept} Ergebnisse waren schon fertig und liegen`} zur Übernahme bereit; ob der Agent noch etwas ergänzen wollte, ist offen.` : ''} Abhilfe: Kontextfenster eine Stufe kleiner stellen, weniger Unterlagen anhängen oder ein schnelleres Modell wählen.`
               : singleReads >= 5
               ? `Zeitüberschreitung. Der Agent hat ${singleReads} Dateien einzeln gelesen, statt sie mit einem Aufruf zusammenzuführen — dadurch wurde der Auftrag zu groß für das Modell. Ein anderes Modell wählen oder den Lauf wiederholen; der Auftrag selbst ist nicht zu umfangreich.`
               : `Zeitüberschreitung: Das Modell hat nicht innerhalb von ${agentRequestTimeoutMs(chatOptions.backend) / 60_000} Minuten geantwortet. Kleineres/schnelleres Modell wählen oder den Auftrag verkleinern.`
           }
+          if (run.rescuedDraftNote && !cancelled) message += `\n\n${run.rescuedDraftNote}`
           if (!sender.isDestroyed()) {
             sender.send('note-agent-done', {
               runId: run.runId,

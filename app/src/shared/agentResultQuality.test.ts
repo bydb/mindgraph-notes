@@ -59,7 +59,7 @@ Noch auszufüllen.
 
   it('erkennt nicht geschlossene Markdown-Strukturen', () => {
     const issues = validateAgentMarkdownResult('# Ergebnis\n\n```ts\nconst x = 1\n\n**offen', '')
-    expect(issues.map(issue => issue.code)).toEqual(['unclosed-code-fence', 'unbalanced-bold'])
+    expect(issues.map(issue => issue.code)).toEqual(['unclosed-code-fence'])
   })
 
   it('Versandweg und zusammengesetzte Wörter fordern keinen Entwurf', () => {
@@ -71,5 +71,11 @@ Noch auszufüllen.
     ]
     for (const task of tasks) expect(validateAgentMarkdownResult(note, task).map(i => i.code)).toEqual([])
     expect(validateAgentMarkdownResult(note, 'Schreibe zwei E-Mails an die Schulen.').map(i => i.code)).toEqual(['draft-count'])
+  })
+})
+
+describe('offene Fettschrift', () => {
+  it('ist kein Grund, ein fertiges Ergebnis abzuweisen (30.12.2026)', () => {
+    expect(validateAgentMarkdownResult('# A\n\n**Eins:** Text **offen und (a + b)**2', 'Schreibe A')).toEqual([])
   })
 })

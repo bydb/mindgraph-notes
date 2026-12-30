@@ -328,6 +328,48 @@ export function maxToolResultTokens(budget: ContextBudget): number {
   return Math.max(0, Math.min(Math.floor(budget.window * TOOL_RESULT_SHARE), remainingForInput(budget)))
 }
 
+/**
+ * Webrecherche bei knappem Fenster (30.12.2026): `web_search` und `web_fetch` waren von der Lesesperre
+ * ausgenommen. Mit llama.cpp und 32 768 Token las der Agent real 5–6 Seiten, bis kein Platz mehr
+ * zum Schreiben war (zwei von zwei Läufen gescheitert). Suchtreffer sind nur Wegweiser: ab der
+ * zweiten Suche muss neben ihrem eigenen Ergebnis noch Platz für etwa zwei Seiten bleiben.
+ */
+export const WEB_SEARCH_MIN_ROOM_TOKENS = 8_000
+/** Darunter lohnt kein Seitenabruf mehr: vom Text bliebe kaum mehr als die Überschrift. */
+export const WEB_FETCH_MIN_ROOM_TOKENS = 800
+
+/** Davon bleibt für etwa zwei Seiten reserviert — auch die Trefferliste selbst darf es nicht verbrauchen. */
+export const WEB_PAGES_RESERVE_TOKENS = 5_000
+
+export function hasRoomForWebSearch(budget: ContextBudget): boolean {
+  return remainingForInput(budget) >= WEB_SEARCH_MIN_ROOM_TOKENS
+}
+
+/** So viel darf eine Trefferliste immer belegen (drei bis vier Treffer): mit nur einem Treffer endet die Recherche beim ersten 403. */
+const WEB_SEARCH_MIN_RESULT_TOKENS = 1_000
+
+/** Höchstgröße einer Trefferliste: was neben der Reserve für die Seiten bleibt. */
+export function webSearchResultTokens(budget: ContextBudget): number {
+  return Math.min(maxToolResultTokens(budget), Math.max(WEB_SEARCH_MIN_RESULT_TOKENS, remainingForInput(budget) - WEB_PAGES_RESERVE_TOKENS))
+}
+
+/**
+ * Längster Anfang von `text`, der geschätzt in `maxTokens` passt, möglichst am Zeilenende geschnitten.
+ */
+export function cutTextToTokens(text: string, maxTokens: number): string {
+  if (estimateTokens(text) <= maxTokens) return text
+  let low = 0
+  let high = text.length
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2)
+    if (estimateTokens(text.slice(0, mid)) <= maxTokens) low = mid
+    else high = mid - 1
+  }
+  const cut = text.slice(0, low)
+  const lineEnd = cut.lastIndexOf('\n')
+  return (lineEnd > cut.length * 0.7 ? cut.slice(0, lineEnd) : cut).trimEnd()
+}
+
 /** Reicht der Platz für eine sinnvolle nächste Antwort? Sonst vor dem Senden stoppen. */
 export function hasRoomForNextCall(budget: ContextBudget): boolean {
   return budget.window - usedTokens(budget) >= MIN_OUTPUT_RESERVE

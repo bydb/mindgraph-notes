@@ -16,7 +16,7 @@
 // separates, domänenspezifisches Eval-Harness.
 
 export interface AgentResultQualityIssue {
-  code: 'placeholder' | 'draft-count' | 'unclosed-code-fence' | 'unbalanced-bold'
+  code: 'placeholder' | 'draft-count' | 'unclosed-code-fence'
   message: string
 }
 
@@ -104,11 +104,10 @@ export function validateAgentMarkdownResult(
     }
   }
 
+  // Offene Fettschrift ist bewusst kein Mangel (30.12.2026): schlimmstenfalls stehen zwei Sterne im Text;
+  // sie abzuweisen kostete einen fertigen Artikel, sie zu reparieren veränderte Code, Formeln und Wikilinks.
   const fences = [...markdown.matchAll(/^```/gm)].length
   if (fences % 2 !== 0) issues.push({ code: 'unclosed-code-fence', message: 'Nicht geschlossener Codeblock' })
-
-  const boldMarkers = [...markdown.matchAll(/\*\*/g)].length
-  if (boldMarkers % 2 !== 0) issues.push({ code: 'unbalanced-bold', message: 'Nicht geschlossene Fettschrift-Markierung' })
 
   return issues
 }

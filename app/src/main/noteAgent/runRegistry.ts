@@ -34,7 +34,7 @@ export interface WebRunState {
   deniedHosts?: Map<string, number>
   searchCount: number
   fetchCount: number
-  wrote: boolean                        // 0e: genau EIN write_note pro Web-Lauf
+  wrote: boolean                        // 0e: ein Ergebnis pro Web-Lauf; danach nur noch eine korrigierte Fassung derselben Datei
 }
 
 export interface AgentResultEntry {
@@ -48,6 +48,8 @@ export interface AgentResultEntry {
   /** Nur solche Ergebnisse ersetzt eine neuere Fassung desselben Formats (skills.ts, registerStagedResult).
    *  Nicht gesetzt bei Shell-Übergaben, Sammelnotizen, Bildern und Teilen eines aufgeteilten Textes. */
   replaceable?: boolean
+  /** Geretteter Entwurf: Quellen stehen im Stand des Entwurfs, später Gelesenes kommt nicht dazu. */
+  sourcesFixed?: boolean
 }
 
 // Renderer-sichtbare Form — bewusst ohne Pfade.
@@ -107,6 +109,12 @@ export interface AgentRun {
   // angehobenem Kontextfenster (shared/folderCoverage.ts). `coverageAsked`: die eine Rückfrage kam schon.
   folderFilesRead: Map<string, Set<string>>
   coverageAsked?: boolean
+  // Letzte Notiz, die nur an der Qualitätsprüfung scheiterte. Endet der Lauf ohne Ergebnis, legt
+  // die App sie mit Hinweis vor, statt fertigen Text zu verlieren (skills.ts, rescueRejectedDraft).
+  // Quellen im Stand der Ablehnung: später Gelesenes kann der Entwurf nicht belegen (Codex F05).
+  rejectedDraft?: { fileName: string; markdown: string; issues: string[]; fetches: WebFetchRecord[]; sources: string[]; ruleSources: string[]; missedInterjection?: boolean }
+  // Satz zum geretteten Entwurf; der Fehlerpfad in ipc.ts hängt ihn an die Fehlermeldung.
+  rescuedDraftNote?: string
   // Dazwischenreden (shared/agentInterjection.ts): Hinweise des Nutzers, die auf den nächsten
   // Modellaufruf warten. Der Loop leert die Liste, wenn er sie zustellt.
   interjections?: string[]
@@ -475,10 +483,13 @@ export function inheritContinuation(run: AgentRun, prev: RunContinuation): void 
 export const MAX_REPLACEMENTS = 2
 
 /** Kann ein Hinweis des Nutzers in diesem Lauf noch etwas bewirken? Nein, sobald ein Ergebnis
- *  steht, das sich nicht mehr ersetzen lässt (Web-Lauf: genau ein Ergebnis). Bilder zählen nicht —
+ *  steht, das sich nicht mehr ersetzen lässt (Web-Lauf: ein Ergebnis, das sich korrigieren lässt). Bilder zählen nicht —
  *  sie entstehen VOR dem eigentlichen Ergebnis (agy F07). Loop und Handler fragen dieselbe Funktion. */
 export function interjectionsClosed(run: AgentRun): boolean {
-  if (run.web) return run.web.wrote
+  if (run.web) {
+    if (!run.web.wrote) return false
+    if (![...run.results.values()].some(r => r.replaceable && !r.consumed)) return true
+  }
   // Nach erlaubtem Aufteilen schreibt der Agent noch weitere Teile (agy F18).
   if (run.splitAllowed) return false
   // Nur was der Agent selbst als Ergebnis geschrieben hat: über die Shell übergebene Dateien tragen
