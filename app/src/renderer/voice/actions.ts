@@ -8,11 +8,12 @@
 
 import type { AnswerCard, ActionKind, ActionParams, AppActionId } from '../../shared/voiceCommands/types'
 import type { Note } from '../../shared/types'
+import { collectOwnAddresses } from '../../shared/emailReply'
 import { useNotesStore } from '../stores/notesStore'
 import { useUIStore } from '../stores/uiStore'
 import { getVoiceUiBridge } from './uiBridge'
-import { computeNotesRevision, computeSettingsRevision, dashboardSnapshotProvider } from '../utils/dashboardSnapshotProvider'
-import { collectFocusTasks } from '../utils/dashboardData'
+import { computeEmailRevision, computeNotesRevision, computeSettingsRevision, dashboardSnapshotProvider } from '../utils/dashboardSnapshotProvider'
+import { collectEmailActions, collectFocusTasks } from '../utils/dashboardData'
 import { useEmailStore } from '../stores/emailStore'
 import {
   estimateSavedMinutes,
@@ -138,6 +139,7 @@ async function loadTasks(): Promise<{ snapshot: Awaited<ReturnType<typeof dashbo
       excludedFolders: ui.taskExcludedFolders,
       includedFolders: ui.taskIncludedFolders,
       emails: [],
+      ownAddresses: [],
       dashboardOffers: [],
       bookingsSinceIso: null,
       calendarDaysAhead: 0,
@@ -148,7 +150,7 @@ async function loadTasks(): Promise<{ snapshot: Awaited<ReturnType<typeof dashbo
       scope: 'tasks',
       vaultPath,
       notesRev: computeNotesRevision(notes),
-      emailsRev: 0,
+      emailsRev: '',
       settingsRev: computeSettingsRevision({
         excludedFolders: ui.taskExcludedFolders,
         includedFolders: ui.taskIncludedFolders,
@@ -241,10 +243,8 @@ const briefingToday: ActionSpec<'briefing.today'> = {
     // Zählt nur, was die Karte auch benutzt: offene Antwort-Mails. Ändert sich ein
     // Häkchen "erledigt", ist der Stand sofort ungültig — ohne dafür den ganzen
     // Mailbestand zu hashen.
-    const openReplies = emails.reduce(
-      (n, mail) => (!mail.sent && mail.analysis?.needsReply && !mail.analysis?.replyHandled ? n + 1 : n),
-      0
-    )
+    const ownAddresses = collectOwnAddresses(ui.email.accounts)
+    const openReplies = collectEmailActions(emails, ownAddresses)
 
     const snapshot = await dashboardSnapshotProvider.get(
       {
@@ -253,6 +253,7 @@ const briefingToday: ActionSpec<'briefing.today'> = {
         excludedFolders: ui.taskExcludedFolders,
         includedFolders: ui.taskIncludedFolders,
         emails,
+        ownAddresses,
         dashboardOffers: [],
         bookingsSinceIso: null,
         calendarDaysAhead: 1,
@@ -263,7 +264,7 @@ const briefingToday: ActionSpec<'briefing.today'> = {
         scope: 'full',
         vaultPath,
         notesRev: computeNotesRevision(notes),
-        emailsRev: emails.length * 31 + openReplies,
+        emailsRev: computeEmailRevision(openReplies),
         settingsRev: computeSettingsRevision({
         excludedFolders: ui.taskExcludedFolders,
         includedFolders: ui.taskIncludedFolders,

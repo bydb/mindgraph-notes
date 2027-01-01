@@ -2,6 +2,7 @@ import type { EmailMessage, EdooboxOfferDashboard, EdooboxBooking, CalendarEvent
 import { extractTasks, type ExtractedTask } from './linkExtractor'
 import { getContextMemorySummary, type ContextMemorySummary } from './contextMemory'
 import { bucketForTask, compareUndatedTasks } from './taskBuckets'
+import { buildMailLabels } from '../../shared/emailLabel'
 import { isTaskPathExcluded } from '../../shared/taskFolderFilter'
 import type { TaskLeadTime } from '../stores/uiStore'
 
@@ -137,14 +138,16 @@ export async function collectTasks(
   return buckets
 }
 
-export function collectEmailActions(emails: EmailMessage[]): EmailActionItem[] {
+/** Mails, auf die noch eine Antwort aussteht. Ob schon geantwortet wurde (selbst, im Team, in einem
+ *  anderen Programm) und ob Manipulationsverdacht besteht, entscheidet dieselbe Regel wie im Posteingang. */
+export function collectEmailActions(emails: EmailMessage[], ownAddresses: Iterable<string>): EmailActionItem[] {
   const urgencyScore = { high: 3, medium: 2, low: 1 } as const
   const items: EmailActionItem[] = []
+  const labelOf = buildMailLabels(emails, ownAddresses)
+  const now = new Date()
   for (const email of emails) {
-    if (email.sent) continue
     const a = email.analysis
-    if (!a?.needsReply) continue
-    if (a.replyHandled) continue
+    if (!a || labelOf(email, now)?.state !== 'reply') continue
     const urgency = (a.replyUrgency ?? 'medium') as 'high' | 'medium' | 'low'
     const relevance = a.relevanceScore ?? 50
     // Sortier-Score: Urgency dominiert, Relevanz refined, Datum tiebreak (neuer zuerst)
@@ -269,6 +272,8 @@ export interface SnapshotInputs {
   /** Wieder-Aufnahme-Overrides unterhalb ausgeschlossener Ordner (shared/taskFolderFilter.ts). */
   includedFolders?: string[]
   emails: EmailMessage[]
+  /** Adressen der eingerichteten Konten (`collectOwnAddresses`). */
+  ownAddresses: Iterable<string>
   dashboardOffers: EdooboxOfferDashboard[]
   bookingsSinceIso: string | null
   calendarDaysAhead: number
@@ -283,7 +288,7 @@ export async function buildDashboardSnapshot(input: SnapshotInputs): Promise<Das
   ])
   return {
     tasks,
-    emails: collectEmailActions(input.emails),
+    emails: collectEmailActions(input.emails, input.ownAddresses),
     bookings: collectNewBookings(input.dashboardOffers, input.bookingsSinceIso),
     calendar: calendarRes.items,
     activity: collectActivity(input.notes, input.vaultPath),

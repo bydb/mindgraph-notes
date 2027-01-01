@@ -5,6 +5,7 @@ import { useEmailStore } from '../../stores/emailStore'
 import { useEventAgentBridge } from '../../stores/eventAgentBridge'
 import { useTranslation } from '../../utils/translations'
 import { buildDashboardSnapshot, formatRelativeDay, collectWeekFocus, collectFocusTasks, proposeTimeBlocks, type DashboardSnapshot } from '../../utils/dashboardData'
+import { collectOwnAddresses } from '../../../shared/emailReply'
 import { taskDisplayText } from '../../../shared/taskExtractor'
 import './MorningBriefing.css'
 
@@ -16,7 +17,7 @@ interface MorningBriefingProps {
 export const MorningBriefing: React.FC<MorningBriefingProps> = ({ onClose, onOpenDashboard }) => {
   const { t } = useTranslation()
   const { notes, vaultPath } = useNotesStore()
-  const { taskExcludedFolders, taskIncludedFolders, dashboard, setDashboard, taskLeadTime } = useUIStore()
+  const { taskExcludedFolders, taskIncludedFolders, dashboard, setDashboard, taskLeadTime, email } = useUIStore()
   const emails = useEmailStore(state => state.emails)
   const loadDashboardOffers = useEventAgentBridge(state => state.loadOffers)
 
@@ -33,6 +34,7 @@ export const MorningBriefing: React.FC<MorningBriefingProps> = ({ onClose, onOpe
         excludedFolders: taskExcludedFolders,
         includedFolders: taskIncludedFolders,
         emails,
+        ownAddresses: collectOwnAddresses(email.accounts),
         dashboardOffers: latestOffers,
         bookingsSinceIso: dashboard.lastBriefingDate
           ? `${dashboard.lastBriefingDate}T00:00:00.000Z`
@@ -44,7 +46,7 @@ export const MorningBriefing: React.FC<MorningBriefingProps> = ({ onClose, onOpe
       if (!cancelled) setSnapshot(snap)
     })()
     return () => { cancelled = true }
-  }, [notes, vaultPath, taskExcludedFolders, taskIncludedFolders, emails, loadDashboardOffers, dashboard.lastBriefingDate, dashboard.calendarDaysAhead, dashboard.briefingIncludeCalendar, taskLeadTime])
+  }, [notes, vaultPath, taskExcludedFolders, taskIncludedFolders, emails, email.accounts, loadDashboardOffers, dashboard.lastBriefingDate, dashboard.calendarDaysAhead, dashboard.briefingIncludeCalendar, taskLeadTime])
 
   const markSeen = () => {
     const todayIso = new Date().toISOString().slice(0, 10)

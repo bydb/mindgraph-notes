@@ -20,7 +20,7 @@ import type { Note } from '../../shared/types'
 export interface SnapshotKey {
   vaultPath: string
   notesRev: number
-  emailsRev: number
+  emailsRev: string
   settingsRev: number
   includeCalendar: boolean
   /**
@@ -64,6 +64,12 @@ export function computeNotesRevision(notes: Note[]): number {
     if (ts > newest) newest = ts
   }
   return notes.length * 31 + newest
+}
+
+/** Welche Mails offen sind, in ihrer Reihenfolge. Die bloße Anzahl genügte nicht: War a beantwortet und
+ *  dafür b offen, nannte das Sprachbriefing bis zu einer Minute weiter a (01.01.2027). */
+export function computeEmailRevision(open: ReadonlyArray<{ email: { id: string }; urgency: string }>): string {
+  return JSON.stringify(open.map(item => [item.email.id, item.urgency]))
 }
 
 /**
