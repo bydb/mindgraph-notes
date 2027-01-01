@@ -554,7 +554,7 @@ Regressionstest: Tageskennung um 0:30 Uhr Ortszeit; Wochenlauf nach verpasstem M
 - **[ADRESSIERT] F09:** überfällige eigene Zusage bleibt oben, bis 14 Tage als drängend, bis 60 Tage nachrangig. Die Grenze von sieben Zeilen gilt weiter.
 - **Abweichung bei F02:** Die Mail wird nicht zusätzlich im Main anhand von Vault und ID aufgelöst. Die Sperre sitzt im Store vor jedem Notizaufruf.
 - **[ADRESSIERT] F04:** `collectEmailActions` nutzt `buildMailLabels`, wirkt in Morgenbriefing, Dashboard und Sprachbriefing. Tests in `dashboardData.test.ts`.
-- **Offen:** F05, F06, F07, F08, F10.
+- **Offen:** Ausbauten aus F07, F08, F10.
 - Tests: `emailStore.vaultSwitch.test.ts` gegen die echte Ablage, `nowImportant.test.ts` angepasst.
 - Laufende Dev-App, zwei Wegwerf-Vaults, Wechsel über den echten Knopf: Analyse, Versand mit 6,7 MB Anhang samt neuem Entwurf in B, Haken vor sofortigem Wechsel, ausgeschaltete Mail. Alle vier in Ordnung.
 - **Dabei gefunden und behoben:** Direkt nach dem Wechsel galt in `App.tsx` noch der Mail-Schalter des vorigen Vaults. Ein Vault mit ausgeschalteter Mail lud deshalb seine Liste und bekam Mail-Ordner und Instruktions-Notiz. Dadurch trat E2 in der Praxis seltener auf als oben beschrieben. Kein automatischer Test, nur in der App geprüft. Der Readwise-Ablauf daneben liest seinen Schalter auf dieselbe Weise, ungeprüft.
@@ -603,6 +603,16 @@ F34, F35, F37–F40 nachgestellt, F36, F41, F42 am Code. Alle tragen. Keine weit
 - F37 [ADRESSIERT]: `uidPending` unterscheidet „Nummer offen“ von „nur lokal“. Gelesen meldet dann einen Fehler statt Erfolg, Entfernen wird nicht angeboten, ein laufender Abruf trägt die Nummer nach.
 - F40 [ADRESSIERT]: Entfernen an den Besuch gebunden, Analyse prüft nach den Importen erneut.
 - F38, F39, F41, F42 [ZURÜCKGESTELLT durch Jochen].
+
+### F05–F08 und F10 umgesetzt, 01.01.2027 (Auftrag Jochen)
+
+Behoben sind die Fehler, nicht die vorgeschlagenen Ausbauten. Nicht durch Codex nachgeprüft.
+
+- F05 [ADRESSIERT]: `decide(…, 'later')` behält `waitFor`, auch über `postponeRow`. „Einteilen“ zeigt den Grund im Feld, Leeren entfernt ihn. `focus` und Erledigen beenden ihn.
+- F06 [ADRESSIERT]: `openDecisions` hängt am Fünf-Minuten-Takt. `buildLastIncoming` in `shared/nowImportant.ts` gilt für „Einteilen“ und „Jetzt wichtig“, mit `isSentMail` und Abrufzeit.
+- F07 [TEILWEISE]: Einteilung und „nicht dieselbe“ ziehen bei Umbenennen und Verschieben in der App mit (`moveTriage`, angestoßen in `applyVaultMoves`). Nicht erfasst: Umbenennen außerhalb der App und über den Sync. Stabile Vorgangskennung ist Ausbau.
+- F08 [TEILWEISE]: `emailTriggerSignal` erkennt auch Antworten, die als nicht relevant eingestuft werden. Mehrere Ordner je Konto und verfolgte ausgehende Bitten sind Ausbau.
+- F10 [TEILWEISE]: lokaler Kalendertag, Hinweis auf den Mailstand samt laufendem und fehlgeschlagenem Abruf. Verpasste Wochen- und Monatsläufe werden weiterhin nicht nachgeholt, das ist eine Entscheidung für Jochen.
 
 ## Status
 

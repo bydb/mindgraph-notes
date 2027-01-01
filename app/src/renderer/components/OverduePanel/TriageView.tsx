@@ -115,7 +115,11 @@ export function TriageView<T extends TriageTask>({ tasks, state, onState, thread
         onState(recordDone(state, current.lead, at, sender))
       } else {
         onState(decide(base, current, dir === 'right' ? 'focus' : 'later', at, { step: firstStep, sender }))
-        if (dir === 'left') setParked({ card: current, until: laterUntil(current, at) })
+        if (dir === 'left') {
+          setParked({ card: current, until: laterUntil(current, at) })
+          // Ein schon hinterlegter Grund gilt weiter: zeigen, damit man ihn ändern oder leeren kann.
+          setWaitText(base.entries[triageKey(current.lead)]?.waitFor ?? '')
+        }
       }
       setNow(at)
       setHistory(h => [...h, { before: state, key: current.key, revert, counted: true }])
@@ -291,7 +295,7 @@ export function TriageView<T extends TriageTask>({ tasks, state, onState, thread
         <form className="triage-parked" onSubmit={e => { e.preventDefault(); onState(waitFor(state, parked.card, waitText)); setParked(null); rootRef.current?.focus() }}>
           <span>{t('triage.parked', { when: formatReturn(parked.until) })}</span>
           <input value={waitText} onChange={e => setWaitText(e.target.value)} placeholder={t('triage.waitPlaceholder')} aria-label={t('triage.waitPlaceholder')} />
-          <button type="submit" disabled={!waitText.trim()}>{t('triage.waitSave')}</button>
+          <button type="submit" disabled={waitText.trim() === (state.entries[triageKey(parked.card.lead)]?.waitFor ?? '')}>{t('triage.waitSave')}</button>
         </form>
       )}
 

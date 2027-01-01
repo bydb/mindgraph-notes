@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
+import { useMemo, useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
 import { createPortal } from 'react-dom'
 import ReactFlow, {
   Background,
@@ -24,6 +24,7 @@ import { useNotesStore, createNoteFromFile } from '../../stores/notesStore'
 import { useVaultSettingsStore } from '../../stores/vaultSettingsStore'
 import { useEmailStore } from '../../stores/emailStore'
 import { useUIStore } from '../../stores/uiStore'
+import { emailTriggerSignal } from '../../../shared/workflow/emailSignal'
 import { getActionById, getPortDef } from '../../../shared/workflow/registry'
 import { canConnectPorts } from '../../../shared/workflow/validation'
 import { WorkflowNodeCard, type WorkflowNodeData } from './WorkflowNodeCard'
@@ -107,7 +108,8 @@ function InnerCanvas({ onOpenInbox }: Props) {
   const projectsFolder = useUIStore(s => s.projectsRootFolder)
   const emailAccounts = useUIStore(s => s.email.accounts)
   // Signal für den Auto-Trigger: ändert sich, wenn Mails dazukommen/neu analysiert werden.
-  const emailSignal = useEmailStore(s => s.emails.length + ':' + s.emails.filter(e => e.analysis?.relevant).length)
+  const emails = useEmailStore(s => s.emails)
+  const emailSignal = useMemo(() => emailTriggerSignal(emails), [emails])
 
   // Aktiver Trigger-Baustein → bestimmt Bedienelemente + Poll-Verhalten.
   const triggerActionId = workflow.nodes.map(n => n.actionId).find(id => getActionById(id)?.isTrigger)

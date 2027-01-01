@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildCards, decide, emptyTriage, isFocused, keepApart, repeatToDrop, needsDecision, parseTriage, focusLeads, laterUntil, putBack, recordDone, returnAt, triageKey, waitFor, type TriageTask } from './taskTriage'
+import { buildCards, countDecisions, decide, emptyTriage, isFocused, keepApart, moveTriage, repeatToDrop, needsDecision, parseTriage, focusLeads, laterUntil, putBack, recordDone, returnAt, triageKey, waitFor, type TriageTask } from './taskTriage'
 
 const now = new Date(2026, 11, 26, 10).getTime()
 const DAY = 864e5
@@ -139,4 +139,32 @@ describe('vermutliche Wiederholungen', () => {
     expect(got.flatMap(c => [c.lead, ...c.rest]).sort((a, b) => mixed.indexOf(a) - mixed.indexOf(b))).toEqual(mixed)
     expect(got).toHaveLength(4)
   })
+})
+
+it('F05: erneutes Aufschieben behält den Wartegrund, „Jetzt dran“ beendet ihn', () => {
+  const t = task('Fortbildung', { emailId: 'm' }), c = cards([t])[0], at = now + 8 * DAY
+  const state = waitFor(decide(emptyTriage(), c, 'later', now), c, 'Liste')
+  const again = decide(state, c, 'later', at)
+  expect(again.entries[triageKey(t)].waitFor).toBe('Liste')
+  expect(needsDecision(t, again, at + 1, () => at - 1)).toBe(false)
+  expect(needsDecision(t, again, at + 2, () => at + 1)).toBe(true)
+  expect(waitFor(again, c, ' ').entries[triageKey(t)].waitFor).toBeUndefined()
+  expect(decide(again, c, 'focus', at).entries[triageKey(t)].waitFor).toBeUndefined()
+})
+
+it('F06: bei gleichen Daten zählt allein die fortgeschrittene Uhr', () => {
+  const t = task('a'), state = decide(emptyTriage(), cards([t])[0], 'later', now), until = state.entries[triageKey(t)].until
+  expect([countDecisions([t], state, until - 1), countDecisions([t], state, until)]).toEqual([0, 1])
+})
+
+it('F07: Entscheidungen und „nicht dieselbe“ ziehen mit der Notiz um', () => {
+  const a = task('a', { notePath: 'alt/1.md', nth: 1 }), b = task('b', { notePath: 'z.md' }), stale = task('a', { notePath: 'neu/1.md', nth: 1 })
+  let state = waitFor(decide(emptyTriage(), cards([a])[0], 'later', now), cards([a])[0], 'Liste')
+  state = keepApart(decide(state, cards([stale])[0], 'focus', now), a, b)
+  const path = (p: string): string => p.replace(/^alt\//, 'neu/')
+  const moved = moveTriage(state, path), a2 = { ...a, notePath: 'neu/1.md' }
+  expect(Object.keys(moved.entries)).toEqual([triageKey(a2)])
+  expect(moved.entries[triageKey(a2)]).toEqual(state.entries[triageKey(a)])
+  expect(moved.apart).toEqual(keepApart(emptyTriage(), a2, b).apart)
+  expect(moveTriage(moved, path)).toBe(moved)
 })

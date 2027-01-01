@@ -1,6 +1,7 @@
 import { requireFileStats } from '../utils/fileStats'
 import { vaultPathMapper, type VaultMove } from '../utils/vaultMoves'
 import { moveReferences } from './moveReferences'
+import { moveTriageDecisions } from '../utils/triageStorage'
 import { create } from 'zustand'
 import type { Note, FileEntry } from '../../shared/types'
 import { extractLinks, extractTags, extractTitle, generateNoteId, extractHeadings, extractBlocks, extractTaskStatsForCache } from '../utils/linkExtractor'
@@ -216,6 +217,11 @@ export const useNotesStore = create<NotesState>((set, get) => ({
     const id = (key: string) => ids.get(key) ?? key
     // App.tsx sucht beim Auswahlwechsel bereits nach der neuen Tab-ID.
     moveReferences(path, ids, titles, state.fileTree, new Set(moves.map(m => m.oldPath)))
+    try {
+      if (state.vaultPath) moveTriageDecisions(state.vaultPath, path)
+    } catch (error) {
+      console.error('Aufgaben-Einteilung konnte nicht mitziehen:', error)
+    }
     set({
       notes: recalculateBacklinks(notes),
       selectedNoteId: state.selectedNoteId && id(state.selectedNoteId),

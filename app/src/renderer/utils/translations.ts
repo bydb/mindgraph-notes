@@ -1777,6 +1777,10 @@ const translations = {
     // Morning Briefing
     'briefing.title': 'Guten Morgen',
     'briefing.subtitle': 'Dein Tages-Überblick',
+    'briefing.mailsAsOf': 'Mails: Stand {when}',
+    'briefing.mailsFetching': 'Mails werden gerade abgerufen …',
+    'briefing.mailsFailed': 'Der letzte Mailabruf ist fehlgeschlagen. Neue Mails können fehlen.',
+    'briefing.mailsNever': 'Mails wurden noch nicht abgerufen.',
     'briefing.openDashboard': 'Dashboard öffnen',
     'briefing.close': 'Los geht\'s',
     'briefing.tasksSummary': '{count} Aufgaben ({overdue} überfällig)',
@@ -5631,6 +5635,10 @@ const translations = {
     // Morning Briefing
     'briefing.title': 'Good morning',
     'briefing.subtitle': 'Your daily overview',
+    'briefing.mailsAsOf': 'Emails as of {when}',
+    'briefing.mailsFetching': 'Fetching emails …',
+    'briefing.mailsFailed': 'The last email fetch failed. New emails may be missing.',
+    'briefing.mailsNever': 'Emails have not been fetched yet.',
     'briefing.openDashboard': 'Open dashboard',
     'briefing.close': 'Let\'s go',
     'briefing.tasksSummary': '{count} tasks ({overdue} overdue)',

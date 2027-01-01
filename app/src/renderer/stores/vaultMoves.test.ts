@@ -4,6 +4,8 @@ import { useTabStore } from './tabStore'
 import { useBookmarkStore } from './bookmarkStore'
 import { useGraphStore } from './graphStore'
 import { generateNoteId } from '../utils/linkExtractor'
+import { loadTriage, onTriageMoved, storeTriage, triageSessions } from '../utils/triageStorage'
+import { triageKey } from '../../shared/taskTriage'
 import { vaultPathMapper } from '../utils/vaultMoves'
 import { flushMarkdownForMove, reconcileUnlink, withEditorFlush, moveBlocksSave, registerMoveFlush } from '../utils/editorMoves'
 
@@ -41,7 +43,7 @@ it('speichert vor dem Eingriff und gibt nach einem Fehler die Sperre frei', asyn
 })
 
 it('zieht beide Auswahlen, Titel, Verlauf, Tabs, Graph und Lesezeichen in einem Schritt nach', () => {
-  vi.stubGlobal('localStorage', { setItem: vi.fn() })
+  vi.stubGlobal('localStorage', { getItem: () => null, setItem: vi.fn() })
   const a = note('Alt/a.md', '# Überschrift')
   const b = note('Alt/sub/b.md', 'Text')
   const dest = note('Neu/a.md', 'alt')
@@ -88,7 +90,7 @@ it('bewertet unlink nach einem Umzug erneut und löscht nur bei bestätigtem Feh
 })
 
 it.each(['darwin', 'win32'])('schützt und vereinigt abweichend geschriebenes Ziel auf %s', async platform => {
-  vi.stubGlobal('localStorage', { setItem: vi.fn() })
+  vi.stubGlobal('localStorage', { getItem: () => null, setItem: vi.fn() })
   vi.stubGlobal('window', { electronAPI: { platform } })
   const a = note('a.md', '# Alpha')
   const b = note('bä.md'.normalize('NFD'), '# Beta')
@@ -222,4 +224,22 @@ it.each([
 it('erzeugt keine Notiz mit erfundenen Zeitstempeln bei zwischenzeitlicher Löschung', async () => {
   vi.stubGlobal('window', { electronAPI: { getFileStats: async () => ({ exists: false }) } })
   await expect(createNoteFromFile('/vault/a.md', 'a.md', '# A')).rejects.toThrow('nicht mehr vorhanden')
+})
+
+it('F07: die Einteilung der Aufgaben zieht mit um, ein offenes Fenster liest neu', () => {
+  const stored = new Map<string, string>(), target = new EventTarget()
+  vi.stubGlobal('localStorage', { getItem: (k: string) => stored.get(k) ?? null, setItem: (k: string, v: string) => stored.set(k, v) })
+  vi.stubGlobal('window', target)
+  const task = { notePath: 'Alt/a.md', noteTitle: '', text: 'Liste', line: 1 }
+  const entry = { d: 'later' as const, at: 1, until: 2, due: null, pushes: 1, waitFor: 'Zahl' }
+  storeTriage('/v', { entries: { [triageKey(task)]: entry }, log: [] })
+  triageSessions.set('/v', { key: 'x', count: 3, history: [{ before: loadTriage('/v'), key: 'x', counted: true }] })
+  const seen: unknown[] = []
+  const off = onTriageMoved(() => seen.push(loadTriage('/v').entries))
+  useNotesStore.setState({ vaultPath: '/v', notes: [note('Alt/a.md', '')] })
+  useNotesStore.getState().applyVaultMoves([move])
+  useNotesStore.getState().applyVaultMoves([{ oldPath: 'x', newPath: 'y', isDir: false }])
+  off()
+  expect(seen).toEqual([{ [triageKey({ ...task, notePath: 'Neu/a.md' })]: entry }])
+  expect(triageSessions.get('/v')).toEqual({ key: null, count: 3, history: [] })
 })
