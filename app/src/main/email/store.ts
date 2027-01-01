@@ -43,11 +43,14 @@ import {
   mergeTombstones,
   mergeDeviceCursors,
   flattenDeviceCursors,
-  writeDeviceCursor,
+  pruneTombstones,
   type MergeableEmail,
   type EmailTombstones,
   type DeviceCursors
 } from '../../shared/emailMerge'
+import { normalizeMessageId } from '../../shared/emailThreads'
+import { applyEmailOps, type EmailStoreOp } from '../../shared/emailStoreOps'
+import type { EmailMessage, EmailStoreApplyResult } from '../../shared/types'
 
 /** Ab Fassung 2 liegt die Mailliste in einer EIGENEN Datei.
  *
@@ -420,22 +423,14 @@ async function writeMigrationMark(
  * Stand im Speicher; er darf ihn NICHT still verwerfen, sondern muss den
  * Konflikt sichtbar machen.
  *
- * Hier wächst später Vorschlag A: statt abzulehnen wird der frisch gelesene
- * Stand deterministisch mit `next` vereinigt und das Ergebnis geschrieben.
+ * Die App selbst ruft das seit dem 01.01.2027 nicht mehr auf: Das Fenster meldet Einzeländerungen
+ * (`shared/emailStoreOps.ts`), der Main schreibt über `mutateEmailStore`. Hier bleibt der Weg für
+ * ganze Stände, mit dem die Ablage-Tests ihre Ausgangslage schreiben.
  */
-export interface SaveEmailStoreOptions {
-  /** Kennung des schreibenden Geräts. Ist sie gesetzt, wird `next.lastFetchedAt`
-   *  als Merker DIESES Geräts verbucht statt als gemeinsamer — der Renderer
-   *  bekommt beim Laden den geräteeigenen Merker und darf mit ihm nicht den
-   *  gemeinsamen Stand aller Geräte überschreiben. */
-  deviceId?: string
-}
-
 export function saveEmailStore(
   vaultPath: string,
   next: EmailStoreData,
-  baseRevision: string | null,
-  options: SaveEmailStoreOptions = {}
+  baseRevision: string | null
 ): Promise<EmailStoreWriteResult> {
   return withVaultLock(vaultPath, async () => {
     const current = await readSnapshotUnlocked(vaultPath)
@@ -461,23 +456,6 @@ export function saveEmailStore(
     const merged: EmailStoreData = base === current.revision
       ? { ...next }
       : mergeStoreData(next, current.data)
-
-    // Abruf-Merker eines benannten Geräts einsortieren. Nur vorwärts, und nur
-    // im eigenen Fach; das gemeinsame Feld wird daraus abgeleitet und bleibt
-    // damit die Obergrenze über alle Geräte.
-    if (options.deviceId) {
-      const byDevice = writeDeviceCursor(
-        merged.lastFetchedAtByDevice ?? current.data.lastFetchedAtByDevice,
-        options.deviceId,
-        merged.lastFetchedAt || {}
-      )
-      const legacy: Record<string, string> = { ...(current.data.lastFetchedAt || {}) }
-      for (const [key, value] of Object.entries(flattenDeviceCursors(byDevice))) {
-        if (!legacy[key] || value > legacy[key]) legacy[key] = value
-      }
-      merged.lastFetchedAtByDevice = byDevice
-      merged.lastFetchedAt = legacy
-    }
 
     // Felder, die dieser Aufrufer gar nicht kennt, bleiben erhalten. Wer ein
     // Feld nicht kennt, kann auch nicht gemeint haben, es zu löschen.
@@ -506,7 +484,7 @@ export function saveEmailStore(
 export async function mutateEmailStore<T>(
   vaultPath: string,
   mutator: (data: EmailStoreData) => { data: EmailStoreData; result: T } | null | Promise<{ data: EmailStoreData; result: T } | null>
-): Promise<{ written: boolean; revision: string; result: T | null; damaged?: string }> {
+): Promise<{ written: boolean; baseRevision: string; revision: string; result: T | null; damaged?: string }> {
   return withVaultLock(vaultPath, async () => {
     const current = await readSnapshotUnlocked(vaultPath)
     if (current.exists && !current.readable) {
@@ -514,18 +492,55 @@ export async function mutateEmailStore<T>(
       // seine Ergebnisse nicht ablegen konnte, darf sich nicht als gelungen
       // melden; genau so bleibt eine beschädigte Datei sonst unbemerkt.
       console.warn('[EmailStore] Änderung übersprungen: Die gespeicherte Mailliste ist beschädigt.')
-      return { written: false, revision: current.revision, result: null, damaged: current.reason || 'Die gespeicherte Mailliste ist beschädigt.' }
+      return { written: false, baseRevision: current.revision, revision: current.revision, result: null, damaged: current.reason || 'Die gespeicherte Mailliste ist beschädigt.' }
     }
     const outcome = await mutator(current.data)
-    if (!outcome) return { written: false, revision: current.revision, result: null }
+    if (!outcome) return { written: false, baseRevision: current.revision, revision: current.revision, result: null }
     // Doppelte IDs nie zurückschreiben — auch nicht, wenn sie schon in der
     // gelesenen Datei standen. Sonst hielt der Abruf alte Dubletten am Leben,
     // und die ließen in der Mailliste Geisterzeilen stehen (02.10.2026).
     const emails = dedupeEmailsById(outcome.data.emails as Array<{ id: string }>) as EmailStoreData['emails']
     const raw = serializeEmailStore({ ...outcome.data, emails, storeVersion: EMAIL_STORE_VERSION })
     await writeAtomic(emailStorePath(vaultPath), raw)
-    return { written: true, revision: computeRevision(raw), result: outcome.result }
+    return { written: true, baseRevision: current.revision, revision: computeRevision(raw), result: outcome.result }
   })
+}
+
+/** Trägt Einzeländerungen aus dem Fenster in den frisch gelesenen Stand ein. */
+export async function applyOpsToStore(vaultPath: string, ops: EmailStoreOp[]): Promise<EmailStoreApplyResult> {
+  let dropped = false
+  const written = await mutateEmailStore(vaultPath, (fresh) => {
+    const before = fresh.emails as unknown as EmailMessage[]
+    // Wie beim Laden erst Dubletten zusammenfassen: Sonst träfe die Änderung den ersten der beiden
+    // Datensätze, das Fenster zeigt aber den zusammengeführten.
+    const unique = dedupeEmailsById(before as unknown as Array<{ id: string }>) as unknown as EmailMessage[]
+    const emails = applyEmailOps(unique, ops, fresh.deleted as Record<string, string> | undefined)
+    dropped = ops.some(op => op.type === 'sent' && !emails.some(e => normalizeMessageId(e.id) === normalizeMessageId(op.email.id)))
+    return emails === before ? null : { data: { ...fresh, emails: emails as unknown as EmailStoreData['emails'] }, result: true }
+  })
+  if (written.damaged) return { success: false, damaged: written.damaged, error: written.damaged }
+  return { success: true, baseRevision: written.baseRevision, revision: written.revision, ...(dropped ? { dropped } : {}) }
+}
+
+const EMAIL_TOMBSTONE_RETENTION_DAYS = 90
+
+/** Entfernt lokale Kopien — MIT Grabstein, sonst kehrt die Mail beim nächsten Abgleich vom Zweitgerät
+ *  zurück (shared/emailMerge.ts, Regel 5). */
+export async function deleteFromStore(vaultPath: string, ids: string[]): Promise<{ success: boolean; removed: number; error?: string }> {
+  const wanted = new Set(ids)
+  const written = await mutateEmailStore(vaultPath, (fresh) => {
+    const emails = fresh.emails.filter(e => !(typeof e.id === 'string' && wanted.has(e.id)))
+    if (emails.length === fresh.emails.length) return null
+    const nowIso = new Date().toISOString()
+    const deleted: Record<string, string> = { ...((fresh.deleted as Record<string, string> | undefined) || {}) }
+    for (const id of wanted) deleted[id] = nowIso
+    return {
+      data: { ...fresh, emails, deleted: pruneTombstones(deleted, EMAIL_TOMBSTONE_RETENTION_DAYS) },
+      result: fresh.emails.length - emails.length
+    }
+  })
+  if (written.damaged) return { success: false, removed: 0, error: written.damaged }
+  return { success: true, removed: written.result ?? 0 }
 }
 
 /**

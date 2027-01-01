@@ -67,9 +67,12 @@ describe('Jetzt wichtig', () => {
     expect(run([], [cc, bot, bad]).rows).toEqual([])
   })
 
-  it('nach eigener Antwort bleibt nur eine Zusage mit kommender Frist', () => {
+  it('nach eigener Antwort bleibt die Zusage stehen, überfällig vor den übrigen', () => {
     const mails = [mail('a', -3), sent('s', -1, 'a')]
-    expect(run([task('Unterlagen schicken', -2, 'a')], mails).rows).toEqual([])
+    const { rows } = run([task('Bericht abgeben', 5), task('Unterlagen schicken', -2, 'a')], mails)
+    expect(rows.map(r => r.tasks[0].text)).toEqual(['Unterlagen schicken', 'Bericht abgeben'])
+    expect(run([task('Unterlagen schicken', -61, 'a')], mails).rows).toEqual([])
+    expect(run([task('Unterlagen schicken', 8, 'a')], mails).rows).toEqual([])
     expect(run([task('Unterlagen schicken', 2, 'a')], mails).rows).toHaveLength(1)
   })
 

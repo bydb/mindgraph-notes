@@ -802,10 +802,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('email-connect', account),
   emailListFolders: (account: { id: string; host: string; port: number; user: string; tls: boolean }) =>
     ipcRenderer.invoke('email-list-folders', account),
-  emailMove: (payload: { accountId: string; host: string; port: number; user: string; tls: boolean; sourceFolder: string; uid: number; destinationFolder: string }) =>
+  emailMove: (payload: { accountId: string; host: string; port: number; user: string; tls: boolean; sourceFolder: string; uid: number; destinationFolder: string; messageId?: string }) =>
     ipcRenderer.invoke('email-move', payload),
-  emailFetch: (vaultPath: string, accounts: object[], lastFetchedAt: Record<string, string>, maxPerAccount: number, mode?: 'incremental' | 'full') =>
-    ipcRenderer.invoke('email-fetch', vaultPath, accounts, lastFetchedAt, maxPerAccount, mode),
+  emailFetch: (vaultPath: string, accounts: object[], maxPerAccount: number, mode?: 'incremental' | 'full') =>
+    ipcRenderer.invoke('email-fetch', vaultPath, accounts, maxPerAccount, mode),
   emailSetFlags: (payload: { accountId: string; host: string; port: number; user: string; tls: boolean; folder: string; uid: number; add?: string[]; remove?: string[] }) =>
     ipcRenderer.invoke('email-set-flags', payload),
   emailStageForwardAttachments: (payload: { accountId: string; host: string; port: number; user: string; tls: boolean; folder: string; uid: number }) =>
@@ -822,10 +822,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('email-relevance-config-save', vaultPath, config),
   emailLoad: (vaultPath: string) =>
     ipcRenderer.invoke('email-load', vaultPath),
-  // `baseRevision` ist die Revision, auf der dieser Stand aufbaut (aus emailLoad).
-  // Passt sie nicht mehr zur Datei, lehnt der Main-Prozess ab statt zu ueberschreiben.
-  emailSave: (vaultPath: string, data: { emails: object[]; lastFetchedAt: Record<string, string> }, baseRevision?: string | null) =>
-    ipcRenderer.invoke('email-save', vaultPath, data, baseRevision),
+  // Einzeländerungen an der Mailliste (shared/emailStoreOps.ts) — nie die ganze Liste.
+  emailApply: (vaultPath: string, ops: object[]) =>
+    ipcRenderer.invoke('email-apply', vaultPath, ops),
   emailContactsLoad: (vaultPath: string) =>
     ipcRenderer.invoke('email-contacts-load', vaultPath),
   emailSavePassword: (accountId: string, password: string) =>

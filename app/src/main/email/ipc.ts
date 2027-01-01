@@ -11,7 +11,7 @@ import { app, BrowserWindow, ipcMain, dialog, nativeImage, safeStorage, shell } 
 import * as path from 'path'
 import * as fs from 'fs/promises'
 import { selectFetchBatch, shouldAdvanceCursor, type FetchCandidate } from '../../shared/emailFetchWindow'
-import { diffKnownMessages, type KnownLocalMessage, type KnownMessageUpdate } from '../../shared/emailSync'
+import { applyKnownUpdates, diffKnownMessages, type KnownLocalMessage, type KnownMessageUpdate } from '../../shared/emailSync'
 import { isValidEmailAddress } from '../../shared/emailRecipients'
 import { setAiProvenanceInContent, todayIsoDate } from '../../shared/aiProvenance'
 import { parseRelevanceConfig, stripConfigBlock, buildReplyStats, computeHardSignals, combineRelevance, extractConfigBlock, upsertConfigBlock, emptyRelevanceConfig, isSentMail, isSentFolderName, DEFAULT_VIP_WEIGHT, DEFAULT_DOMAIN_WEIGHT, DEFAULT_KEYWORD_BOOST } from '../../shared/emailRelevance'
@@ -19,7 +19,10 @@ import { isHardLocked as isModelHardLocked } from '../../shared/modelCompatibili
 import { chat as llmChat, type ChatOptions as LlmChatOptions, type CloudChatBackend } from '../llm/chatClient'
 import { assertLocalOllamaModel } from '../llm/localOnlyGuard'
 import { activeServerRoute, type ServerRoute } from '../llm/localRuntime'
-import { loadEmailStore, saveEmailStore, mutateEmailStore, type EmailStoreData } from './store'
+import { applyOpsToStore, deleteFromStore, loadEmailStore, mutateEmailStore } from './store'
+import { findMovedUid, type UidLookupClient } from './movedUid'
+import { emailOpId, type EmailStoreOp } from '../../shared/emailStoreOps'
+import type { EmailStoreApplyResult } from '../../shared/types'
 import { buildImapOptions, type ImapEndpoint, type ImapSecret } from './connection'
 import { buildOutgoingMail, renderRawMessage, findMissingAttachments, renderBodyWithInlineImages, inlineImageTag, type OutgoingAttachment } from './outgoing'
 import { checkSendableFiles } from './sendableFiles'
@@ -30,7 +33,7 @@ import { emailCredentialFileName, isMicrosoftAccountId } from './credentialPath'
 import { chooseSendTransport } from '../../shared/emailAccountKind'
 import { createMicrosoftAuth, MicrosoftAuthError, classifyMicrosoftError, messageFor, type LoginOptions } from './microsoftAuth'
 import { getDeviceId } from '../deviceId'
-import { readDeviceCursor, writeDeviceCursor, flattenDeviceCursors, pruneTombstones, dedupeEmailsById } from '../../shared/emailMerge'
+import { readDeviceCursor, writeDeviceCursor, flattenDeviceCursors, dedupeEmailsById, withUserMarks, type MergeableAnalysis } from '../../shared/emailMerge'
 import { recordLlmRun, collectRunTotals } from '../llm/telemetry'
 import { fromOllamaResponse, type OllamaTimings } from '../../shared/llmTelemetry'
 import { parseLooseJsonObject } from '../../shared/looseJson'
@@ -372,6 +375,7 @@ Schlüsselwörter:
       sourceFolder: string
       uid: number
       destinationFolder: string
+      messageId?: string
     }
   ) => {
     try {
@@ -397,6 +401,7 @@ Schlüsselwörter:
 
       try {
         await client.connect()
+        let newUid: number | undefined
         const lock = await client.getMailboxLock(payload.sourceFolder)
         try {
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -405,18 +410,28 @@ Schlüsselwörter:
             payload.destinationFolder,
             { uid: true }
           )
-          // imapflow gibt { path, uidMap: Map<srcUid, destUid>, uidValidity } oder ähnlich zurück.
-          // Bei Servern ohne MOVE-Extension fällt imapflow intern auf COPY+EXPUNGE zurück.
-          let newUid: number | undefined
-          if (result?.uidMap) {
+          // imapflow meldet eine Ablehnung mit `false` statt mit einer Ausnahme.
+          if (!result) return { success: false, error: 'Der Mailserver hat das Verschieben abgelehnt.' }
+          // imapflow gibt { path, uidMap: Map<srcUid, destUid>, uidValidity } zurück — die Zuordnung nur,
+          // wenn der Server UIDPLUS kann.
+          if (result.uidMap) {
             const mapped = result.uidMap.get?.(payload.uid) ?? result.uidMap[payload.uid]
             if (typeof mapped === 'number') newUid = mapped
           }
           console.log(`[Email] Moved uid ${payload.uid} from ${folderRef(payload.sourceFolder)} to ${folderRef(payload.destinationFolder)}`)
-          return { success: true, newUid, destinationFolder: payload.destinationFolder }
         } finally {
           lock.release()
         }
+        // Ohne Zuordnung im Zielordner nachsehen. Die alte Nummer gilt dort nicht und kann zu einer FREMDEN
+        // Mail gehören. Scheitert die Suche, bleibt die Nummer unbekannt; verschoben ist die Mail trotzdem.
+        if (!newUid && payload.messageId) {
+          try {
+            newUid = await findMovedUid(client as unknown as UidLookupClient, payload.destinationFolder, payload.messageId)
+          } catch (error) {
+            console.warn('[Email] Neue UID nicht ermittelt:', redactForLog(error))
+          }
+        }
+        return { success: true, newUid, destinationFolder: payload.destinationFolder }
       } finally {
         try { await client.logout() } catch { /* ignore */ }
       }
@@ -870,7 +885,7 @@ Schlüsselwörter:
           }
           // Sende-Zeitpunkt als Reply-Evidenz festhalten. Dedup über den exakten
           // Datums-String — der Harvest läuft wiederholt über denselben Mailbestand
-          // (email-load UND email-save), dieselbe Mail darf nur einmal zählen.
+          // (email-load UND email-apply), dieselbe Mail darf nur einmal zählen.
           if (mail.date) {
             const contact = byEmail.get(address)!
             const dates = contact.sentDates || []
@@ -983,31 +998,24 @@ Schlüsselwörter:
     }
   })
 
-  // Emails speichern (JSON-Persistenz) — nur auf der Revision, auf der der
-  // Aufrufer aufgebaut hat. Weicht sie ab, hat ein anderes Geraet (per Sync) oder
-  // ein anderer Schreibpfad die Datei veraendert: Dann wird ABGELEHNT statt
-  // ueberschrieben, und der Renderer meldet den Konflikt sichtbar.
-  ipcMain.handle('email-save', async (_event, vaultPath: string, data: { emails: object[]; lastFetchedAt: Record<string, string> }, baseRevision?: string | null) => {
+  // Einzeländerungen aus dem Fenster in den FRISCH gelesenen Stand eintragen. Die ganze Liste nimmt der
+  // Main vom Fenster nicht mehr an: Die kannte oft noch nicht, was inzwischen dazugekommen war.
+  ipcMain.handle('email-apply', async (_event, vaultPath: string, ops: EmailStoreOp[]): Promise<EmailStoreApplyResult> => {
     try {
-      assertApprovedVault(vaultPath, 'email-save')
-      const next: EmailStoreData = {
-        emails: (data.emails || []) as Array<Record<string, unknown>>,
-        lastFetchedAt: data.lastFetchedAt || {}
+      assertApprovedVault(vaultPath, 'email-apply')
+      const valid = (Array.isArray(ops) ? ops : []).filter(op => op && typeof emailOpId(op) === 'string' && emailOpId(op).length > 0)
+      const result = await applyOpsToStore(vaultPath, valid)
+      if (!result.success) return result
+      // Empfänger frisch gesendeter Mails in den Kontakt-Speicher übernehmen. Die Änderung steht schon auf
+      // der Platte: Ein Fehler hier darf sie nicht als gescheitert melden.
+      const sent = valid.flatMap(op => op.type === 'sent' ? [op.email] : [])
+      if (sent.length > 0) {
+        await harvestSentRecipients(vaultPath, sent).catch(error => console.error('[Email] Kontakte nicht übernommen:', redactForLog(error)))
       }
-      const result = await saveEmailStore(vaultPath, next, baseRevision ?? null, { deviceId: await getDeviceId() })
-      if (!result.ok) {
-        console.warn(`[Email] Speichern abgelehnt (Konflikt): ${result.reason}`)
-        return { success: false, conflict: true, revision: result.currentRevision, error: result.reason }
-      }
-      // Frisch gesendete Mails sofort in den Kontakt-Speicher uebernehmen
-      await harvestSentRecipients(vaultPath, next.emails as Array<{ sent?: boolean; folder?: string; date?: string; to?: Array<{ name?: string; address?: string }> }>)
-      // `merged` heisst: Es lag ein fremder Stand vor, er wurde eingearbeitet.
-      // Der Renderer muss danach neu laden, sonst zeigt er die eingearbeiteten
-      // Mails nicht an.
-      return { success: true, revision: result.revision, merged: result.merged }
+      return result
     } catch (error) {
-      console.error('[Email] Failed to save:', redactForLog(error))
-      return { success: false, conflict: false, error: error instanceof Error ? error.message : 'Speichern fehlgeschlagen' }
+      console.error('[Email] Failed to apply changes:', redactForLog(error))
+      return { success: false, error: error instanceof Error ? error.message : 'Speichern fehlgeschlagen' }
     }
   })
 
@@ -1017,26 +1025,12 @@ Schlüsselwörter:
   // (`missingOnServer`) oder nie dort lagen (lokale Kopie ohne UID). Ein noch
   // vorhandener Server-Datensatz sticht den Grabstein beim naechsten Abruf —
   // dann ist die Mail echt wieder da, und das ist richtig so.
-  const EMAIL_TOMBSTONE_RETENTION_DAYS = 90
   ipcMain.handle('email-delete-local', async (_event, vaultPath: string, ids: string[]) => {
     try {
       assertApprovedVault(vaultPath, 'email-delete-local')
       const wanted = new Set((Array.isArray(ids) ? ids : []).filter((id): id is string => typeof id === 'string' && id.length > 0))
       if (wanted.size === 0) return { success: true, removed: 0 }
-      const written = await mutateEmailStore(vaultPath, (fresh) => {
-        const before = fresh.emails.length
-        const emails = fresh.emails.filter(e => !(typeof e.id === 'string' && wanted.has(e.id)))
-        if (emails.length === before) return null
-        const nowIso = new Date().toISOString()
-        const deleted: Record<string, string> = { ...((fresh.deleted as Record<string, string> | undefined) || {}) }
-        for (const id of wanted) deleted[id] = nowIso
-        return {
-          data: { ...fresh, emails, deleted: pruneTombstones(deleted, EMAIL_TOMBSTONE_RETENTION_DAYS) },
-          result: before - emails.length
-        }
-      })
-      if (written.damaged) return { success: false, removed: 0, error: written.damaged }
-      return { success: true, removed: written.result ?? 0, revision: written.revision }
+      return await deleteFromStore(vaultPath, [...wanted])
     } catch (error) {
       console.error('[Email] Delete local failed:', redactForLog(error))
       return { success: false, removed: 0, error: error instanceof Error ? error.message : 'Entfernen fehlgeschlagen' }
@@ -1044,7 +1038,7 @@ Schlüsselwörter:
   })
 
   // Emails per IMAP abrufen
-  ipcMain.handle('email-fetch', async (_event, vaultPath: string, accounts: Array<{ id: string; host: string; port: number; user: string; tls: boolean; folder?: string }>, lastFetchedAt: Record<string, string>, maxPerAccount: number, mode: 'incremental' | 'full' = 'incremental') => {
+  ipcMain.handle('email-fetch', async (_event, vaultPath: string, accounts: Array<{ id: string; host: string; port: number; user: string; tls: boolean; folder?: string }>, maxPerAccount: number, mode: 'incremental' | 'full' = 'incremental') => {
     try {
       assertApprovedVault(vaultPath, 'email-fetch')
       const { ImapFlow } = await import('imapflow')
@@ -1054,8 +1048,14 @@ Schlüsselwörter:
       // Bestehenden Stand nur zum Erkennen schon bekannter Mails laden. Was am
       // Ende geschrieben wird, entscheidet ein FRISCHER Lesevorgang — der Abruf
       // laeuft minutenlang, und in dieser Zeit kann sich die Datei aendern.
-      const existingEmails: KnownLocalMessage[] =
-        (await loadEmailStore(vaultPath, { deviceId })).data.emails as unknown as KnownLocalMessage[]
+      const known = await loadEmailStore(vaultPath, { deviceId })
+      if (known.exists && !known.readable) {
+        return { success: false, newCount: 0, totalCount: 0, error: known.reason || 'Die gespeicherte Mailliste ist beschädigt.' }
+      }
+      const existingEmails: KnownLocalMessage[] = dedupeEmailsById(known.data.emails as Array<{ id: string }>) as unknown as KnownLocalMessage[]
+      // Der Merker kommt aus DIESEM Vault, nicht vom Fenster: Das hatte nach einem Wechsel schon den des
+      // anderen Vaults, und der Abruf ließ das Zwischenfenster aus (01.01.2027).
+      const lastFetchedAt = readDeviceCursor(known.data.lastFetchedAtByDevice, known.data.lastFetchedAt, deviceId)
 
       const existingIds = new Set(existingEmails.map(e => e.id))
       const newEmails: object[] = []
@@ -1317,25 +1317,10 @@ Schlüsselwörter:
       // verlieren, was waehrend des Abrufs dazukam (Erledigt-Toggle, fertige
       // Analysen, ein Sync-Update vom Zweitgeraet). Deshalb frisch lesen und nur
       // das Eigene daraufsetzen.
-      const knownUpdateMap = new Map(knownUpdates.map(u => [u.id, u]))
       const written = await mutateEmailStore(vaultPath, (fresh) => {
-        const freshEmails = fresh.emails as Array<{ id?: string; folder?: string; flags?: string[]; uid?: number; replyTo?: unknown; missingOnServer?: boolean }>
-
+        const freshEmails = dedupeEmailsById(fresh.emails as Array<{ id: string; folder?: string; flags?: string[]; uid?: number }>)
         // Abgleich bekannter Mails anwenden: Flags, Ordner/UID, verschwunden.
-        const merged = knownUpdateMap.size === 0
-          ? [...freshEmails]
-          : freshEmails.map(e => {
-              const u = e.id ? knownUpdateMap.get(e.id) : undefined
-              if (!u) return e
-              const next = { ...e }
-              if (u.flags) next.flags = u.flags
-              if (u.folder) next.folder = u.folder
-              if (u.uid) next.uid = u.uid
-              if (u.replyTo) next.replyTo = u.replyTo
-              if (u.missingOnServer === true) next.missingOnServer = true
-              if (u.missingOnServer === false) delete next.missingOnServer
-              return next
-            })
+        const merged = applyKnownUpdates(freshEmails, knownUpdates, existingEmails)
 
         // Neu geholte Mails anhaengen, die im frischen Bestand noch fehlen.
         const seen = new Set(merged.map(e => e.id))
@@ -1592,19 +1577,14 @@ Schlüsselwörter:
       const persistAnalyses = async (): Promise<void> => {
         if (pendingAnalyses.size === 0) return
         const out = await mutateEmailStore(vaultPath, (fresh) => {
-          const targetEmails = fresh.emails as Array<{ id?: string; analysis?: { replyHandled?: boolean; replyHandledAt?: string; replyHandledChangedAt?: string } }>
+          const targetEmails = fresh.emails as Array<{ id?: string; analysis?: MergeableAnalysis }>
           let touched = false
           for (const [id, analysisData] of pendingAnalyses) {
             const t = targetEmails.find((e) => e.id === id)
             if (!t) continue // Mail wurde zwischenzeitlich gelöscht
             // replyHandled aus dem FRISCHEN Bestand — der User kann während des Laufs
             // getoggelt haben; der Stand vom Batch-Start wäre hier eine Lost-Update-Quelle.
-            t.analysis = {
-              ...analysisData,
-              replyHandled: t.analysis?.replyHandled,
-              replyHandledAt: t.analysis?.replyHandledAt,
-              replyHandledChangedAt: t.analysis?.replyHandledChangedAt
-            }
+            t.analysis = withUserMarks(analysisData, t.analysis)
             touched = true
           }
           return touched ? { data: fresh, result: null } : null

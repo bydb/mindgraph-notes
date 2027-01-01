@@ -8,6 +8,7 @@ import type { Campaign, ComparisonCase, Quality, WorkSession } from './compariso
 import type { CampaignReport } from './comparison/metrics'
 import type { ExportLabels } from './comparison/export'
 import type { UpdateState } from './updateFlow'
+import type { EmailStoreOp } from './emailStoreOps'
 
 export interface ComparisonData {
   campaigns: Campaign[]
@@ -1467,18 +1468,19 @@ export interface ElectronAPI {
   // Email Integration
   emailConnect: (account: EmailAccount) => Promise<{ success: boolean; error?: string }>;
   emailListFolders: (account: EmailAccount) => Promise<{ success: boolean; folders: EmailFolder[]; error?: string }>;
-  emailMove: (payload: { accountId: string; host: string; port: number; user: string; tls: boolean; sourceFolder: string; uid: number; destinationFolder: string }) => Promise<{ success: boolean; newUid?: number; destinationFolder?: string; error?: string }>;
-  emailFetch: (vaultPath: string, accounts: Array<EmailAccount & { folder?: string }>, lastFetchedAt: Record<string, string>, maxPerAccount: number, mode?: EmailFetchMode) => Promise<EmailFetchResult>;
+  emailMove: (payload: { accountId: string; host: string; port: number; user: string; tls: boolean; sourceFolder: string; uid: number; destinationFolder: string; messageId?: string }) => Promise<{ success: boolean; newUid?: number; destinationFolder?: string; error?: string }>;
+  emailFetch: (vaultPath: string, accounts: Array<EmailAccount & { folder?: string }>, maxPerAccount: number, mode?: EmailFetchMode) => Promise<EmailFetchResult>;
   emailSetFlags: (payload: { accountId: string; host: string; port: number; user: string; tls: boolean; folder: string; uid: number; add?: string[]; remove?: string[] }) => Promise<{ success: boolean; error?: string }>;
   emailStageForwardAttachments: (payload: { accountId: string; host: string; port: number; user: string; tls: boolean; folder: string; uid: number }) => Promise<{ success: boolean; attachments?: ComposeAttachment[]; skipped?: string[]; error?: string }>;
   emailDiscardStagedAttachments: (paths: string[]) => Promise<{ success: boolean; removed: number }>;
   /** Lokale Kopien entfernen (mit Grabstein, damit sie nicht vom Zweitgerät zurückkommen). */
-  emailDeleteLocal: (vaultPath: string, ids: string[]) => Promise<{ success: boolean; removed: number; revision?: string; error?: string }>;
+  emailDeleteLocal: (vaultPath: string, ids: string[]) => Promise<{ success: boolean; removed: number; error?: string }>;
   emailAnalyze: (vaultPath: string, model: string, emailIds?: string[], lowPowerMode?: boolean, cloud?: { model: string; provider?: 'openrouter' | 'llmbase' } | null) => Promise<{ success: boolean; analyzed: number; failed?: number; total?: number; lastError?: string | null; error?: string }>;
   emailRelevanceConfigLoad: (vaultPath: string) => Promise<{ success: boolean; config?: RelevanceConfig; hasBlock?: boolean; notePath?: string; error?: string }>;
   emailRelevanceConfigSave: (vaultPath: string, config: RelevanceConfig) => Promise<{ success: boolean; notePath?: string; error?: string }>;
   emailLoad: (vaultPath: string) => Promise<EmailStoreLoadResult | null>;
-  emailSave: (vaultPath: string, data: { emails: EmailMessage[]; lastFetchedAt: Record<string, string> }, baseRevision?: string | null) => Promise<EmailStoreSaveResult>;
+  /** Einzeländerungen an der Mailliste ablegen. Die ganze Liste wird nie geschickt. */
+  emailApply: (vaultPath: string, ops: EmailStoreOp[]) => Promise<EmailStoreApplyResult>;
   emailContactsLoad: (vaultPath: string) => Promise<SavedEmailContact[]>;
   emailSavePassword: (accountId: string, password: string) => Promise<boolean>;
   emailLoadPassword: (accountId: string) => Promise<string | null>;
@@ -1940,6 +1942,9 @@ export interface EmailMessage {
    *  mehr vorhanden (extern gelöscht oder verschoben). Nur Markierung — die
    *  lokale Kopie bleibt, bis der Nutzer entscheidet. */
   missingOnServer?: boolean
+  /** Verschoben, aber die neue Nummer im Zielordner ist noch unbekannt (`uid` 0). Die Mail liegt auf dem
+   *  Server — anders als eine nur lokale Kopie ohne UID. Der nächste Abruf des Ordners trägt sie nach. */
+  uidPending?: boolean
   /** References-Header: Kette der Message-IDs im Thread (normalisiert als Array). */
   references?: string[]
   /** Vom User manuell zugewiesener Projektordner (vault-relativer Pfad).
@@ -2104,11 +2109,12 @@ export interface EmailSendResult {
 export type EmailFetchMode = 'incremental' | 'full'
 
 /** Antwort von `emailLoad`. `revision` ist der Inhalts-Hash der geladenen Datei;
- *  sie muss bei jedem Speichern als Basis mitgegeben werden, damit ein
- *  zwischenzeitlich vom Sync eingespielter Fremdstand nicht ueberschrieben wird. */
+ *  daran erkennt das Fenster, ob inzwischen ein anderer Stand auf der Platte liegt. */
 export interface EmailStoreLoadResult {
   emails: EmailMessage[]
   lastFetchedAt: Record<string, string>
+  /** Löschmarken der Datei (Mail-Kennung → Zeitpunkt). */
+  deleted?: Record<string, string>
   revision: string
   /** Gesetzt, wenn die gespeicherte Datei beschaedigt ist. Dann sind `emails`
    *  leer und `revision` ist leer — es wird NICHT darauf geschrieben, und die
@@ -2120,22 +2126,16 @@ export interface EmailStoreLoadResult {
   retainDays: number
 }
 
-/** Antwort von `emailSave`.
- *
- *  `merged: true` heisst: Auf der Platte stand ein fremder Stand (typisch: das
- *  zweite Geraet ueber den Sync). Er wurde nach den Regeln aus
- *  `shared/emailMerge.ts` eingearbeitet statt ueberschrieben — der Aufrufer
- *  sollte danach neu laden, sonst zeigt er die eingearbeiteten Mails nicht.
- *
- *  `conflict: true` heisst: Es wurde NICHT geschrieben, weil sich der Stand auf
- *  der Platte nicht vereinigen liess (beschaedigte Datei). Der Aufrufer behaelt
- *  seinen Stand und muss das sichtbar machen. */
-export interface EmailStoreSaveResult {
+/** Antwort von `emailApply`. Weicht `baseRevision` von der Revision ab, die das Fenster geladen hat,
+ *  stand auf der Platte schon ein neuerer Stand — dann lädt es nach. `damaged`: Die Datei ist
+ *  beschädigt und blieb unangetastet; die Änderung ist noch nirgends abgelegt. */
+export interface EmailStoreApplyResult {
   success: boolean
-  merged?: boolean
-  conflict?: boolean
-  /** Revision nach dem Schreiben (Erfolg) bzw. die aktuelle auf der Platte (Konflikt). */
+  baseRevision?: string
   revision?: string
+  /** Eine Versandkopie wurde nicht übernommen, weil die Mail inzwischen gelöscht ist: neu laden. */
+  dropped?: boolean
+  damaged?: string
   error?: string
 }
 

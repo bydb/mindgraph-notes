@@ -34,6 +34,7 @@ import {
 import { ErrorBoundary } from '../ErrorBoundary'
 import { ProjectStatusWidget } from '../ProjectStatusPanel/ProjectStatusWidget'
 import { ActiveModelBadge } from '../Shared/ActiveModelBadge'
+import { collectOwnAddresses } from '../../../shared/emailReply'
 import { taskDisplayText } from '../../../shared/taskExtractor'
 import './DashboardView.css'
 
@@ -152,7 +153,7 @@ const reloadVaultNotesForDashboard = async (vaultPath: string): Promise<Note[]> 
 export const DashboardView: React.FC<DashboardViewProps> = ({ onOpenInbox, onOpenAgent, onOpenSmartConnections }) => {
   const { t } = useTranslation()
   const { notes, vaultPath, selectNote } = useNotesStore()
-  const { taskExcludedFolders, taskIncludedFolders, dashboard, taskLeadTime } = useUIStore()
+  const { taskExcludedFolders, taskIncludedFolders, dashboard, taskLeadTime, email } = useUIStore()
   const emails = useEmailStore(state => state.emails)
   const loadDashboardOffers = useEventAgentBridge(state => state.loadOffers)
 
@@ -206,6 +207,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onOpenInbox, onOpe
         excludedFolders: taskExcludedFolders,
         includedFolders: taskIncludedFolders,
         emails,
+        ownAddresses: collectOwnAddresses(email.accounts),
         dashboardOffers: latestOffers,
         bookingsSinceIso: new Date(Date.now() - 14 * 24 * 60 * 60 * 1000).toISOString(),
         calendarDaysAhead: dashboard.calendarDaysAhead,
@@ -226,7 +228,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onOpenInbox, onOpe
         isInitialLoadRef.current = false
       }
     }
-  }, [notes, vaultPath, taskExcludedFolders, taskIncludedFolders, emails, loadDashboardOffers, needsBookings, publishSnapshot, dashboard.calendarDaysAhead, taskLeadTime])
+  }, [notes, vaultPath, taskExcludedFolders, taskIncludedFolders, emails, email.accounts, loadDashboardOffers, needsBookings, publishSnapshot, dashboard.calendarDaysAhead, taskLeadTime])
 
   useEffect(() => {
     // Initial: sofort laden, einmalig mit reloadVault damit alle Notizen Content haben (sonst
@@ -267,7 +269,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onOpenInbox, onOpe
   const handleEmailHandled = useCallback((item: EmailActionItem) => {
     if (!vaultPath) return
     // Optimistisches Lokalpatch: Eintrag sofort aus dem Snapshot filtern,
-    // damit das Häkchen wirkt, bevor saveEmails() durchläuft.
+    // damit das Häkchen wirkt, bevor es auf der Platte steht.
     setSnapshot(prev => {
       if (!prev) return prev
       const next = { ...prev, emails: prev.emails.filter(e => e.email.id !== item.email.id) }

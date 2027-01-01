@@ -13,6 +13,7 @@ import {
   writeDeviceCursor,
   flattenDeviceCursors,
   mergeDeviceCursors,
+  withUserMarks,
   type MergeableEmail
 } from './emailMerge'
 
@@ -465,5 +466,12 @@ describe('Dubletten mit gleicher ID', () => {
   it('mergeEmailLists fasst auch Dubletten in theirs zusammen', () => {
     const out = mergeEmailLists([], [{ id: 'q' }, { id: 'q' }])
     expect(out.map(e => e.id)).toEqual(['q'])
+  })
+})
+
+describe('withUserMarks', () => {
+  it('behält Erledigt-Marke und gelaufene Workflows bei einer neuen Analyse', () => {
+    const next = withUserMarks({ summary: 'neu' }, { summary: 'alt', replyHandled: true, replyHandledAt: 't', replyHandledChangedAt: 't', workflowRuns: { wf: 'lauf' } })
+    expect(next).toEqual({ summary: 'neu', replyHandled: true, replyHandledAt: 't', replyHandledChangedAt: 't', workflowRuns: { wf: 'lauf' } })
   })
 })
