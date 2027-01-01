@@ -2,6 +2,7 @@ import { effectiveModuleModel } from '../../shared/localServer'
 import { create } from 'zustand'
 import type { EmailMessage, EmailFilter, EmailFetchResult, EmailFolder, ComposeEmail, EmailSendResult, ComposeAttachment } from '../../shared/types'
 import { isSentMail } from '../../shared/emailRelevance'
+import { normalizeMessageId } from '../../shared/emailThreads'
 import { buildAnswers } from '../../shared/emailLabel'
 import { visibleReason } from '../../shared/emailVisibility'
 import { collectOwnAddresses, collectReplyAllRecipients, replyAllAddedAddresses, resolveReplyAccountId, resolveReplyTarget } from '../../shared/emailReply'
@@ -103,6 +104,8 @@ interface EmailState {
   currentView: 'list' | 'detail' | 'compose' | 'aiChat'
 
   // Actions
+  /** Vault betreten: Bestand des vorigen Vaults sofort weg, auch wenn Mail im neuen ausgeschaltet ist. */
+  enterVault: (vaultPath: string) => void
   loadEmails: (vaultPath: string, skipAutoActions?: boolean) => Promise<void>
   /** `false`: nicht auf der Platte angekommen. */
   saveEmails: (vaultPath: string) => Promise<boolean>
@@ -203,6 +206,49 @@ let draftVaultPath = ''
 // globale draftVaultPath — ein Vault-Wechsel innerhalb der 400 ms schrieb den
 // Entwurf aus Vault A unter Vault B.
 let pendingDraftSave: { vault: string; draftId: string; timer: ReturnType<typeof setTimeout> } | null = null
+
+// Zählt jeden Austausch der Mailliste (Vault-Wechsel, Nachladen). Wer über ein `await` hinweg eine
+// Revision übernehmen will, prüft daran, ob es noch dieselbe Liste ist.
+let listEpoch = 0
+// Reihenfolge der Ladeaufträge: ein älteres Ergebnis verdrängt kein neueres (auch bei A → B → A).
+let loadSeq = 0
+let appliedLoadSeq = 0
+
+/** Gehört der Bestand im Speicher (noch) zu diesem Vault? Nach jedem `await` prüfen, bevor etwas
+ *  zurückgeschrieben wird — und dann nur die eigene Änderung auf den AKTUELLEN Stand, nie eine
+ *  vorher gemerkte Liste: die ersetzte beim Speichern die Mails des anderen Vaults (01.01.2027). */
+function isCurrentVault(vaultPath: string): boolean {
+  const loaded = useEmailStore.getState().emailsVaultPath
+  return (!loaded || loaded === vaultPath) && (!draftVaultPath || draftVaultPath === vaultPath)
+}
+
+/** Einzelne Mails in einen Vault schreiben, der gerade nicht geladen ist. Ohne Basisrevision
+ *  vereinigt der Main sie mit dem Stand auf der Platte, statt ihn zu ersetzen. */
+async function saveIntoOtherVault(vaultPath: string, emails: EmailMessage[]): Promise<boolean> {
+  try {
+    const res = await window.electronAPI.emailSave(vaultPath, { emails, lastFetchedAt: {} }, null)
+    if (!res?.success) console.error('[EmailStore] Nachtrag im vorigen Vault fehlgeschlagen:', redactForLog(res?.error))
+    return !!res?.success
+  } catch (error) {
+    console.error('[EmailStore] Nachtrag im vorigen Vault fehlgeschlagen:', redactForLog(error))
+    return false
+  }
+}
+
+/** Änderung an EINER Mail: am geladenen Bestand, sonst im Vault, aus dem sie stammt. */
+async function changeEmail(vaultPath: string, emailId: string, change: (e: EmailMessage) => EmailMessage): Promise<boolean> {
+  if (isCurrentVault(vaultPath)) {
+    useEmailStore.setState(state => ({ emails: state.emails.map(e => e.id === emailId ? change(e) : e) }))
+    return useEmailStore.getState().saveEmails(vaultPath)
+  }
+  try {
+    const stored = (await window.electronAPI.emailLoad(vaultPath))?.emails?.find(e => e.id === emailId)
+    return stored ? await saveIntoOtherVault(vaultPath, [change(stored)]) : false
+  } catch (error) {
+    console.error('[EmailStore] Nachtrag im vorigen Vault fehlgeschlagen:', redactForLog(error))
+    return false
+  }
+}
 
 /** Sicherung sofort schreiben (Vault-Wechsel, Schließen, Senden). */
 function flushPendingDraftSave(): void {
@@ -349,25 +395,47 @@ export const useEmailStore = create<EmailState>()((set, get) => ({
   isAiChatLoading: false,
   currentView: 'list' as const,
 
-  loadEmails: async (vaultPath: string, skipAutoActions?: boolean) => {
-    if (draftVaultPath !== vaultPath) {
-      // Vault-Wechsel: erst den alten Vault abschließen — ausstehende Sicherung
-      // schreiben und ein offenes Compose-Fenster dort ablegen (oder, wenn
-      // unangefasst, verwerfen). Sonst wandert der Entwurf in den neuen Vault.
-      if (draftVaultPath) {
-        flushPendingDraftSave()
-        const open = get().composeState
-        if (open?.draftId) {
-          if (draftHasContent(open)) saveDraft(window.localStorage, draftVaultPath, open)
-          else { removeDraft(window.localStorage, draftVaultPath, open.draftId); void discardStagedAttachments(open) }
-        }
-        if (open) set({ composeState: null, currentView: 'list' })
+  enterVault: (vaultPath: string) => {
+    if (draftVaultPath === vaultPath) return
+    // Vault-Wechsel: erst den alten Vault abschließen — ausstehende Sicherung
+    // schreiben und ein offenes Compose-Fenster dort ablegen (oder, wenn
+    // unangefasst, verwerfen). Sonst wandert der Entwurf in den neuen Vault.
+    const previous = draftVaultPath
+    if (previous) {
+      flushPendingDraftSave()
+      const open = get().composeState
+      if (open?.draftId) {
+        if (draftHasContent(open)) saveDraft(window.localStorage, previous, open)
+        else { removeDraft(window.localStorage, previous, open.draftId); void discardStagedAttachments(open) }
       }
-      draftVaultPath = vaultPath
-      set({ drafts: loadDrafts(window.localStorage, vaultPath), draftSaveError: null })
+      if (open) set({ composeState: null, currentView: 'list' })
+      // Ein noch wartender Speichervorgang fände gleich eine leere Liste vor.
+      const { emails, emailsVaultPath, lastFetchedAt, storeRevision } = get()
+      if (emailsVaultPath === previous && saveQueued.has(previous)) {
+        void window.electronAPI.emailSave(previous, { emails, lastFetchedAt }, storeRevision)
+          .catch(error => console.error('[EmailStore] Failed to save emails:', redactForLog(error)))
+      }
     }
+    draftVaultPath = vaultPath
+    set({ drafts: loadDrafts(window.localStorage, vaultPath), draftSaveError: null })
+    if (get().emailsVaultPath !== vaultPath) {
+      listEpoch++
+      set({
+        emails: [], emailsVaultPath: null, lastFetchedAt: {}, storeRevision: null, storeConflict: null,
+        selectedEmailId: null, currentView: 'list', unreadRelevantCount: 0, pendingBacklog: 0,
+        aiChatMessages: [], aiChatEmailId: null
+      })
+    }
+  },
+
+  // Lädt den Vault, den der Nutzer offen hat. Abläufe, die nach einem `await` nachladen, prüfen
+  // vorher `isCurrentVault` — sonst wechselte ein später Abruf den Bestand zurück.
+  loadEmails: async (vaultPath: string, skipAutoActions?: boolean) => {
+    get().enterVault(vaultPath)
+    const seq = ++loadSeq
     try {
       const data = await window.electronAPI.emailLoad(vaultPath)
+      if (draftVaultPath !== vaultPath || seq < appliedLoadSeq) return
 
       if (data?.damaged) {
         // Beschädigte Datei: Der Stand im Speicher bleibt, wie er ist, und der
@@ -393,6 +461,8 @@ export const useEmailStore = create<EmailState>()((set, get) => ({
           console.warn('[EmailStore] Nachladen übersprungen — es liegt ein ungelöster Schreibkonflikt vor.')
           return
         }
+        appliedLoadSeq = seq
+        listEpoch++
         set({
           emails: data.emails || [],
           emailsVaultPath: vaultPath,
@@ -414,7 +484,7 @@ export const useEmailStore = create<EmailState>()((set, get) => ({
         // isSentMail erkennt auch IMAP-gefetchte Sent-Mails (folder=Gesendet ohne sent-Flag).
         const unanalyzed = (data.emails || []).filter((e: EmailMessage) => !e.analysis && !isSentMail(e))
         if (!isCurrentlyAnalyzing && emailSettings.autoAnalyze && unanalyzed.length > 0) {
-          setTimeout(() => get().analyzeEmails(vaultPath), 1000)
+          setTimeout(() => { if (isCurrentVault(vaultPath)) void get().analyzeEmails(vaultPath) }, 1000)
         }
 
         // Notizen nur für analysierte relevante E-Mails erstellen, die noch keine Notiz haben
@@ -434,13 +504,15 @@ export const useEmailStore = create<EmailState>()((set, get) => ({
     try {
       const { emails, emailsVaultPath, lastFetchedAt, storeRevision, storeConflict } = get()
       // Inzwischen ein anderer Vault geladen: dessen Mails gehören nicht in diese Datei.
-      if (emailsVaultPath && emailsVaultPath !== vaultPath) {
+      if (!isCurrentVault(vaultPath)) {
         console.warn('[EmailStore] Speichern übersprungen — inzwischen ist ein anderer Vault geladen.')
         return false
       }
+      const epoch = listEpoch
       const result = await window.electronAPI.emailSave(vaultPath, { emails, lastFetchedAt }, storeRevision)
-      // Während des Schreibens den Vault gewechselt: Ergebnis und Revision gehören nicht zum neuen Bestand.
-      if (get().emailsVaultPath !== emailsVaultPath) return !!result?.success
+      // Während des Schreibens den Vault gewechselt oder nachgeladen: Die Revision gehört nicht zu dieser
+      // Liste. Mit der alten vereinigt der Main beim nächsten Speichern, statt zu ersetzen.
+      if (epoch !== listEpoch || get().emailsVaultPath !== emailsVaultPath) return !!result?.success
 
       if (result?.success) {
         set({ storeRevision: result.revision ?? null, storeConflict: null })
@@ -479,6 +551,7 @@ export const useEmailStore = create<EmailState>()((set, get) => ({
   }),
 
   reloadAfterStoreConflict: async (vaultPath: string) => {
+    if (!isCurrentVault(vaultPath)) return
     set({ storeConflict: null })
     await get().loadEmails(vaultPath, true)
   },
@@ -488,6 +561,11 @@ export const useEmailStore = create<EmailState>()((set, get) => ({
     if (!email.enabled || email.accounts.length === 0) {
       return { success: false, newCount: 0, totalCount: 0, error: 'Nicht konfiguriert' }
     }
+    if (!isCurrentVault(vaultPath)) {
+      return { success: false, newCount: 0, totalCount: 0, error: 'Inzwischen ist ein anderer Vault geöffnet' }
+    }
+    // Erst der eigene Abruf-Merker, sonst gälte ein leerer als Ersteinrichtung.
+    if (draftVaultPath && !get().emailsVaultPath) await get().loadEmails(vaultPath, true)
 
     set({ isFetching: true, fetchProgress: { current: 0, total: 0, status: 'Starte Abruf...' } })
 
@@ -531,7 +609,7 @@ export const useEmailStore = create<EmailState>()((set, get) => ({
       }
       set({ lastFetchErrors: errors, lastSuccessfulFetchAt: successes })
 
-      if (result.success) {
+      if (result.success && isCurrentVault(vaultPath)) {
         set({ pendingBacklog: result.skippedCount || 0 })
         // Neu laden nach Fetch (skipAutoActions: fetchEmails steuert Analyse selbst)
         await get().loadEmails(vaultPath, true)
@@ -539,7 +617,7 @@ export const useEmailStore = create<EmailState>()((set, get) => ({
         // Auto-Analyse wenn aktiviert
         if (email.autoAnalyze && (result.newCount > 0 || forceRefresh)) {
           // Verzögert starten damit UI aktualisiert
-          setTimeout(() => get().analyzeEmails(vaultPath), 500)
+          setTimeout(() => { if (isCurrentVault(vaultPath)) void get().analyzeEmails(vaultPath) }, 500)
         }
       }
 
@@ -633,6 +711,8 @@ export const useEmailStore = create<EmailState>()((set, get) => ({
       if (result?.success && result.impact?.id) {
         void window.electronAPI.activityForeground(vaultPath, result.impact.id, vordergrundMs).catch(() => undefined)
       }
+      // Vault gewechselt: Die Ergebnisse stehen schon auf der Platte; Notizen entstehen beim nächsten Öffnen.
+      if (!isCurrentVault(vaultPath)) return
       // Neu laden nach Analyse (skipAutoActions: verhindert erneuten analyzeEmails-Aufruf)
       await get().loadEmails(vaultPath, true)
 
@@ -657,6 +737,11 @@ export const useEmailStore = create<EmailState>()((set, get) => ({
     } finally {
       warten.cancel()
       set({ isAnalyzing: false, analysisProgress: null })
+      // Der neue Vault konnte beim Laden nicht prüfen lassen, weil diese Analyse noch lief.
+      if (!isCurrentVault(vaultPath) && useUIStore.getState().email.autoAnalyze &&
+        get().emailsVaultPath === draftVaultPath && get().emails.some(e => !e.analysis && !isSentMail(e))) {
+        void get().analyzeEmails(draftVaultPath)
+      }
     }
   },
 
@@ -693,7 +778,7 @@ export const useEmailStore = create<EmailState>()((set, get) => ({
         }
         // FileTree aktualisieren (neuer Ordner + Instruktions-Notiz)
         const tree = await window.electronAPI.readDirectory(vaultPath)
-        useNotesStore.getState().setFileTree(tree)
+        if (isCurrentVault(vaultPath)) useNotesStore.getState().setFileTree(tree)
       }
       return result.success
     } catch (error) {
@@ -703,6 +788,8 @@ export const useEmailStore = create<EmailState>()((set, get) => ({
   },
 
   createNotesForRelevantEmails: async (vaultPath: string) => {
+    // Verzögert gestartet: Die Liste im Speicher kann inzwischen einem anderen Vault gehören.
+    if (!isCurrentVault(vaultPath)) return 0
     const { emails } = get()
     const { email: emailSettings } = useUIStore.getState()
     let created = 0
@@ -716,17 +803,16 @@ export const useEmailStore = create<EmailState>()((set, get) => ({
 
     if (relevantEmails.length === 0) return 0
 
-    const updatedEmails = [...emails]
+    const notePaths = new Map<string, string | undefined>()
 
     for (const email of relevantEmails) {
+      // Gewechselt: aufhören. Fehlende Marken sind unschädlich — der Main erkennt die Notiz an der Mail-Kennung.
+      if (!isCurrentVault(vaultPath)) return created
       try {
         const result = await window.electronAPI.emailCreateNote(vaultPath, email, emailSettings.inboxFolderName)
         if (result.success) {
           // noteCreated-Flag setzen (verhindert erneute Notiz-Erstellung)
-          const idx = updatedEmails.findIndex(e => e.id === email.id)
-          if (idx !== -1) {
-            updatedEmails[idx] = { ...updatedEmails[idx], noteCreated: true, notePath: result.path } as typeof updatedEmails[number]
-          }
+          notePaths.set(email.id, result.path)
           if (!result.alreadyExists) {
             created++
           }
@@ -737,14 +823,15 @@ export const useEmailStore = create<EmailState>()((set, get) => ({
     }
 
     // State und Persistenz aktualisieren mit noteCreated-Flags
-    set({ emails: updatedEmails })
+    if (!isCurrentVault(vaultPath)) return created
+    set({ emails: get().emails.map(e => notePaths.has(e.id) ? { ...e, noteCreated: true, notePath: notePaths.get(e.id) } as EmailMessage : e) })
     await get().saveEmails(vaultPath)
 
     // FileTree aktualisieren wenn Notizen erstellt wurden
     if (created > 0) {
       try {
         const tree = await window.electronAPI.readDirectory(vaultPath)
-        useNotesStore.getState().setFileTree(tree)
+        if (isCurrentVault(vaultPath)) useNotesStore.getState().setFileTree(tree)
       } catch (error) {
         console.error('[EmailStore] Failed to refresh file tree:', redactForLog(error))
       }
@@ -913,21 +1000,14 @@ export const useEmailStore = create<EmailState>()((set, get) => ({
       if (!result.success) return { success: false, error: result.error }
 
       // Lokal: folder + uid aktualisieren, Selektion zurücksetzen wenn nötig.
-      const next = emails.map(e => e.id === emailId
-        ? { ...e, folder: destinationFolder, uid: result.newUid ?? e.uid }
-        : e
-      )
-      const newState: Partial<EmailState> = { emails: next }
       // Wenn die verschobene Mail gerade selektiert war und der Zielordner nicht aktiv ist:
       // Selektion droppen + zurück zur Liste.
       const activeFolders = useUIStore.getState().email.activeFolders || {}
       const currentActive = activeFolders[account.id] || 'INBOX'
-      if (get().selectedEmailId === emailId && currentActive !== destinationFolder) {
-        newState.selectedEmailId = null
-        newState.currentView = 'list'
+      if (isCurrentVault(vaultPath) && get().selectedEmailId === emailId && currentActive !== destinationFolder) {
+        set({ selectedEmailId: null, currentView: 'list' })
       }
-      set(newState as EmailState)
-      await get().saveEmails(vaultPath)
+      await changeEmail(vaultPath, emailId, e => ({ ...e, folder: destinationFolder, uid: result.newUid ?? e.uid }))
       return { success: true }
     } catch (error) {
       console.error('[EmailStore] moveEmail failed:', redactForLog(error))
@@ -1014,30 +1094,17 @@ export const useEmailStore = create<EmailState>()((set, get) => ({
 
   // Exactly-once-Marker für Workflow-Auslösung (Decision #5).
   markWorkflowRun: async (vaultPath: string, emailId: string, workflowId: string, runId: string) => {
-    const { emails } = get()
-    const next = emails.map(e => {
-      if (e.id !== emailId || !e.analysis) return e
-      return {
-        ...e,
-        analysis: {
-          ...e.analysis,
-          workflowRuns: { ...(e.analysis.workflowRuns || {}), [workflowId]: runId }
-        }
-      }
-    })
-    set({ emails: next })
-    await get().saveEmails(vaultPath)
+    await changeEmail(vaultPath, emailId, e => e.analysis
+      ? { ...e, analysis: { ...e.analysis, workflowRuns: { ...(e.analysis.workflowRuns || {}), [workflowId]: runId } } }
+      : e)
   },
 
   setEmailProject: async (vaultPath: string, emailId: string, folderRel: string | null) => {
-    const { emails } = get()
     // Jede Entscheidung bekommt einen Zeitstempel — auch das Zurücksetzen auf
     // automatische Zuordnung. Sonst lässt sich beim Zusammenführen zweier Geräte
     // nicht sagen, welche Wahl die spätere war, und der Wert pendelt.
     const changedAt = new Date().toISOString()
-    const next = emails.map(e => e.id === emailId ? { ...e, userProject: folderRel, userProjectChangedAt: changedAt } : e)
-    set({ emails: next })
-    await get().saveEmails(vaultPath)
+    await changeEmail(vaultPath, emailId, e => ({ ...e, userProject: folderRel, userProjectChangedAt: changedAt }))
   },
 
   // Compose actions
@@ -1052,7 +1119,7 @@ export const useEmailStore = create<EmailState>()((set, get) => ({
   setCurrentView: (view) => set({ currentView: view }),
 
   sendEmail: async (vaultPath: string) => {
-    const { composeState, emails } = get()
+    const { composeState } = get()
     if (!composeState) return { success: false, error: 'Kein Entwurf' }
     // Solange Originalanhänge noch geladen werden, geht nichts raus — sonst
     // ginge die Weiterleitung ohne die Dateien, die sie ankündigt.
@@ -1115,19 +1182,32 @@ export const useEmailStore = create<EmailState>()((set, get) => ({
           hasAttachments: sentAttachmentNames.length > 0 || undefined,
           attachmentNames: sentAttachmentNames.length > 0 ? sentAttachmentNames : undefined
         }
-        if (pendingDraftSave) { clearTimeout(pendingDraftSave.timer); pendingDraftSave = null }
-        const drafts = composeState.draftId
-          ? removeDraft(window.localStorage, vaultPath, composeState.draftId)
-          : get().drafts
-        set({
-          emails: [...emails, sentEmail],
-          composeState: null,
-          currentView: 'list',
-          drafts,
-          lastSendResult: { at: new Date().toISOString(), subject: composeState.subject, appendWarning: result.appendWarning, transport: result.transport }
-        })
+        // Nur den gesendeten Entwurf abschließen. Inzwischen kann ein anderer offen sein.
+        if (pendingDraftSave && pendingDraftSave.draftId === composeState.draftId) {
+          clearTimeout(pendingDraftSave.timer)
+          pendingDraftSave = null
+        }
+        if (composeState.draftId) {
+          const drafts = removeDraft(window.localStorage, vaultPath, composeState.draftId)
+          if (isCurrentVault(vaultPath)) set({ drafts })
+        }
+        const open = get().composeState
+        if (open && (open === composeState || (!!open.draftId && open.draftId === composeState.draftId))) {
+          set({ composeState: null, currentView: 'list' })
+        }
+        set({ lastSendResult: { at: new Date().toISOString(), subject: composeState.subject, appendWarning: result.appendWarning, transport: result.transport } })
         void discardStagedAttachments(composeState)
-        await get().saveEmails(vaultPath)
+        if (isCurrentVault(vaultPath)) {
+          // Ein Abruf kann die Kopie aus „Gesendet“ schon gebracht haben.
+          const sentId = normalizeMessageId(sentEmail.id)
+          const known = get().emails.some(e => normalizeMessageId(e.id) === sentId)
+          set({ emails: known
+            ? get().emails.map(e => normalizeMessageId(e.id) === sentId ? { ...sentEmail, ...e, sent: true } : e)
+            : [...get().emails, sentEmail] })
+          await get().saveEmails(vaultPath)
+        } else {
+          await saveIntoOtherVault(vaultPath, [sentEmail])
+        }
       }
       return result
     } catch (error) {
@@ -1287,18 +1367,19 @@ export const useEmailStore = create<EmailState>()((set, get) => ({
             remove: seen ? undefined : ['\\Seen']
           })
           if (!res.success) {
-            set({ emails: get().emails.map(e => e.id === emailId ? { ...e, flags: email.flags } : e) })
+            if (isCurrentVault(vaultPath)) set({ emails: get().emails.map(e => e.id === emailId ? { ...e, flags: email.flags } : e) })
             get().updateUnreadRelevantCount()
             return { success: false, error: res.error }
           }
         } catch (error) {
-          set({ emails: get().emails.map(e => e.id === emailId ? { ...e, flags: email.flags } : e) })
+          if (isCurrentVault(vaultPath)) set({ emails: get().emails.map(e => e.id === emailId ? { ...e, flags: email.flags } : e) })
           get().updateUnreadRelevantCount()
           return { success: false, error: error instanceof Error ? error.message : 'Markierung fehlgeschlagen' }
         }
       }
     }
-    await get().saveEmails(vaultPath)
+    if (isCurrentVault(vaultPath)) await get().saveEmails(vaultPath)
+    else await changeEmail(vaultPath, emailId, e => ({ ...e, flags: withFlag(e.flags.filter(f => f !== '\\Seen')) }))
     return { success: true }
   },
 
@@ -1307,6 +1388,7 @@ export const useEmailStore = create<EmailState>()((set, get) => ({
     try {
       const res = await window.electronAPI.emailDeleteLocal(vaultPath, ids)
       if (!res.success) return { success: false, removed: 0, error: res.error }
+      if (!isCurrentVault(vaultPath)) return { success: true, removed: res.removed }
       const gone = new Set(ids)
       const { selectedEmailId } = get()
       set({

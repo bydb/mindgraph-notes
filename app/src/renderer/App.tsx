@@ -520,10 +520,20 @@ const App: React.FC = () => {
     }
   }, [vaultPath, vaultSettingsLoaded, vaultReadwiseActive])
 
+  // Mailbestand des vorigen Vaults leeren, auch wenn Mail im neuen ausgeschaltet ist: Dashboard und
+  // Tagesabschluss lesen ihn ohne eigene Prüfung. Muss vor dem Laden darunter stehen.
+  useEffect(() => {
+    if (vaultPath) useEmailStore.getState().enterVault(vaultPath)
+  }, [vaultPath])
+
   // Email: Setup + Laden beim Vault-Start + Auto-Fetch (nur wenn im Vault aktiviert)
   useEffect(() => {
     if (!emailEnabled || !vaultPath) return
     if (!vaultSettingsLoaded || !vaultEmailActive) return
+    // Direkt nach einem Wechsel tragen die Werte aus dem Render noch den Schalter des VORIGEN Vaults.
+    // Ohne diese Prüfung bekam ein Vault mit ausgeschalteter Mail Ordner und Instruktions-Notiz.
+    const fresh = useVaultSettingsStore.getState()
+    if (fresh.currentVaultPath !== vaultPath || !fresh.isLoaded || !fresh.features.email) return
 
     // Setup: Ordner + Instruktions-Notiz erstellen (idempotent)
     useEmailStore.getState().setupEmail(vaultPath)
@@ -609,7 +619,8 @@ const App: React.FC = () => {
 
       autoBrainRunningRef.current = true
       try {
-        const emails = useEmailStore.getState().emails
+        const mailState = useEmailStore.getState()
+        const emails = mailState.emailsVaultPath === currentVaultPath ? mailState.emails : []
         const dayLog = await loadDayLog(currentVaultPath, startMs, endMs)
         const { sensors, hasContent } = buildBrainSensors({
           notes: currentNotes,
