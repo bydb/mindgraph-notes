@@ -47,6 +47,7 @@ import { OverduePanel } from './components/OverduePanel/OverduePanel'
 import { InboxPanel } from './components/InboxPanel/InboxPanel'
 import { ComposeWindow } from './components/InboxPanel/ComposeWindow'
 import { DashboardView } from './components/DashboardPanel/DashboardView'
+import { localIsoDate } from '../shared/emailTasks'
 import { MorningBriefing } from './components/DashboardPanel/MorningBriefing'
 import { SemanticScholarPanel } from './components/SemanticScholarPanel/SemanticScholarPanel'
 import { useEmailStore } from './stores/emailStore'
@@ -445,7 +446,7 @@ const App: React.FC = () => {
         return
       }
       // Morning Briefing: einmal pro Tag, nur wenn aktiviert und Vault bereit
-      const todayIso = new Date().toISOString().slice(0, 10)
+      const todayIso = localIsoDate(new Date())
       if (dashboard.enabled && dashboard.briefingEnabled && dashboard.lastBriefingDate !== todayIso) {
         // Kleine Verzögerung, damit Notes/Emails erst laden
         setTimeout(() => setBriefingOpen(true), 1500)

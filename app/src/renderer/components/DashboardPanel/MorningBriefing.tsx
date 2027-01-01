@@ -6,6 +6,9 @@ import { useEventAgentBridge } from '../../stores/eventAgentBridge'
 import { useTranslation } from '../../utils/translations'
 import { buildDashboardSnapshot, formatRelativeDay, collectWeekFocus, collectFocusTasks, proposeTimeBlocks, type DashboardSnapshot } from '../../utils/dashboardData'
 import { collectOwnAddresses } from '../../../shared/emailReply'
+import { localIsoDate } from '../../../shared/emailTasks'
+import { mailFreshness } from '../../utils/mailFreshness'
+import { useVaultSettingsStore } from '../../stores/vaultSettingsStore'
 import { taskDisplayText } from '../../../shared/taskExtractor'
 import './MorningBriefing.css'
 
@@ -15,10 +18,20 @@ interface MorningBriefingProps {
 }
 
 export const MorningBriefing: React.FC<MorningBriefingProps> = ({ onClose, onOpenDashboard }) => {
-  const { t } = useTranslation()
+  const { t, language } = useTranslation()
+  const locale = language === 'en' ? 'en-GB' : 'de-DE'
   const { notes, vaultPath } = useNotesStore()
   const { taskExcludedFolders, taskIncludedFolders, dashboard, setDashboard, taskLeadTime, email } = useUIStore()
   const emails = useEmailStore(state => state.emails)
+  const mailActive = useVaultSettingsStore(state => state.features.email) && email.enabled
+  const isFetching = useEmailStore(state => state.isFetching)
+  const fetchErrors = useEmailStore(state => state.lastFetchErrors)
+  const sinceStart = useEmailStore(state => state.lastSuccessfulFetchAt)
+  const stored = useEmailStore(state => state.lastFetchedAt)
+  const freshness = mailFreshness({
+    accountIds: mailActive ? email.accounts.map(account => account.id) : [],
+    isFetching, hasErrors: fetchErrors.length > 0, sinceStart, stored
+  })
   const loadDashboardOffers = useEventAgentBridge(state => state.loadOffers)
 
   const [snapshot, setSnapshot] = useState<DashboardSnapshot | null>(null)
@@ -37,7 +50,7 @@ export const MorningBriefing: React.FC<MorningBriefingProps> = ({ onClose, onOpe
         ownAddresses: collectOwnAddresses(email.accounts),
         dashboardOffers: latestOffers,
         bookingsSinceIso: dashboard.lastBriefingDate
-          ? `${dashboard.lastBriefingDate}T00:00:00.000Z`
+          ? new Date(`${dashboard.lastBriefingDate}T00:00:00`).toISOString()
           : new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString(),
         calendarDaysAhead: dashboard.calendarDaysAhead,
         includeCalendar: dashboard.briefingIncludeCalendar,
@@ -49,8 +62,7 @@ export const MorningBriefing: React.FC<MorningBriefingProps> = ({ onClose, onOpe
   }, [notes, vaultPath, taskExcludedFolders, taskIncludedFolders, emails, email.accounts, loadDashboardOffers, dashboard.lastBriefingDate, dashboard.calendarDaysAhead, dashboard.briefingIncludeCalendar, taskLeadTime])
 
   const markSeen = () => {
-    const todayIso = new Date().toISOString().slice(0, 10)
-    setDashboard({ lastBriefingDate: todayIso })
+    setDashboard({ lastBriefingDate: localIsoDate(new Date()) })
   }
 
   const handleClose = () => {
@@ -110,6 +122,15 @@ export const MorningBriefing: React.FC<MorningBriefingProps> = ({ onClose, onOpe
           <h1>{t('briefing.title')}</h1>
           <p className="briefing-date">{dateStr}</p>
           <p className="briefing-subtitle">{t('briefing.subtitle')}</p>
+          {freshness && (
+            <p className={`briefing-mail-state${freshness.kind === 'failed' ? ' is-failed' : ''}`} role="status">
+              {freshness.kind === 'asOf'
+                ? t('briefing.mailsAsOf', { when: freshness.at.toDateString() === now.toDateString()
+                  ? freshness.at.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })
+                  : freshness.at.toLocaleString(locale, { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) })
+                : t(freshness.kind === 'fetching' ? 'briefing.mailsFetching' : freshness.kind === 'failed' ? 'briefing.mailsFailed' : 'briefing.mailsNever')}
+            </p>
+          )}
         </header>
 
         <div className="briefing-body">

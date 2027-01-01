@@ -120,17 +120,20 @@ export const tomorrow = (now: number): number => dayStart(now, 1)
 
 const dueOf = (task: TriageTask): number | null => task.dueDate?.getTime() ?? null
 
-/** Zeitpunkt der letzten empfangenen Mail im Verlauf, 0 wenn unbekannt. */
-export type LastIncoming = (emailId: string) => number
+/** Wann im Verlauf zuletzt eine Mail ankam, aus Sicht des Zeitpunkts `since`; 0 wenn unbekannt. */
+export type LastIncoming = (emailId: string, since: number) => number
 const noMail: LastIncoming = () => 0
 
 const hasArrived = (task: TriageTask, entry: TriageEntry | undefined, last: LastIncoming): boolean =>
-  !!entry?.waitFor && !!task.emailId && last(task.emailId) > entry.at
+  !!entry?.waitFor && !!task.emailId && last(task.emailId, entry.at) > entry.at
 
 export function needsDecision(task: TriageTask, state: TriageState, now: number, last: LastIncoming = noMail): boolean {
   const entry = state.entries[triageKey(task)]
   return !entry || entry.due !== dueOf(task) || now >= entry.until || hasArrived(task, entry, last)
 }
+
+export const countDecisions = (tasks: TriageTask[], state: TriageState, now: number, last: LastIncoming = noMail): number =>
+  tasks.filter(task => needsDecision(task, state, now, last)).length
 
 /** Wann die ganze Karte nach „Nicht jetzt“ zuerst wiederkommt — steht vor dem Wischen auf dem Knopf. */
 export const laterUntil = <T extends TriageTask>(card: TriageCard<T>, now: number): number =>
@@ -226,6 +229,21 @@ export function keepApart(state: TriageState, a: TriageTask, b: TriageTask): Tri
   return { ...state, apart: [...(state.apart ?? []), pairKey(a, b)].slice(-LOG_LIMIT) }
 }
 
+/** Nach Umbenennen oder Verschieben: die Entscheidungen ziehen mit der Notiz um. Unverändert derselbe Stand. */
+export function moveTriage(state: TriageState, path: (notePath: string) => string): TriageState {
+  const rekey = (key: string): string => {
+    const end = key.indexOf('\n')
+    return end < 0 ? key : path(key.slice(0, end)) + key.slice(end)
+  }
+  const all = Object.entries(state.entries)
+  const moved = all.filter(([key]) => rekey(key) !== key)
+  const apart = state.apart?.map(pair => pair.split('\n\n').map(rekey).sort().join('\n\n'))
+  if (moved.length === 0 && !apart?.some((pair, i) => pair !== state.apart?.[i])) return state
+  // Lag am Ziel noch ein alter Eintrag, gilt der der verschobenen Notiz.
+  const entries = Object.fromEntries([...all.filter(([key]) => rekey(key) === key), ...moved.map(([key, entry]) => [rekey(key), entry] as const)])
+  return { ...state, entries, ...(apart ? { apart } : {}) }
+}
+
 /** Welche der beiden abgehakt wird, wenn sie dieselbe sind: die schon entschiedene bleibt stehen. */
 export const repeatToDrop = <T extends TriageTask>(card: TriageCard<T>, other: T): T =>
   card.known.includes(other) ? card.lead : other
@@ -242,7 +260,12 @@ export function decide<T extends TriageTask>(
     const old = entries[key]
     // Je Tag höchstens einmal zählen: kurz vor einer Frist kommt eine Karte am selben Tag mehrfach.
     const again = pushed && !(old?.pushes && old.d === 'later' && dayStart(old.at) === dayStart(now))
-    entries[key] = { d, at: now, until: returnAt(now, due, days), due, pushes: (old?.pushes ?? 0) + (again ? 1 : 0), ...(step ? { step } : {}) }
+    // Aufschieben erledigt das Warten nicht: der Grund bleibt, bis er geändert oder die Aufgabe drangenommen wird.
+    const reason = d === 'later' ? old?.waitFor : undefined
+    entries[key] = {
+      d, at: now, until: returnAt(now, due, days), due, pushes: (old?.pushes ?? 0) + (again ? 1 : 0),
+      ...(step ? { step } : {}), ...(reason ? { waitFor: reason } : {})
+    }
   }
   if (action === 'later') {
     for (const task of [card.lead, ...card.rest]) set(task, 'later', laterDays(card), true)

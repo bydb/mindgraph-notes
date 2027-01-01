@@ -9,10 +9,11 @@ import { extractTasks, buildTaskLine, type ExtractedTask } from '../../utils/lin
 import { splitTaskSections } from '../../utils/taskBuckets'
 import { trackContextEvent } from '../../utils/contextMemory'
 import { TriageView, newTriageSession, type TriageMailInfo, type TriageSession } from './TriageView'
-import { taskWording, ROUND_SIZE, emptyTriage, focusLeads, isFocused, needsDecision, parseTriage, putBack, triageKey, type TriageState } from '../../../shared/taskTriage'
+import { loadTriage, onTriageMoved, storeTriage, triageSessions } from '../../utils/triageStorage'
+import { taskWording, ROUND_SIZE, countDecisions, focusLeads, isFocused, putBack, triageKey, type TriageState } from '../../../shared/taskTriage'
 import { NowList } from './NowList'
 import { personName } from '../../../shared/personName'
-import { buildNow } from '../../../shared/nowImportant'
+import { buildLastIncoming, buildNow } from '../../../shared/nowImportant'
 import { buildMailLabels } from '../../../shared/emailLabel'
 import { PanelHeader, PanelHeaderIconButton } from '../Shared/PanelHeader'
 import { IconCheck, IconChevronDown, IconClock, IconPlus, IconCalendar, IconReply, IconSparkle, IconTask, IconWarning } from '../Shared/Icons'
@@ -22,6 +23,7 @@ import type { EmailMessage } from '../../../shared/types'
 import { buildThreadLookup, groupTasksByThread, isThreadOpen, normalizeMessageId, setThreadOpen, threadSignature, type TaskGroup } from '../../../shared/emailThreads'
 import { taskDisplayText } from '../../../shared/taskExtractor'
 import { buildReplyLookup, readTaskSource, type TaskReply, type TaskSource } from '../../../shared/taskReplies'
+import { isSentMail } from '../../../shared/emailRelevance'
 import { collectOwnAddresses } from '../../../shared/emailReply'
 import { ReplyHint, ReplyLine } from '../Shared/ReplyHint'
 import { DueStatus, DueTile, plainTopic } from './DueLook'
@@ -419,15 +421,12 @@ function ratingOf(emails: EmailMessage[]): string {
   return rating
 }
 
-// Bleibt über das Schließen des Fensters hinaus bestehen, je Vault. Nur im Speicher.
-const triageSessions = new Map<string, TriageSession>()
 function triageSession(vaultPath: string): TriageSession {
   let session = triageSessions.get(vaultPath)
   if (!session) triageSessions.set(vaultPath, session = newTriageSession())
   return session
 }
 
-const triageStorageKey = (vaultPath: string): string => `mindgraph:task-triage:${vaultPath}`
 
 // ============ MAIN PANEL ============
 export const OverduePanel: React.FC<OverduePanelProps> = ({ onClose, onOpenInbox }) => {
@@ -451,17 +450,18 @@ export const OverduePanel: React.FC<OverduePanelProps> = ({ onClose, onOpenInbox
   const [editingKey, setEditingKey] = useState<string | null>(null)
   useEffect(() => { setOpenThreads(new Set()); setShowAllUndated(false) }, [vaultPath])
   // Entscheidungen aus „Einteilen“: nur auf diesem Gerät, die Notizen bleiben unberührt.
-  const [triage, setTriage] = useState<TriageState>(() => vaultPath ? parseTriage(localStorage.getItem(triageStorageKey(vaultPath))) : emptyTriage())
+  const [triage, setTriage] = useState<TriageState>(() => loadTriage(vaultPath))
   const [triageOpen, setTriageOpen] = useState(false)
   useEffect(() => {
-    setTriage(vaultPath ? parseTriage(localStorage.getItem(triageStorageKey(vaultPath))) : emptyTriage())
+    setTriage(loadTriage(vaultPath))
     setTriageOpen(false)
+    return onTriageMoved(() => setTriage(loadTriage(vaultPath)))
   }, [vaultPath])
   const saveTriage = useCallback((next: TriageState) => {
     setTriage(next)
     if (!vaultPath) return
     try {
-      localStorage.setItem(triageStorageKey(vaultPath), JSON.stringify(next))
+      storeTriage(vaultPath, next)
     } catch {
       setErrorBanner(t('triage.saveFailed'))
     }
@@ -638,13 +638,13 @@ export const OverduePanel: React.FC<OverduePanelProps> = ({ onClose, onOpenInbox
     const mails = threadLinks && triageOpen ? useEmailStore.getState().emails : []
     const lastSent = new Map<string, number>()
     for (const mail of mails) {
-      if (!mail.sent) continue
+      if (!isSentMail(mail)) continue
       const thread = threadOf(mail.id)
       lastSent.set(thread, Math.max(lastSent.get(thread) ?? 0, new Date(mail.date).getTime() || 0))
     }
     const infos = new Map<string, TriageMailInfo>()
     for (const mail of mails) {
-      const answeredLater = !mail.sent && (lastSent.get(threadOf(mail.id)) ?? 0) > new Date(mail.date).getTime()
+      const answeredLater = !isSentMail(mail) && (lastSent.get(threadOf(mail.id)) ?? 0) > new Date(mail.date).getTime()
       infos.set(normalizeMessageId(mail.id), {
         senderName: mail.from.name, senderAddress: mail.from.address, subject: mail.subject, date: mail.date,
         summary: mail.analysis?.summary, answeredLater,
@@ -667,20 +667,12 @@ export const OverduePanel: React.FC<OverduePanelProps> = ({ onClose, onOpenInbox
     return (emailId: string) => threads.get(threadOf(emailId)) ?? []
   }, [threadLinks, threadOf, triageOpen])
 
-  const lastIncoming = useMemo(() => {
-    const last = new Map<string, number>()
-    for (const mail of threadLinks ? useEmailStore.getState().emails : []) {
-      if (mail.sent) continue
-      const thread = threadOf(mail.id)
-      last.set(thread, Math.max(last.get(thread) ?? 0, new Date(mail.date).getTime() || 0))
-    }
-    return (emailId: string) => last.get(threadOf(emailId)) ?? 0
-  }, [threadLinks, threadOf])
+  const lastIncoming = useMemo(
+    () => buildLastIncoming(threadLinks ? useEmailStore.getState().emails : [], threadOf), [threadLinks, threadOf])
 
-  const openDecisions = useMemo(() => {
-    const now = Date.now()
-    return allTasks.filter(task => needsDecision(task, triage, now, lastIncoming)).length
-  }, [allTasks, triage, lastIncoming])
+  // Derselbe Takt wie „Jetzt wichtig“: eine Wiedervorlage wird auch fällig, ohne dass sich sonst etwas ändert.
+  const openDecisions = useMemo(
+    () => countDecisions(allTasks, triage, Math.max(tick, Date.now()), lastIncoming), [allTasks, triage, tick, lastIncoming])
 
   const handleSaveTask = useCallback(async (task: TaskEntry, updates: Partial<ExtractedTask>, opts?: { skipReload?: boolean }): Promise<boolean> => {
     if (!vaultPath) return false

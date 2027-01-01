@@ -5,7 +5,7 @@ import { DEFAULT_RELEVANCE_THRESHOLD, isSentMail } from './emailRelevance'
 import { normalizeMessageId } from './emailThreads'
 import { ROBOT, type TaskReply } from './taskReplies'
 import { sameWording } from './taskRepeats'
-import { decide, isFocused, laterUntil, recordDone, triageKey, type TriageCard, type TriageState, type TriageTask } from './taskTriage'
+import { decide, isFocused, laterUntil, recordDone, triageKey, type LastIncoming, type TriageCard, type TriageState, type TriageTask } from './taskTriage'
 import type { EmailMessage } from './types'
 
 export const NOW_LIMIT = 7
@@ -84,6 +84,19 @@ function tierOf(task: TriageTask, role: MailLabel['role'], reply: TaskReply | un
 /** Wann eine Mail da war. Spät abgeholte zählen ab dem Abruf, aber nur frische: ein Neuabruf ist keine neue Post. */
 const arrivedAt = (mail: EmailMessage, since: number): number =>
   since - time(mail) < 2 * DAY ? Math.max(time(mail), new Date(mail.fetchedAt).getTime() || 0) : time(mail)
+
+/** Letzter Eingang je Verlauf, für „Einteilen“ und „Jetzt wichtig“ nach derselben Regel. */
+export function buildLastIncoming(mails: EmailMessage[], threadOf: (emailId: string) => string): LastIncoming {
+  const incoming = new Map<string, EmailMessage[]>()
+  for (const mail of mails) {
+    if (isSentMail(mail)) continue
+    const thread = threadOf(mail.id)
+    const list = incoming.get(thread)
+    if (list) list.push(mail)
+    else incoming.set(thread, [mail])
+  }
+  return (emailId, since) => (incoming.get(threadOf(emailId)) ?? []).reduce((last, mail) => Math.max(last, arrivedAt(mail, since)), 0)
+}
 
 const numbers = (text: string): string => (text.match(/\d+/g) ?? []).join(' ')
 

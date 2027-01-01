@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { buildMailLabels } from './emailLabel'
 import { buildThreadLookup } from './emailThreads'
-import { NOW_LIMIT, buildNow, finishTasks, groupNow, moreIn, postponeRow, suggestedStep } from './nowImportant'
+import { NOW_LIMIT, buildLastIncoming, buildNow, finishTasks, groupNow, moreIn, postponeRow, suggestedStep } from './nowImportant'
 import { buildReplyLookup } from './taskReplies'
-import { decide, emptyTriage, type TriageState, type TriageTask } from './taskTriage'
+import { decide, emptyTriage, triageKey, waitFor, type TriageState, type TriageTask } from './taskTriage'
 import type { EmailMessage } from './types'
 
 const NOW = new Date(2026, 5, 15, 10).getTime()
@@ -200,4 +200,24 @@ describe('Gruppen der Anzeige', () => {
     expect(suggestedStep(m)).toBe('Raum bestätigen')
     expect(suggestedStep(undefined)).toBe('')
   })
+})
+
+describe('Eingangsregel für „Einteilen“ (F06)', () => {
+  const since = NOW
+  it('zählt spät abgeholte frische Mails ab dem Abruf, alte nicht', () => {
+    const fetchedAt = new Date(NOW + 36e5).toISOString()
+    const last = (days: number): number => buildLastIncoming([mail('a', days, { fetchedAt })], id => id)('a@x', since)
+    expect(last(-1)).toBe(NOW + 36e5)
+    expect(last(-5)).toBe(at(-5).getTime())
+  })
+  it('hält ältere Mails aus dem Gesendet-Ordner ohne Kennzeichen nicht für Eingang', () => {
+    expect(buildLastIncoming([mail('a', 1, { folder: 'Gesendet' })], id => id)('a@x', since)).toBe(0)
+  })
+})
+
+it('F05: „Später“ in „Jetzt wichtig“ behält den Wartegrund', () => {
+  const t = task('Liste prüfen', 1), row = run([t]).rows[0]
+  const card = { key: '', lead: t, rest: [], known: [], others: [], kind: 'single' as const, pushes: 0 }
+  const state = waitFor(decide(emptyTriage(), card, 'later', NOW), card, 'Liste')
+  expect(postponeRow(row, state, NOW + 864e5).state.entries[triageKey(t)].waitFor).toBe('Liste')
 })

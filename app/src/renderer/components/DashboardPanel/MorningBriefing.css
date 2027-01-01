@@ -80,6 +80,16 @@
   font-size: 14px;
 }
 
+.briefing-mail-state {
+  margin: 4px 0 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.briefing-mail-state.is-failed {
+  color: var(--color-danger);
+}
+
 .briefing-body {
   flex: 1;
   overflow-y: auto;
