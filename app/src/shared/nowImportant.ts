@@ -71,8 +71,9 @@ function tierOf(task: TriageTask, role: MailLabel['role'], reply: TaskReply | un
   const days = daysUntil(task.dueDate, now)
   if (days < 0 && SHORT_LIVED.test(task.text)) return null
   if (reply && !reply.followUp) {
-    // Beantwortet heißt nicht erledigt: eine eigene Zusage mit kommender Frist bleibt stehen.
-    return reply.own && days >= 0 && days <= 7 ? 3 : null
+    // Beantwortet heißt nicht erledigt: eine eigene Zusage bleibt stehen, überfällig erst recht.
+    if (!reply.own || days > 7 || days < -60) return null
+    return days >= 0 ? 3 : days >= -14 ? 1 : 4
   }
   if (role !== 'direct') return Math.abs(days) <= 14 ? 4 : null
   if (days >= -14 && days <= 2) return 1
