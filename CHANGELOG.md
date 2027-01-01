@@ -2,6 +2,22 @@
 
 Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert.
 
+## [1.5.3] - 2027-01-01
+
+**Deine Mails und deine Einteilung der Aufgaben gehen nicht mehr verloren, wenn du den Vault wechselst oder Notizen umbenennst.** Das Morgenbriefing zählt nur noch Mails, die wirklich auf eine Antwort warten, und sagt dir, von wann der Stand ist.
+
+### Hintergrund
+
+- **Auslöser:** Wer den Vault wechselte, während noch eine Mail verschickt, verschoben oder abgerufen wurde, konnte Mails aus der Liste in der App verlieren oder im falschen Vault wiederfinden. Die Mails auf dem Mailserver waren davon nicht betroffen.
+- **Mails und Vaults:** Jede Änderung landet jetzt in dem Vault, in dem du sie begonnen hast. Die App trägt nur noch deine einzelne Änderung ein, statt die ganze Liste neu zu schreiben.
+- **Mehrere Geräte:** Wird eine Änderung erst später gespeichert, überschreibt sie keine neuere Entscheidung mehr.
+- **Verschieben:** Nach dem Verschieben trifft „Gelesen“ immer die richtige Mail. Lehnt der Mailserver das Verschieben ab, sagt die App das.
+- **Gesendete Mails:** Kann die App die Kopie einer gesendeten Mail nicht gleich speichern, weist sie dich darauf hin.
+- **Einteilen:** Benennst du eine Notiz in der App um oder verschiebst sie, bleibt deine Einteilung erhalten. Worauf du wartest, bleibt beim erneuten Aufschieben stehen.
+- **Jetzt wichtig:** Hast du etwas zugesagt, bleibt es auch nach deiner Antwort stehen, wenn es überfällig ist.
+- **Workflows:** „Antwort erhalten“ startet auch bei Antworten, die die App als nicht relevant einstuft.
+- **Grenzen:** Kann die App eine Änderung an der Mailliste nicht speichern, holt sie das nach, solange sie läuft. Beendest du sie vorher, geht diese Änderung verloren. Benennst du Notizen außerhalb der App um, zieht die Einteilung nicht mit.
+
 ## [1.5.2] - 2026-12-30
 
 **Der Agent bringt Webrecherchen jetzt auch mit einem kleinen Kontextfenster zu Ende.** Das betrifft vor allem lokale Server wie llama.cpp. Der Agent behält beim Lesen genug Platz, um das Ergebnis zu schreiben, und du siehst bei jeder Quelle, wenn er nur den Anfang der Seite gelesen hat.
