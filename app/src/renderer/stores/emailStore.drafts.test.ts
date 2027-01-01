@@ -63,7 +63,7 @@ describe('Entwürfe im Store', () => {
     }
     useEmailStore.setState({ emails: [mail] })
     s.startReply(mail)
-    Object.assign(api, { emailSend: vi.fn(async () => ({ success: true, messageId: '<own@example.org>' })), emailSave: vi.fn(async () => ({ success: true })) })
+    Object.assign(api, { emailSend: vi.fn(async () => ({ success: true, messageId: '<own@example.org>' })), emailApply: vi.fn(async () => ({ success: true, baseRevision: useEmailStore.getState().storeRevision, revision: 'r2' })) })
     await useEmailStore.getState().sendEmail('/A')
     const own = useEmailStore.getState().emails.find(e => e.sent)
     expect(own).toMatchObject({ inReplyTo: '<m1@example.org>', references: ['<m1@example.org>'] })

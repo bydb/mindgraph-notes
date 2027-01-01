@@ -658,7 +658,7 @@ export const InboxPanel: React.FC<InboxPanelProps> = ({ onClose }) => {
   // Erfolgsmeldung ohne Warnung verschwindet von selbst; MIT Warnung („nicht
   // unter Gesendet abgelegt") bleibt sie, bis der Nutzer sie wegklickt.
   useEffect(() => {
-    if (!lastSendResult || lastSendResult.appendWarning) return
+    if (!lastSendResult || lastSendResult.appendWarning || lastSendResult.localCopyPending) return
     const timer = setTimeout(clearLastSendResult, 5000)
     return () => clearTimeout(timer)
   }, [lastSendResult, clearLastSendResult])
@@ -1047,7 +1047,7 @@ export const InboxPanel: React.FC<InboxPanelProps> = ({ onClose }) => {
                   </button>
                 )}
                 {/* Nur noch lokal: auf dem Server verschwunden oder nie dort (keine UID). */}
-                {(selectedEmail.missingOnServer || selectedEmail.uid === 0) && !confirmRemoveLocal && (
+                {(selectedEmail.missingOnServer || (selectedEmail.uid === 0 && !selectedEmail.uidPending)) && !confirmRemoveLocal && (
                   <button
                     className="inbox-action-btn inbox-action-btn--danger"
                     onClick={() => setConfirmRemoveLocal(true)}
@@ -1617,10 +1617,11 @@ export const InboxPanel: React.FC<InboxPanelProps> = ({ onClose }) => {
           Erfolg schon abgebaut. Vorher hatte die Warnung „gesendet, aber nicht
           unter Gesendet abgelegt" keinen sichtbaren Ort. */}
       {lastSendResult && (
-        <div className={`inbox-send-result${lastSendResult.appendWarning ? ' has-warning' : ''}`} role="status">
+        <div className={`inbox-send-result${lastSendResult.appendWarning || lastSendResult.localCopyPending ? ' has-warning' : ''}`} role="status">
           <div className="inbox-send-result-text">
             <strong>{t(lastSendResult.transport === 'graph' ? 'inbox.sendResult.handedToMicrosoft' : 'inbox.sendResult.sent').replace('{subject}', lastSendResult.subject || t('inbox.sendResult.noSubject'))}</strong>
             {lastSendResult.appendWarning && <span>{lastSendResult.appendWarning}</span>}
+            {lastSendResult.localCopyPending && <span>{t('inbox.sendResult.localCopyPending')}</span>}
           </div>
           <button type="button" className="inbox-banner-close" onClick={clearLastSendResult} title={t('common.close')}>✕</button>
         </div>

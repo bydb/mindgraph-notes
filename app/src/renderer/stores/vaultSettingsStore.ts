@@ -24,6 +24,8 @@ interface VaultSettingsState {
 
 // Laufende Nummer je Schalter: ordnet einen späten Fehlschlag dem richtigen Klick zu.
 const saveSeq = new Map<string, number>()
+// Nummer des letzten Ladeauftrags: Eine späte Antwort für A setzte sonst die Schalter von A unter B (01.01.2027).
+let loadSeq = 0
 
 export const useVaultSettingsStore = create<VaultSettingsState>()((set, get) => ({
   currentVaultPath: '',
@@ -32,11 +34,13 @@ export const useVaultSettingsStore = create<VaultSettingsState>()((set, get) => 
   extra: {},
 
   loadForVault: async (vaultPath: string) => {
+    const seq = ++loadSeq
     // Reset bei Vault-Wechsel
     set({ currentVaultPath: vaultPath, features: { ...DEFAULT_FEATURES }, isLoaded: false, extra: {} })
 
     try {
       const saved = await window.electronAPI.loadVaultSettings(vaultPath) as (VaultSettings & Record<string, unknown>) | null
+      if (seq !== loadSeq) return
       if (saved && saved.features) {
         // Deep merge mit Defaults (Forward-Kompatibilität für neue Features)
         const merged = { ...DEFAULT_FEATURES, ...saved.features }
@@ -50,6 +54,7 @@ export const useVaultSettingsStore = create<VaultSettingsState>()((set, get) => 
         console.log('[VaultSettings] No vault settings found, using defaults (all disabled)')
       }
     } catch (error) {
+      if (seq !== loadSeq) return
       console.error('[VaultSettings] Failed to load:', error)
       set({ isLoaded: true })
     }

@@ -128,3 +128,34 @@ export function diffKnownMessages(
 
   return updates
 }
+
+interface SyncableMessage { id?: string; folder?: string; flags?: string[]; uid?: number; replyTo?: unknown; missingOnServer?: boolean; uidPending?: boolean }
+
+/** Trägt die Beobachtungen eines Abrufs in den inzwischen frischen Bestand ein. `start` ist der Stand, gegen
+ *  den sie ermittelt wurden. Was seither geändert wurde, bleibt: Sonst setzte ein länger laufender Abruf
+ *  „gelesen“ zurück und meldete eine eben verschobene Mail als verschwunden (01.01.2027). */
+export function applyKnownUpdates<T extends SyncableMessage>(fresh: T[], updates: KnownMessageUpdate[], start: readonly SyncableMessage[]): T[] {
+  if (updates.length === 0) return [...fresh]
+  const updateById = new Map(updates.map(u => [u.id, u]))
+  const startById = new Map(start.map(e => [e.id, e]))
+  return fresh.map(e => {
+    const u = e.id ? updateById.get(e.id) : undefined
+    if (!u) return e
+    const before = startById.get(e.id)
+    const next = { ...e }
+    if (u.replyTo) next.replyTo = u.replyTo
+    // Während des Abrufs hierher verschoben, neue Nummer noch offen: Der Abruf hat sie gerade gesehen.
+    if (e.uidPending && !e.uid && u.uid && u.folder === e.folder) {
+      next.uid = u.uid
+      delete next.uidPending
+      return next
+    }
+    if (!before || (before.folder || 'INBOX') !== (e.folder || 'INBOX') || before.uid !== e.uid) return next
+    if (u.flags && sameFlags(before.flags, e.flags)) next.flags = u.flags
+    if (u.folder) next.folder = u.folder
+    if (u.uid) { next.uid = u.uid; delete next.uidPending }
+    if (u.missingOnServer === true) next.missingOnServer = true
+    if (u.missingOnServer === false) delete next.missingOnServer
+    return next
+  })
+}

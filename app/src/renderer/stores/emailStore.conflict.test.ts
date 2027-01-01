@@ -1,200 +1,134 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import type { EmailStoreLoadResult, EmailStoreSaveResult } from '../../shared/types'
+import type { EmailStoreApplyResult, EmailStoreLoadResult } from '../../shared/types'
+import type { EmailStoreOp } from '../../shared/emailStoreOps'
 
-// Der Fehler, gegen den diese Tests stehen: Zwei Geräte am selben Sync-Vault
-// überschrieben sich `emails.json` gegenseitig komplett — wer zuletzt speicherte,
-// gewann, und die Mails des anderen waren weg (docs/email-store-multi-device-plan.md).
-// Der Renderer muss deshalb auf einer Revision aufbauen, eine Ablehnung aushalten
-// UND seinen eigenen Stand dabei behalten.
+// Der Fehler, gegen den diese Tests stehen: Wer die ganze Mailliste zurückschreibt, löscht, was er nicht
+// kennt (docs/email-store-multi-device-plan.md). Das Fenster meldet deshalb nur Einzeländerungen und
+// behält sie, bis sie auf der Platte stehen.
 
 const emailLoad = vi.fn<(vaultPath: string) => Promise<EmailStoreLoadResult | null>>()
-const emailSave = vi.fn<(vaultPath: string, data: unknown, baseRevision?: string | null) => Promise<EmailStoreSaveResult>>()
-
-vi.stubGlobal('window', {
-  electronAPI: {
-    emailLoad: (v: string) => emailLoad(v),
-    emailSave: (v: string, d: unknown, r?: string | null) => emailSave(v, d, r)
-  }
-})
+const emailApply = vi.fn<(vaultPath: string, ops: EmailStoreOp[]) => Promise<EmailStoreApplyResult>>()
+vi.stubGlobal('window', { electronAPI: { emailLoad, emailApply } })
 
 const { useEmailStore } = await import('./emailStore')
+const S = () => useEmailStore.getState()
 
-const VAULT = '/vault'
-
-function mail(id: string): Record<string, unknown> {
-  return { id, accountId: 'a1', from: { name: '', address: 'x@y.z' }, subject: id, date: '2026-08-30T10:00:00.000Z', bodyText: '', flags: [] }
-}
-
-function ladeAntwort(ids: string[], revision: string): EmailStoreLoadResult {
-  return { emails: ids.map(mail) as never, lastFetchedAt: {}, revision, retainDays: 30 }
-}
+let VAULT = '/vault'
+let n = 0
+const mail = (id: string) => ({ id, accountId: 'a1', from: { name: '', address: 'x@y.z' }, subject: id, date: '2026-08-30T10:00:00.000Z', bodyText: '', flags: [], analysis: { relevanceScore: 80, needsReply: true } })
+const stand = (ids: string[], revision: string): EmailStoreLoadResult => ({ emails: ids.map(mail) as never, lastFetchedAt: {}, revision, retainDays: 30 })
+const abgehakt = () => S().emails.filter(e => e.analysis?.replyHandled).map(e => e.id)
+const projekte = () => S().emails.map(e => e.userProject ?? null)
 
 beforeEach(() => {
+  // Eigener Vault je Test: nicht abgelegte Änderungen überleben absichtlich.
+  VAULT = `/vault-${++n}`
   emailLoad.mockReset()
-  emailSave.mockReset()
-  useEmailStore.setState({ emails: [], lastFetchedAt: {}, storeRevision: null, storeConflict: null })
+  emailApply.mockReset()
 })
 
-describe('Revision mitführen', () => {
-  it('merkt sich die Revision beim Laden und schickt sie beim Speichern mit', async () => {
-    emailLoad.mockResolvedValue(ladeAntwort(['a'], 'rev-1'))
-    emailSave.mockResolvedValue({ success: true, revision: 'rev-2' })
-
-    await useEmailStore.getState().loadEmails(VAULT, true)
-    expect(useEmailStore.getState().storeRevision).toBe('rev-1')
-
-    await useEmailStore.getState().saveEmails(VAULT)
-    expect(emailSave).toHaveBeenCalledWith(VAULT, expect.anything(), 'rev-1')
-    expect(useEmailStore.getState().storeRevision).toBe('rev-2')
+describe('Einzeländerungen statt ganzer Liste', () => {
+  it('schickt nur die Änderung und lädt bei unverändertem Stand nicht nach', async () => {
+    emailLoad.mockResolvedValue(stand(['a', 'b'], 'rev-1'))
+    await S().loadEmails(VAULT, true)
+    emailApply.mockResolvedValue({ success: true, baseRevision: 'rev-1', revision: 'rev-2' })
+    await S().setEmailProject(VAULT, 'a', 'P')
+    expect(emailApply).toHaveBeenCalledWith(VAULT, [expect.objectContaining({ type: 'project', id: 'a', folderRel: 'P' })])
+    expect(emailLoad).toHaveBeenCalledTimes(1)
+    expect(S().storeRevision).toBe('rev-2')
   })
 
-  it('speichert ohne Basis, solange nie geladen wurde (leerer Erststart)', async () => {
-    emailSave.mockResolvedValue({ success: true, revision: 'rev-1' })
-    await useEmailStore.getState().saveEmails(VAULT)
-    expect(emailSave).toHaveBeenCalledWith(VAULT, expect.anything(), null)
-  })
-})
-
-describe('eingearbeiteter Fremdstand', () => {
-  it('lädt nach, damit die eingearbeiteten Mails auch sichtbar werden', async () => {
-    emailLoad.mockResolvedValue(ladeAntwort(['a'], 'rev-1'))
-    await useEmailStore.getState().loadEmails(VAULT, true)
-
-    emailSave.mockResolvedValue({ success: true, merged: true, revision: 'rev-2' })
-    emailLoad.mockResolvedValue(ladeAntwort(['a', 'vom-anderen-geraet'], 'rev-2'))
-    await useEmailStore.getState().saveEmails(VAULT)
-
-    expect(useEmailStore.getState().emails.map(e => e.id)).toEqual(['a', 'vom-anderen-geraet'])
-    expect(useEmailStore.getState().storeConflict).toBeNull()
+  it('lädt nach, wenn auf der Platte schon ein neuerer Stand lag', async () => {
+    emailLoad.mockResolvedValueOnce(stand(['a'], 'rev-1')).mockResolvedValue(stand(['a', 'vom-anderen-geraet'], 'rev-3'))
+    await S().loadEmails(VAULT, true)
+    emailApply.mockResolvedValue({ success: true, baseRevision: 'rev-2', revision: 'rev-3' })
+    await S().setEmailProject(VAULT, 'a', 'P')
+    expect(S().emails.map(e => e.id)).toEqual(['a', 'vom-anderen-geraet'])
+    expect(S().storeRevision).toBe('rev-3')
   })
 
-  it('lädt bei einem glatten Schreibvorgang NICHT nach', async () => {
-    emailLoad.mockResolvedValue(ladeAntwort(['a'], 'rev-1'))
-    await useEmailStore.getState().loadEmails(VAULT, true)
-    emailLoad.mockClear()
-
-    emailSave.mockResolvedValue({ success: true, merged: false, revision: 'rev-2' })
-    await useEmailStore.getState().saveEmails(VAULT)
-
-    expect(emailLoad).not.toHaveBeenCalled()
-    expect(useEmailStore.getState().storeRevision).toBe('rev-2')
+  it('eine Ladeantwort von vor dem Ablegen nimmt die Änderung nicht zurück', async () => {
+    emailLoad.mockResolvedValueOnce(stand(['a'], 'rev-1'))
+    await S().loadEmails(VAULT, true)
+    let antworten: (r: EmailStoreLoadResult) => void = () => {}
+    emailLoad.mockReturnValueOnce(new Promise(r => { antworten = r }))
+    const laden = S().loadEmails(VAULT, true)
+    emailApply.mockResolvedValue({ success: true, baseRevision: 'rev-1', revision: 'rev-2' })
+    await S().setEmailProject(VAULT, 'a', 'P')
+    const danach = stand(['a'], 'rev-2')
+    danach.emails[0].userProject = 'P'
+    emailLoad.mockResolvedValueOnce(danach)
+    antworten(stand(['a'], 'rev-1'))
+    await laden
+    expect(projekte()).toEqual(['P'])
+    expect(emailLoad).toHaveBeenCalledTimes(3)
   })
 })
 
-describe('abgelehntes Speichern (beschädigte Datei)', () => {
-  beforeEach(() => {
-    emailLoad.mockResolvedValue(ladeAntwort(['a'], 'rev-1'))
-    emailSave.mockResolvedValue({ success: false, conflict: true, revision: 'fremd', error: 'geändert' })
+describe('beschädigte Datei', () => {
+  beforeEach(async () => {
+    emailLoad.mockResolvedValue(stand(['a'], 'rev-1'))
+    await S().loadEmails(VAULT, true)
+    emailApply.mockResolvedValue({ success: false, damaged: 'kaputt', error: 'kaputt' })
   })
 
-  it('behält den eigenen Stand — er wird NICHT still verworfen', async () => {
-    await useEmailStore.getState().loadEmails(VAULT, true)
-    // Lokale Änderung, die noch nirgends gespeichert ist.
-    useEmailStore.setState({ emails: [...useEmailStore.getState().emails, mail('lokal') as never] })
-
-    await useEmailStore.getState().saveEmails(VAULT)
-
-    expect(useEmailStore.getState().emails.map(e => e.id)).toEqual(['a', 'lokal'])
-    expect(useEmailStore.getState().storeConflict).not.toBeNull()
+  it('meldet es, zählt weitere Versuche und behält die Änderung', async () => {
+    await S().setEmailProject(VAULT, 'a', 'P')
+    await S().setEmailProject(VAULT, 'a', 'Q')
+    expect(S().storeConflict).toMatchObject({ rejectedWrites: 2, message: 'kaputt' })
+    expect(projekte()).toEqual(['Q'])
   })
 
-  it('lässt die Basisrevision stehen — sie ist weiterhin die Basis des Stands im Speicher', async () => {
-    await useEmailStore.getState().loadEmails(VAULT, true)
-    await useEmailStore.getState().saveEmails(VAULT)
-    expect(useEmailStore.getState().storeRevision).toBe('rev-1')
-  })
+  it('übersteht Nachladen und Vault-Wechsel und wird nachgeholt, sobald die Datei lesbar ist', async () => {
+    await S().setEmailProject(VAULT, 'a', 'P')
+    emailLoad.mockResolvedValue({ ...stand([], ''), damaged: 'kaputt' })
+    await S().reloadAfterStoreConflict(VAULT)
+    expect(S().storeConflict).not.toBeNull()
+    S().enterVault('/anderer')
+    expect(S().storeConflict).toBeNull()
+    await S().loadEmails(VAULT, true)
+    expect(S().storeConflict).not.toBeNull()
 
-  it('zählt weitere abgelehnte Versuche, statt den Hinweis zurückzusetzen', async () => {
-    await useEmailStore.getState().loadEmails(VAULT, true)
-    await useEmailStore.getState().saveEmails(VAULT)
-    await useEmailStore.getState().saveEmails(VAULT)
-    expect(useEmailStore.getState().storeConflict?.rejectedWrites).toBe(2)
-  })
-})
-
-describe('offener Konflikt sperrt das stille Nachladen', () => {
-  it('überfährt bei laufendem Konflikt nicht den Stand im Speicher', async () => {
-    emailLoad.mockResolvedValue(ladeAntwort(['a'], 'rev-1'))
-    emailSave.mockResolvedValue({ success: false, conflict: true, revision: 'fremd', error: 'geändert' })
-
-    await useEmailStore.getState().loadEmails(VAULT, true)
-    useEmailStore.setState({ emails: [...useEmailStore.getState().emails, mail('lokal') as never] })
-    await useEmailStore.getState().saveEmails(VAULT)
-
-    // Der Auto-Abruf ruft loadEmails im Minutentakt. Ohne Sperre wäre 'lokal'
-    // hier wortlos weg — genau das stille Verwerfen, das nicht passieren darf.
-    emailLoad.mockResolvedValue(ladeAntwort(['a', 'fremd'], 'rev-9'))
-    await useEmailStore.getState().loadEmails(VAULT, true)
-
-    expect(useEmailStore.getState().emails.map(e => e.id)).toEqual(['a', 'lokal'])
-    expect(useEmailStore.getState().storeConflict).not.toBeNull()
-  })
-
-  it('übernimmt den fremden Stand erst auf ausdrücklichen Wunsch', async () => {
-    emailLoad.mockResolvedValue(ladeAntwort(['a'], 'rev-1'))
-    emailSave.mockResolvedValue({ success: false, conflict: true, revision: 'fremd', error: 'geändert' })
-
-    await useEmailStore.getState().loadEmails(VAULT, true)
-    useEmailStore.setState({ emails: [...useEmailStore.getState().emails, mail('lokal') as never] })
-    await useEmailStore.getState().saveEmails(VAULT)
-
-    emailLoad.mockResolvedValue(ladeAntwort(['a', 'fremd'], 'rev-9'))
-    await useEmailStore.getState().reloadAfterStoreConflict(VAULT)
-
-    expect(useEmailStore.getState().emails.map(e => e.id)).toEqual(['a', 'fremd'])
-    expect(useEmailStore.getState().storeRevision).toBe('rev-9')
-    expect(useEmailStore.getState().storeConflict).toBeNull()
+    emailApply.mockClear()
+    emailApply.mockResolvedValue({ success: true, baseRevision: 'rev-7', revision: 'rev-8' })
+    emailLoad.mockResolvedValue(stand(['a', 'fremd'], 'rev-7'))
+    await S().reloadAfterStoreConflict(VAULT)
+    expect(projekte()).toEqual(['P', null])
+    expect(S().storeConflict).toBeNull()
+    await vi.waitFor(() => expect(S().storeRevision).toBe('rev-8'))
+    expect(emailApply).toHaveBeenCalledWith(VAULT, [expect.objectContaining({ type: 'project', folderRel: 'P' })])
   })
 })
 
 describe('schnelles Abhaken bündelt das Speichern', () => {
-  // Real 25.09.2026: rund 20 schnelle Klicks im „Zu beantworten“-Widget, je Klick
-  // die ganze Mailliste (38 MB) im Main-Prozess — „heap out of memory“.
-  function analysiert(id: string): Record<string, unknown> {
-    return { ...mail(id), analysis: { relevanceScore: 80, needsReply: true } }
-  }
-
+  // Real 25.09.2026: rund 20 schnelle Klicks im „Zu beantworten“-Widget — „heap out of memory“.
   it('lässt höchstens einen Vorgang laufen und schreibt die restlichen Klicks in EINEM Folgevorgang', async () => {
     const ids = ['a', 'b', 'c', 'd', 'e']
-    emailLoad.mockResolvedValue({ ...ladeAntwort([], 'rev-1'), emails: ids.map(analysiert) as never })
-    await useEmailStore.getState().loadEmails(VAULT, true)
-    emailLoad.mockClear()
-
+    emailLoad.mockResolvedValue(stand(ids, 'rev-0'))
+    await S().loadEmails(VAULT, true)
     let freigeben: () => void = () => {}
-    let n = 0
-    emailSave.mockImplementation(async () => {
-      n++
-      if (n === 1) await new Promise<void>(r => { freigeben = r })
-      return { success: true, merged: false, revision: `rev-${n + 1}` }
+    let lauf = 0
+    emailApply.mockImplementation(async () => {
+      const nr = lauf++
+      if (nr === 0) await new Promise<void>(r => { freigeben = r })
+      return { success: true, baseRevision: `rev-${nr}`, revision: `rev-${nr + 1}` }
     })
-
-    const klicks = ids.map(id => useEmailStore.getState().markReplyHandled(VAULT, id, true))
+    const klicks = ids.map(id => S().markReplyHandled(VAULT, id, true))
     await Promise.resolve()
-    expect(emailSave).toHaveBeenCalledTimes(1)
+    expect(emailApply).toHaveBeenCalledTimes(1)
     freigeben()
-    await Promise.all(klicks)
-
-    expect(emailSave).toHaveBeenCalledTimes(2)
-    // Der Folgevorgang baut auf der Revision des ersten auf — kein Scheinkonflikt, kein Nachladen.
-    expect(emailSave.mock.calls[1][2]).toBe('rev-2')
-    expect(emailLoad).not.toHaveBeenCalled()
-    // …und er trägt ALLE Häkchen, auch die, die während des ersten Vorgangs kamen.
-    const geschrieben = (emailSave.mock.calls[1][1] as { emails: Array<{ id: string; analysis?: { replyHandled?: boolean } }> }).emails
-    expect(geschrieben.filter(e => e.analysis?.replyHandled).map(e => e.id)).toEqual(ids)
+    expect(await Promise.all(klicks)).toEqual([true, true, true, true, true])
+    expect(emailApply.mock.calls.map(c => c[1].length)).toEqual([1, 4])
+    expect(emailLoad).toHaveBeenCalledTimes(1)
+    expect(abgehakt()).toEqual(ids)
   })
 
-  it('speichert nach einem abgeschlossenen Vorgang wieder sofort', async () => {
-    emailSave.mockResolvedValue({ success: true, revision: 'rev-2' })
-    await useEmailStore.getState().saveEmails(VAULT)
-    await useEmailStore.getState().saveEmails(VAULT)
-    expect(emailSave).toHaveBeenCalledTimes(2)
-  })
-
-  it('ein fehlgeschlagener Vorgang blockiert die nächsten nicht', async () => {
-    emailSave.mockRejectedValueOnce(new Error('IPC weg')).mockResolvedValue({ success: true, revision: 'rev-2' })
-    await useEmailStore.getState().saveEmails(VAULT)
-    await useEmailStore.getState().saveEmails(VAULT)
-    expect(emailSave).toHaveBeenCalledTimes(2)
-    expect(useEmailStore.getState().storeRevision).toBe('rev-2')
+  it('ein zurückgenommener Haken wird nicht mit dem nächsten Vorgang doch noch geschrieben', async () => {
+    emailLoad.mockResolvedValue(stand(['a', 'b'], 'rev-1'))
+    await S().loadEmails(VAULT, true)
+    emailApply.mockRejectedValueOnce(new Error('IPC weg')).mockResolvedValue({ success: true, baseRevision: 'rev-1', revision: 'rev-2' })
+    const [eins, zwei] = await Promise.all([S().markReplyHandled(VAULT, 'a', true), S().markReplyHandled(VAULT, 'b', true)])
+    expect([eins, zwei, abgehakt()]).toEqual([false, true, ['b']])
+    expect(emailApply.mock.calls[1][1].map(op => (op as { id: string }).id)).toEqual(['b'])
   })
 })

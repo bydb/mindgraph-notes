@@ -63,6 +63,7 @@ import { usePluginEnabled } from './plugins/config'
 import { useTabStore } from './stores/tabStore'
 import { useTranslation } from './utils/translations'
 import { useNotesStore, createNoteFromFile } from './stores/notesStore'
+import { runReadwiseAutoSync } from './utils/readwiseAutoSync'
 import { useReminderStore } from './stores/reminderStore'
 import { useWorkflowStore } from './stores/workflowStore'
 import { useSyncStore } from './stores/syncStore'
@@ -470,51 +471,19 @@ const App: React.FC = () => {
     const intervalMs = readwise.autoSyncInterval * 60 * 1000
     console.log(`[Readwise] Auto-sync enabled, interval: ${readwise.autoSyncInterval}min`)
 
-    const doSync = async () => {
-      const currentState = useUIStore.getState().readwise
-      if (!currentState.enabled || !currentState.autoSync || !currentState.apiKey) return
-
-      console.log('[Readwise] Auto-sync triggered')
-      try {
-        const result = await window.electronAPI.readwiseSync(
-          currentState.apiKey,
-          currentState.syncFolder,
-          vaultPath,
-          currentState.lastSyncedAt || undefined,
-          currentState.syncCategories
-        )
-        if (result.success && result.stats) {
-          useUIStore.getState().setReadwise({ lastSyncedAt: new Date().toISOString() })
-          console.log(`[Readwise] Auto-sync complete: ${result.stats.new} new, ${result.stats.updated} updated`)
-
-          // Synced-Dateien in den NotesStore laden
-          if ((result.stats.new > 0 || result.stats.updated > 0) && result.syncedFiles?.length) {
-            try {
-              const newTree = await window.electronAPI.readDirectory(vaultPath)
-              useNotesStore.getState().setFileTree(newTree)
-              const contents = await window.electronAPI.readFilesBatch(vaultPath, result.syncedFiles)
-              for (const relativePath of result.syncedFiles) {
-                const content = contents[relativePath]
-                if (!content) continue
-                const note = await createNoteFromFile(`${vaultPath}/${relativePath}`, relativePath, content)
-                useNotesStore.getState().addNote(note)
-              }
-              console.log(`[Readwise] ${result.syncedFiles.length} Notizen in Store geladen`)
-            } catch (e) {
-              console.error('[Readwise] Store-Update nach Auto-Sync failed:', e)
-            }
-          }
-        }
-      } catch (error) {
-        console.error('[Readwise] Auto-sync error:', error)
-      }
+    let cancelled = false
+    const stillValid = () => {
+      const settings = useVaultSettingsStore.getState()
+      return !cancelled && settings.currentVaultPath === vaultPath && settings.isLoaded && settings.features.readwise
     }
+    const doSync = () => { void runReadwiseAutoSync(vaultPath, stillValid) }
 
     // Initial sync nach 10s Verzögerung
     const initialTimer = setTimeout(doSync, 10000)
     const interval = setInterval(doSync, intervalMs)
 
     return () => {
+      cancelled = true
       clearTimeout(initialTimer)
       clearInterval(interval)
     }

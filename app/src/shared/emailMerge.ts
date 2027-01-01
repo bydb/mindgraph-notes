@@ -183,6 +183,18 @@ export function mergeAnalysis(
   return applyUserMarks(winner, mine, theirs)
 }
 
+/** Neue Analyse über eine vorhandene legen. Was der Nutzer oder ein Workflow an der Mail vermerkt hat, bleibt:
+ *  Ohne `workflowRuns` liefe ein Workflow nach „Neu analysieren“ ein zweites Mal. */
+export function withUserMarks<T extends object>(next: T, current: MergeableAnalysis | undefined): T & MergeableAnalysis {
+  return {
+    ...next,
+    replyHandled: current?.replyHandled,
+    replyHandledAt: current?.replyHandledAt,
+    replyHandledChangedAt: current?.replyHandledChangedAt,
+    workflowRuns: current?.workflowRuns
+  }
+}
+
 // ── Regel 2 + 3: ein Datensatz ──────────────────────────────────────────────
 
 /** Vereinigt zwei Datensätze derselben Mail. */

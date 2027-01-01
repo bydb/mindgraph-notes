@@ -15,17 +15,18 @@ import { promises as fs } from 'fs'
 import path from 'path'
 import { randomUUID } from 'crypto'
 
-let cached: string | null = null
+// Das Versprechen statt des Ergebnisses merken: Zwei gleichzeitige erste Aufrufe erzeugten sonst zwei Kennungen.
+let cached: Promise<string> | null = null
 
-export async function getDeviceId(): Promise<string> {
-  if (cached) return cached
+export function getDeviceId(): Promise<string> {
+  return cached ??= readOrCreateDeviceId()
+}
+
+async function readOrCreateDeviceId(): Promise<string> {
   const file = path.join(app.getPath('userData'), 'device-id')
   try {
     const existing = (await fs.readFile(file, 'utf-8')).trim()
-    if (existing) {
-      cached = existing
-      return existing
-    }
+    if (existing) return existing
   } catch { /* noch keine Kennung */ }
 
   const id = randomUUID()
@@ -37,6 +38,5 @@ export async function getDeviceId(): Promise<string> {
     // immer noch besser als ein gemeinsamer Merker fuer alle Geraete.
     console.error('[DeviceId] Kennung konnte nicht gespeichert werden:', error)
   }
-  cached = id
   return id
 }

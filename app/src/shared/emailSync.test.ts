@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { diffKnownMessages } from './emailSync'
+import { applyKnownUpdates, diffKnownMessages } from './emailSync'
 
 const scope = { accountId: 'a', folder: 'INBOX', sinceIso: '2026-09-01T00:00:00.000Z' }
 const inWindow = '2026-09-05T10:00:00.000Z'
@@ -87,5 +87,21 @@ describe('diffKnownMessages', () => {
     const known = [{ id: 'm1', accountId: 'a', uid: 5, flags: [], date: inWindow }]
     expect(diffKnownMessages(known, [{ messageId: 'm1', uid: 5, flags: [] }], scope)).toEqual([])
     expect(diffKnownMessages(known, [], scope)).toEqual([{ id: 'm1', missingOnServer: true }])
+  })
+})
+
+describe('applyKnownUpdates — inzwischen geänderte Mails (F29)', () => {
+  const start = [{ id: 'x', folder: 'INBOX', uid: 1, flags: ['\\Flagged'] }, { id: 'y', folder: 'INBOX', uid: 2, flags: [] as string[] }]
+  const updates = [{ id: 'x', flags: [] as string[] }, { id: 'y', missingOnServer: true }]
+  it('lässt gelesen und verschoben stehen', () => {
+    const fresh = [{ ...start[0], flags: ['\\Flagged', '\\Seen'] }, { ...start[1], folder: 'Archiv', uid: 42 }]
+    expect(applyKnownUpdates(fresh, updates, start)).toEqual(fresh)
+  })
+  it('trägt die Beobachtung bei unverändertem Stand ein', () => {
+    expect(applyKnownUpdates(start, updates, start)).toEqual([{ ...start[0], flags: [] }, { ...start[1], missingOnServer: true }])
+  })
+  it('trägt die offene Nummer einer eben hierher verschobenen Mail nach (F37)', () => {
+    const fresh = [{ ...start[1], folder: 'Archiv', uid: 0, uidPending: true }]
+    expect(applyKnownUpdates(fresh, [{ id: 'y', folder: 'Archiv', uid: 42, flags: [] }], start)).toEqual([{ ...start[1], folder: 'Archiv', uid: 42 }])
   })
 })

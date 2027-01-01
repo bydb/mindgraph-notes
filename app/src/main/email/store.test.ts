@@ -233,36 +233,6 @@ describe('saveEmailStore — Revisionsprüfung', () => {
     expect(final.data.lastFetchedAt.k1).toBe('2026-08-22T10:00:00.000Z')
   })
 
-  it('verbucht den Merker des Renderers im Fach seines Geräts, nicht im gemeinsamen', async () => {
-    // Der Renderer bekommt beim Laden den geraeteeigenen Merker. Schriebe er ihn
-    // ins gemeinsame Feld zurueck, koennte er den Stand aller Geraete
-    // zurueckdrehen — und eine aeltere App-Version zoege das Postfach neu.
-    await foreignWrite({
-      emails: [],
-      lastFetchedAt: { k1: '2026-08-22T10:00:00.000Z' },
-      lastFetchedAtByDevice: { 'geraet-b': { k1: '2026-08-22T10:00:00.000Z' } }
-    })
-    const snap = await loadEmailStore(vault)
-
-    await saveEmailStore(vault, { emails: [], lastFetchedAt: { k1: '2026-08-20T10:00:00.000Z' } }, snap.revision, { deviceId: 'geraet-a' })
-
-    const final = await loadEmailStore(vault)
-    expect(final.data.lastFetchedAtByDevice).toEqual({
-      'geraet-b': { k1: '2026-08-22T10:00:00.000Z' },
-      'geraet-a': { k1: '2026-08-20T10:00:00.000Z' }
-    })
-    // Gemeinsames Feld bleibt die Obergrenze und laeuft nicht rueckwaerts.
-    expect(final.data.lastFetchedAt.k1).toBe('2026-08-22T10:00:00.000Z')
-  })
-
-  it('bewegt den Geräte-Merker auch beim Speichern nur vorwärts', async () => {
-    await foreignWrite({ emails: [], lastFetchedAt: {}, lastFetchedAtByDevice: { 'geraet-a': { k1: '2026-08-22T10:00:00.000Z' } } })
-    const snap = await loadEmailStore(vault)
-    await saveEmailStore(vault, { emails: [], lastFetchedAt: { k1: '2026-08-10T10:00:00.000Z' } }, snap.revision, { deviceId: 'geraet-a' })
-    const final = await loadEmailStore(vault)
-    expect(final.data.lastFetchedAtByDevice?.['geraet-a'].k1).toBe('2026-08-22T10:00:00.000Z')
-  })
-
   it('lässt eine per Grabstein gelöschte Mail nicht zurückkehren', async () => {
     await foreignWrite({ emails: [{ id: 'a' }, { id: 'weg', fetchedAt: '2026-08-10T10:00:00.000Z' }], lastFetchedAt: {} })
     const snap = await loadEmailStore(vault)
